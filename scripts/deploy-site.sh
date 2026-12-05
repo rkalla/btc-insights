@@ -12,6 +12,8 @@ fi
 
 rsync -a --delete --no-perms --no-group \
   --exclude data/ \
+  --exclude llms.txt \
+  --exclude llms.txt.gz \
   dist/ "${HOST}:/var/www/html/"
 
 ssh "$HOST" "sudo chgrp -R www-data /var/www/html && sudo find /var/www/html -type d -exec chmod 2750 {} + && sudo find /var/www/html -type f -exec chmod 640 {} +"

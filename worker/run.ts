@@ -7,6 +7,8 @@ import type {
   HistoryDocument,
   LiveDocument,
 } from "../shared/types.ts";
+import { runDailyWorker } from "./daily.ts";
+import { runLiveWorker } from "./live.ts";
 
 export interface SeedDataset {
   btc: BtcDailySeedRow[];
@@ -65,6 +67,21 @@ export function describeWorkerReadiness(options: WorkerRunOptions): {
   };
 }
 
+async function main(): Promise<void> {
+  const options = parseWorkerArgs(process.argv.slice(2));
+  if (options.mode === "daily") {
+    const res = await runDailyWorker(options);
+    console.log(
+      `btc-insights worker (daily): asOf=${res.asOfDate}, rows=${res.rowCount} (+${res.appendedCount}), composite=${res.compositeScore} (${res.zoneLabel})`,
+    );
+  } else {
+    const res = await runLiveWorker(options);
+    console.log(
+      `btc-insights worker (live, ${res.status}): spot=$${res.spotPriceUsd} (${res.spotSource}), composite=${res.compositeScore} (${res.zoneLabel})`,
+    );
+  }
+}
+
 const isDirectRun =
   typeof process !== "undefined" &&
   Array.isArray(process.argv) &&
@@ -72,9 +89,8 @@ const isDirectRun =
   (process.argv[1].endsWith("run.ts") || process.argv[1].endsWith("run.mjs"));
 
 if (isDirectRun) {
-  const options = parseWorkerArgs(process.argv.slice(2));
-  const status = describeWorkerReadiness(options);
-  console.log(
-    `btc-insights worker (${status.mode}): seed ready (${status.seedRows} rows, ${status.startDate}..${status.endDate})`,
-  );
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 }
