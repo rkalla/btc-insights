@@ -549,6 +549,9 @@ export function VolatilityLab({
         <div
           className="btc-inset overflow-x-auto rounded-xl"
           data-testid="cycle-roadmap-table"
+          tabIndex={0}
+          role="region"
+          aria-label="2030s Cycle Roadmap comparison table"
         >
           <table className="font-mono-tabular w-full min-w-[700px] border-collapse text-xs">
             <thead>

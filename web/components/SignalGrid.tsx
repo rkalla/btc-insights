@@ -353,7 +353,12 @@ function BacktestStripTable({
         </span>
       </div>
 
-      <div className="overflow-x-auto">
+      <div
+        className="overflow-x-auto"
+        tabIndex={0}
+        role="region"
+        aria-label={`Backtest results table for ${signalId}`}
+      >
         <table className="font-mono-tabular w-full border-collapse text-[11px]">
           <thead>
             <tr
@@ -1037,6 +1042,8 @@ export function SignalGrid({
                       </p>
                       <code
                         className="font-mono-tabular mt-1 block overflow-x-auto rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        tabIndex={0}
+                        aria-label={`${meta.name} formula`}
                         style={{
                           backgroundColor: "var(--bg-surface)",
                           borderColor: "var(--border-subtle)",

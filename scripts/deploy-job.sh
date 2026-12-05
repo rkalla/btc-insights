@@ -10,6 +10,13 @@ if [ -z "$HOST" ]; then
   exit 1
 fi
 
+if [ ! -f job/run.mjs ] || [ ! -f job/traffic.mjs ]; then
+  echo "Missing bundled job/*.mjs artifacts. Run 'npm run build' before deploying." >&2
+  exit 1
+fi
+
+sha256sum -c data/seed/SHA256SUMS >/dev/null
+
 ssh "$HOST" "mkdir -p /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/data/seed /home/${DEPLOY_USER}/btc-insights/state && chmod 700 /home/${DEPLOY_USER}/btc-insights /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/state"
 
 rsync -a --exclude .env \
@@ -19,3 +26,5 @@ rsync -a --exclude .env \
 rsync -a \
   data/seed/ \
   "${HOST}:/home/${DEPLOY_USER}/btc-insights/data/seed/"
+
+ssh "$HOST" "cd /home/${DEPLOY_USER}/btc-insights && sha256sum -c data/seed/SHA256SUMS"

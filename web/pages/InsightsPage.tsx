@@ -512,7 +512,12 @@ function RankedTableCard({
           {emptyText}
         </p>
       ) : (
-        <div className="mt-4 overflow-x-auto">
+        <div
+          className="mt-4 overflow-x-auto"
+          tabIndex={0}
+          role="region"
+          aria-label={title}
+        >
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr
