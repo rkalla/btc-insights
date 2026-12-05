@@ -1,36 +1,62 @@
-export function InsightsApp() {
-  return (
-    <div className="min-h-screen bg-[#090b0f] text-[#f3f5f8]">
-      <header className="border-b border-white/10 bg-[#11151d]/80 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
-            <span className="text-base font-semibold tracking-tight">
-              BTC Insights
-            </span>
-          </div>
-          <nav className="flex items-center gap-6 text-sm text-[#98a2b3]">
-            <a href="/" className="hover:text-white">
-              Dashboard
-            </a>
-            <a href="/insights/" className="font-medium text-white">
-              Traffic
-            </a>
-          </nav>
-        </div>
-      </header>
+import { useCallback, useEffect, useState } from "react";
+import { Header } from "../components/Header.tsx";
+import {
+  loadPrefsFromStorage,
+  savePrefsToStorage,
+  updatePrefs,
+  type UserPrefs,
+} from "../lib/prefs.ts";
 
-      <main className="mx-auto max-w-6xl px-6 py-10">
-        <section className="rounded-xl border border-white/10 bg-[#11151d] p-6">
-          <p className="font-mono-tabular text-xs uppercase tracking-wider text-emerald-400">
+export function InsightsApp() {
+  const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefsFromStorage());
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.classList.remove("dark", "light");
+    document.documentElement.classList.add(prefs.theme);
+  }, [prefs.theme]);
+
+  useEffect(() => {
+    savePrefsToStorage(prefs);
+  }, [prefs]);
+
+  const handleToggleTheme = useCallback(() => {
+    setPrefs((prev) =>
+      updatePrefs(prev, { theme: prev.theme === "dark" ? "light" : "dark" }),
+    );
+  }, []);
+
+  return (
+    <div
+      className="min-h-screen"
+      style={{
+        backgroundColor: "var(--bg-canvas)",
+        color: "var(--text-primary)",
+      }}
+    >
+      <Header
+        activeRoute="insights"
+        theme={prefs.theme}
+        onToggleTheme={handleToggleTheme}
+      />
+
+      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+        <section className="btc-card rounded-2xl p-6">
+          <p
+            className="font-mono-tabular text-xs uppercase tracking-wider"
+            style={{ color: "var(--tone-emerald)" }}
+          >
             Zero-PII Traffic Analytics
           </p>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight">
             Public Traffic Insights (/insights)
           </h1>
-          <p className="mt-2 max-w-2xl text-sm text-[#98a2b3]">
+          <p
+            className="mt-2 max-w-2xl text-sm"
+            style={{ color: "var(--text-muted)" }}
+          >
             Scaffold route for zero-PII 5-minute nginx log analytics backed by
-            /data/traffic.json.
+            /data/traffic.json. Full visual analytics land in Slice 5.
           </p>
         </section>
       </main>

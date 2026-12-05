@@ -1,0 +1,248 @@
+/* Self-hosted Geist & Geist Mono — zero third-party network requests */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Dark-first financial obsidian palette */
+:root,
+html.dark {
+  color-scheme: dark;
+  --bg-canvas: #080a0f;
+  --bg-surface: #0f131b;
+  --bg-elevated: #151b26;
+  --bg-inset: #0b0e14;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-header: rgba(11, 14, 20, 0.88);
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-accent: rgba(245, 158, 11, 0.42);
+
+  --text-primary: #f3f6fb;
+  --text-secondary: #d4dce8;
+  --text-muted: #9fb0c7;
+  --text-dim: #94a3b8;
+
+  --accent-brand: #fbbf24;
+  --accent-brand-soft: rgba(245, 158, 11, 0.14);
+
+  /* Semantic 7-zone spectrum tokens (WCAG 2 AA >= 4.5:1 over dark & soft surfaces) */
+  --tone-emerald: #34d399;
+  --tone-emerald-soft: rgba(16, 185, 129, 0.14);
+  --tone-teal: #2dd4bf;
+  --tone-teal-soft: rgba(20, 184, 166, 0.14);
+  --tone-cyan: #22d3ee;
+  --tone-cyan-soft: rgba(6, 182, 212, 0.14);
+  --tone-slate: #cbd5e1;
+  --tone-slate-soft: rgba(148, 163, 184, 0.14);
+  --tone-amber: #fbbf24;
+  --tone-amber-soft: rgba(245, 158, 11, 0.14);
+  --tone-orange: #fb923c;
+  --tone-orange-soft: rgba(249, 115, 22, 0.14);
+  --tone-rose: #fb7185;
+  --tone-rose-soft: rgba(244, 63, 94, 0.14);
+
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.7);
+}
+
+/* Crisp financial light mode */
+html.light {
+  color-scheme: light;
+  --bg-canvas: #f5f7fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-inset: #f8fafc;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --bg-header: rgba(255, 255, 255, 0.9);
+
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.2);
+  --border-accent: rgba(180, 83, 9, 0.45);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --text-dim: #475569;
+
+  --accent-brand: #92400e;
+  --accent-brand-soft: rgba(217, 119, 6, 0.12);
+
+  --tone-emerald: #065f46;
+  --tone-emerald-soft: rgba(4, 120, 87, 0.11);
+  --tone-teal: #115e59;
+  --tone-teal-soft: rgba(15, 118, 110, 0.11);
+  --tone-cyan: #075985;
+  --tone-cyan-soft: rgba(3, 105, 161, 0.11);
+  --tone-slate: #334155;
+  --tone-slate-soft: rgba(71, 85, 105, 0.11);
+  --tone-amber: #92400e;
+  --tone-amber-soft: rgba(180, 83, 9, 0.12);
+  --tone-orange: #9a3412;
+  --tone-orange-soft: rgba(194, 65, 12, 0.12);
+  --tone-rose: #9f1239;
+  --tone-rose-soft: rgba(190, 18, 60, 0.11);
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -18px rgba(15, 23, 42, 0.12);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.font-mono-tabular {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.btc-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.btc-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.btc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-inset);
+  color: var(--text-secondary);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+  cursor: pointer;
+}
+
+.btc-btn:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btc-btn[aria-pressed="true"],
+.btc-btn[data-active="true"] {
+  background-color: var(--accent-brand-soft);
+  border-color: var(--border-accent);
+  color: var(--text-primary);
+}
+
+.btc-btn:focus-visible,
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent-brand);
+  outline-offset: 2px;
+}
+
+.btc-fullscreen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-canvas);
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+@keyframes pulse-live {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.86);
+  }
+}
+
+.animate-pulse-live {
+  animation: pulse-live 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse-live {
+    animation: none;
+  }
+}
