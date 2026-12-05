@@ -2,5 +2,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+HOST="${1:-${DEPLOY_HOST:-}}"
+DEPLOY_USER="${DEPLOY_USER:-exedev}"
+
+if [ -z "$HOST" ]; then
+  echo "Usage: $0 <ssh-host> (or set DEPLOY_HOST)" >&2
+  exit 1
+fi
+
 rsync -a --exclude .env \
-  job/run.mjs job/visitors.mjs btcfriday.exe.xyz:/home/exedev/btc-insights/job/
+  job/run.mjs job/traffic.mjs \
+  "${HOST}:/home/${DEPLOY_USER}/btc-insights/job/"
+
+rsync -a \
+  data/seed/ \
+  "${HOST}:/home/${DEPLOY_USER}/btc-insights/data/seed/"
