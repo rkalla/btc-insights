@@ -1,0 +1,80 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  BtcDailySeedRow,
+  GoldDailySeedRow,
+  HistoryDocument,
+  LiveDocument,
+} from "../shared/types.ts";
+
+export interface SeedDataset {
+  btc: BtcDailySeedRow[];
+  gold: GoldDailySeedRow[];
+}
+
+export function loadSeedDataset(seedDir?: string): SeedDataset {
+  const defaultSeedDir = fileURLToPath(new URL("../data/seed", import.meta.url));
+  const dir = seedDir ?? defaultSeedDir;
+  const btc = JSON.parse(
+    readFileSync(resolve(dir, "btc-daily.json"), "utf8"),
+  ) as BtcDailySeedRow[];
+  const gold = JSON.parse(
+    readFileSync(resolve(dir, "gold-daily.json"), "utf8"),
+  ) as GoldDailySeedRow[];
+  return { btc, gold };
+}
+
+export interface WorkerRunOptions {
+  mode: "daily" | "live";
+  seedOnly: boolean;
+  dataDir: string;
+  stateDir: string;
+}
+
+export function parseWorkerArgs(argv: string[]): WorkerRunOptions {
+  const modeArg = argv[0];
+  if (modeArg !== "daily" && modeArg !== "live") {
+    throw new Error(`Usage: node job/run.mjs <daily|live> [--seed-only]`);
+  }
+  const seedOnly = argv.includes("--seed-only");
+  return {
+    mode: modeArg,
+    seedOnly,
+    dataDir: process.env.DATA_DIR || "./dist/data",
+    stateDir: process.env.STATE_DIR || "./state",
+  };
+}
+
+export function describeWorkerReadiness(options: WorkerRunOptions): {
+  mode: "daily" | "live";
+  seedRows: number;
+  startDate: string;
+  endDate: string;
+  historySchemaVersion: HistoryDocument["schemaVersion"];
+  liveSchemaVersion: LiveDocument["schemaVersion"];
+} {
+  const seed = loadSeedDataset();
+  return {
+    mode: options.mode,
+    seedRows: seed.btc.length,
+    startDate: seed.btc[0]?.date ?? "",
+    endDate: seed.btc[seed.btc.length - 1]?.date ?? "",
+    historySchemaVersion: 2,
+    liveSchemaVersion: 2,
+  };
+}
+
+const isDirectRun =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  process.argv[1] &&
+  (process.argv[1].endsWith("run.ts") || process.argv[1].endsWith("run.mjs"));
+
+if (isDirectRun) {
+  const options = parseWorkerArgs(process.argv.slice(2));
+  const status = describeWorkerReadiness(options);
+  console.log(
+    `btc-insights worker (${status.mode}): seed ready (${status.seedRows} rows, ${status.startDate}..${status.endDate})`,
+  );
+}

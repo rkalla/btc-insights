@@ -3,8 +3,7 @@ import { defineConfig } from "@playwright/test";
 const port = 4173;
 
 export default defineConfig({
-  testDir: "test",
-  testMatch: "browser.spec.ts",
+  testDir: "test/e2e",
   fullyParallel: false,
   workers: 1,
   timeout: 60_000,
@@ -12,7 +11,7 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
   },
   webServer: {
-    command: "node scripts/serve.mjs",
+    command: `npx vite preview --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 30_000,

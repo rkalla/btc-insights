@@ -6,16 +6,32 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test \"test/**/*.test.ts\"",
+    "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/build.mjs"
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "build": "node scripts/build.mjs",
+    "seed:fetch": "node scripts/fetch-seed.mjs"
+  },
+  "dependencies": {
+    "echarts": "^6.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
     "@fontsource/geist": "^5.3.0",
+    "@fontsource/geist-mono": "^5.2.8",
     "@playwright/test": "^1.63.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.5.0",
     "esbuild": "^0.28.2",
-    "linkedom": "^0.18.13",
-    "typescript": "^7.0.2"
+    "tailwindcss": "^4.1.0",
+    "typescript": "^7.0.2",
+    "vite": "^6.3.0",
+    "vitest": "^3.1.0"
   }
 }
