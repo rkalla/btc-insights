@@ -172,9 +172,7 @@ export function sliceTrafficBuckets(
 
 export function computeTrafficKpis(doc: TrafficDocument): TrafficKpiSummary {
   const todayUtc = doc.generatedAt.slice(0, 10);
-  const todayBucket =
-    doc.daily.find((row) => row.bucket === todayUtc) ??
-    doc.daily[doc.daily.length - 1];
+  const todayBucket = doc.daily.find((row) => row.bucket === todayUtc);
   const total30dRequests =
     doc.totals30d.humans +
     doc.totals30d.aiAgents +
@@ -183,7 +181,7 @@ export function computeTrafficKpis(doc: TrafficDocument): TrafficKpiSummary {
     doc.totals30d.feedHits;
 
   return {
-    todayHumans: todayBucket?.humans ?? doc.totals24h.humans,
+    todayHumans: todayBucket ? todayBucket.humans : 0,
     humans24h: doc.totals24h.humans,
     uniqueVisitors24h: doc.totals24h.uniqueVisitors,
     uniqueVisitors30d: doc.totals30d.uniqueVisitors,
@@ -348,7 +346,8 @@ export function buildTrafficChartOption(params: {
         type: "line",
         stack: "traffic",
         smooth: 0.2,
-        showSymbol: false,
+        showSymbol: buckets.length <= 1,
+        symbolSize: 6,
         data,
         lineStyle: { width: 1.75, color },
         itemStyle: { color },
@@ -365,10 +364,10 @@ export function buildTrafficChartOption(params: {
     animationDuration: 260,
     grid: {
       top: 18,
-      right: 18,
-      bottom: 36,
-      left: 48,
-      containLabel: false,
+      right: 16,
+      bottom: 20,
+      left: 12,
+      containLabel: true,
     },
     tooltip: {
       trigger: "axis",
@@ -410,7 +409,7 @@ export function buildTrafficChartOption(params: {
     xAxis: {
       type: "category",
       data: xLabels,
-      boundaryGap: chartMode === "bar",
+      boundaryGap: chartMode === "bar" || buckets.length <= 1,
       axisLine: { lineStyle: { color: gridLineColor } },
       axisTick: { show: false },
       axisLabel: {
@@ -488,7 +487,7 @@ function RankedTableCard({
 
   return (
     <section
-      className="btc-card rounded-2xl p-5"
+      className="btc-card min-w-0 rounded-2xl p-5"
       data-testid={testId}
       aria-label={title}
     >
@@ -544,19 +543,19 @@ function RankedTableCard({
                     className="border-b last:border-b-0"
                     style={{ borderColor: "var(--border-subtle)" }}
                   >
-                    <td className="py-2.5 pr-3">
-                      <div className="flex flex-col gap-1">
+                    <td className="min-w-0 py-2.5 pr-3">
+                      <div className="flex min-w-0 flex-col gap-1">
                         {linkItems && item.key.startsWith("/") ? (
                           <a
                             href={item.key}
-                            className="font-mono-tabular font-medium no-underline hover:underline"
+                            className="font-mono-tabular break-words font-medium no-underline [overflow-wrap:anywhere] hover:underline"
                             style={{ color: "var(--text-primary)" }}
                           >
                             {item.key}
                           </a>
                         ) : (
                           <span
-                            className="font-mono-tabular font-medium"
+                            className="font-mono-tabular break-words font-medium [overflow-wrap:anywhere]"
                             style={{ color: "var(--text-primary)" }}
                           >
                             {item.key}
@@ -624,8 +623,24 @@ export function InsightsPage({
 
   useEffect(() => {
     if (injectedNowMs !== undefined) return;
-    const id = setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => clearInterval(id);
+    const tick = () => {
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState === "visible"
+      ) {
+        setClockMs(Date.now());
+      }
+    };
+    const id = setInterval(tick, 30_000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", tick);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", tick);
+      }
+    };
   }, [injectedNowMs]);
 
   const buckets = useMemo(
@@ -656,9 +671,20 @@ export function InsightsPage({
 
   useEffect(() => {
     const el = chartHostRef.current;
-    if (!el || typeof window === "undefined") return;
+    if (!el || typeof window === "undefined") {
+      if (chartInstanceRef.current) {
+        chartInstanceRef.current.dispose();
+        chartInstanceRef.current = null;
+      }
+      return;
+    }
 
     let chart = chartInstanceRef.current;
+    if (chart && chart.getDom() !== el) {
+      chart.dispose();
+      chart = null;
+      chartInstanceRef.current = null;
+    }
     if (!chart) {
       chart = echarts.init(el, undefined, { renderer: "canvas" });
       chartInstanceRef.current = chart;
@@ -679,7 +705,7 @@ export function InsightsPage({
       window.removeEventListener("resize", handleResize);
       observer?.disconnect();
     };
-  }, [chartOption, data]);
+  }, [chartOption, data, buckets.length]);
 
   useEffect(() => {
     return () => {
@@ -1020,7 +1046,7 @@ export function InsightsPage({
 
           {/* Interactive Stacked Bar / Area Chart */}
           <section
-            className="btc-card rounded-2xl p-5 sm:p-6"
+            className="btc-card overflow-hidden rounded-2xl p-5 sm:p-6"
             data-testid="traffic-chart-section"
             aria-label="Traffic volume chart"
           >
@@ -1121,6 +1147,7 @@ export function InsightsPage({
 
             {buckets.length === 0 ? (
               <div
+                key="traffic-chart-empty"
                 className="mt-4 flex h-[320px] items-center justify-center rounded-xl border border-dashed text-xs"
                 style={{
                   borderColor: "var(--border-subtle)",
@@ -1131,8 +1158,9 @@ export function InsightsPage({
               </div>
             ) : (
               <div
+                key="traffic-chart-host"
                 ref={chartHostRef}
-                className="mt-4 h-[320px] w-full sm:h-[360px]"
+                className="mt-4 h-[320px] w-full overflow-hidden sm:h-[360px]"
                 data-testid="traffic-chart-canvas"
                 role="img"
                 aria-label={`Traffic ${chartMode === "bar" ? "stacked bar" : "stacked area"} chart for ${timeframe}`}
@@ -1179,7 +1207,7 @@ export function InsightsPage({
 
             {/* HTTP Status Code Health */}
             <section
-              className="btc-card rounded-2xl p-5"
+              className="btc-card min-w-0 rounded-2xl p-5"
               data-testid="status-health-card"
               aria-label="HTTP status code health"
             >

@@ -12,6 +12,46 @@ export interface TrafficDataState {
   refresh: () => Promise<void>;
 }
 
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isValidTrafficTotals(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const t = value as Record<string, unknown>;
+  return (
+    isNonNegativeFinite(t.humans) &&
+    isNonNegativeFinite(t.uniqueVisitors) &&
+    isNonNegativeFinite(t.aiAgents) &&
+    isNonNegativeFinite(t.searchBots) &&
+    isNonNegativeFinite(t.blockedScanners) &&
+    isNonNegativeFinite(t.feedHits)
+  );
+}
+
+function isValidTrafficBucket(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const b = value as Record<string, unknown>;
+  return typeof b.bucket === "string" && b.bucket.length > 0 && isValidTrafficTotals(b);
+}
+
+function isValidRankedItem(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.key === "string" && isNonNegativeFinite(item.count);
+}
+
+function isValidStatusCounts(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Record<string, unknown>;
+  return (
+    isNonNegativeFinite(s.s2xx) &&
+    isNonNegativeFinite(s.s3xx) &&
+    isNonNegativeFinite(s.s4xx) &&
+    isNonNegativeFinite(s.s5xx)
+  );
+}
+
 export function isValidTrafficDocument(doc: unknown): doc is TrafficDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<TrafficDocument>;
@@ -19,15 +59,21 @@ export function isValidTrafficDocument(doc: unknown): doc is TrafficDocument {
     d.schemaVersion === 2 &&
     d.zeroPii === true &&
     typeof d.generatedAt === "string" &&
+    d.generatedAt.length > 0 &&
     Array.isArray(d.windowHours24) &&
+    d.windowHours24.every(isValidTrafficBucket) &&
     Array.isArray(d.daily) &&
-    typeof d.totals24h?.humans === "number" &&
-    typeof d.totals30d?.humans === "number" &&
+    d.daily.every(isValidTrafficBucket) &&
+    isValidTrafficTotals(d.totals24h) &&
+    isValidTrafficTotals(d.totals30d) &&
     Array.isArray(d.topPages) &&
+    d.topPages.every(isValidRankedItem) &&
     Array.isArray(d.topReferrers) &&
+    d.topReferrers.every(isValidRankedItem) &&
     Array.isArray(d.feedBreakdown) &&
-    typeof d.statusCodes24h?.s2xx === "number" &&
-    typeof d.statusCodesAll?.s2xx === "number"
+    d.feedBreakdown.every(isValidRankedItem) &&
+    isValidStatusCounts(d.statusCodes24h) &&
+    isValidStatusCounts(d.statusCodesAll)
   );
 }
 

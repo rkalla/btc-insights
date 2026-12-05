@@ -88,6 +88,13 @@ describe("nginx log parsing & zero-PII helpers", () => {
 
     assert.equal(parseNginxLogLine(""), null);
     assert.equal(parseNginxLogLine("garbage log line"), null);
+
+    // Nginx escape=default hex sequences (\x22, \x5C, control bytes) without double-unescaping \\x22
+    const hexEscapedLine =
+      '127.0.0.1 - - [05/Dec/2026:14:30:00 +0000] "GET /insights HTTP/1.1" 200 512 "https://x.com/a\\x22b" "Mozilla/5.0 \\x22test\\x22 \\\\x22 \\x00Safari/537.36" "203.0.113.10" "btcinsights.app"';
+    const parsedHex = parseNginxLogLine(hexEscapedLine);
+    assert.ok(parsedHex);
+    assert.equal(parsedHex.userAgent, 'Mozilla/5.0 "test" \\x22 Safari/537.36');
   });
 
   test("extractPublicClientKey selects rightmost public IP and rejects private/loopback ranges", () => {
@@ -101,16 +108,51 @@ describe("nginx log parsing & zero-PII helpers", () => {
       extractPublicClientKey("203.0.113.42, 10.0.0.5", "127.0.0.1"),
       "203.0.113.42",
     );
-    // Normalizes IPv4-mapped IPv6
+    // Strips optional port suffixes on IPv4 and bracketed IPv6
+    assert.equal(
+      extractPublicClientKey("203.0.113.42:54321", "127.0.0.1"),
+      "203.0.113.42",
+    );
+    assert.equal(
+      extractPublicClientKey("[2001:db8::abcd]:54321", "127.0.0.1"),
+      "2001:db8::abcd",
+    );
+    // Normalizes IPv4-mapped IPv6 (compressed, expanded, and hex forms)
     assert.equal(
       extractPublicClientKey("::ffff:198.51.100.17", "127.0.0.1"),
       "198.51.100.17",
     );
-    // Accepts public IPv6 and rejects private/link-local/loopback IPv6
+    assert.equal(
+      extractPublicClientKey("0:0:0:0:0:ffff:198.51.100.17", "127.0.0.1"),
+      "198.51.100.17",
+    );
+    assert.equal(
+      extractPublicClientKey("::ffff:c633:6411", "127.0.0.1"),
+      "198.51.100.17",
+    );
+    assert.equal(
+      extractPublicClientKey("0:0:0:0:0:ffff:127.0.0.1", "127.0.0.1"),
+      null,
+    );
+    assert.equal(
+      extractPublicClientKey("::ffff:7f00:1", "127.0.0.1"),
+      null,
+    );
+    // Canonicalizes compressed and expanded public IPv6 identically
     assert.equal(
       extractPublicClientKey("2001:db8::abcd", "127.0.0.1"),
       "2001:db8::abcd",
     );
+    assert.equal(
+      extractPublicClientKey("2001:0db8:0000:0000:0000:0000:0000:abcd", "127.0.0.1"),
+      "2001:db8::abcd",
+    );
+    // Rejects malformed, uncompressed loopback/unspecified, zone-scoped, and private IPv6
+    assert.equal(extractPublicClientKey(":::", "127.0.0.1"), null);
+    assert.equal(extractPublicClientKey("2001::db8::1", "127.0.0.1"), null);
+    assert.equal(extractPublicClientKey("0:0:0:0:0:0:0:1", "::1"), null);
+    assert.equal(extractPublicClientKey("0:0:0:0:0:0:0:0", "::1"), null);
+    assert.equal(extractPublicClientKey("fe80::1%eth0", "::1"), null);
     assert.equal(extractPublicClientKey("fe80::1", "::1"), null);
     assert.equal(extractPublicClientKey("fd12:3456::1", "::1"), null);
     // Rejects RFC1918, CGNAT, loopback, link-local
@@ -138,6 +180,8 @@ describe("nginx log parsing & zero-PII helpers", () => {
       extractReferrerDomain("https://news.ycombinator.com:443/item?id=99"),
       "news.ycombinator.com",
     );
+    // Does not strip www. when it would leave a single TLD label
+    assert.equal(extractReferrerDomain("https://www.com/page"), "www.com");
     // Self-hosts, raw IPs, invalid schemes, and empty referers collapse to "direct"
     assert.equal(extractReferrerDomain("https://btcinsights.app/"), "direct");
     assert.equal(
@@ -271,6 +315,18 @@ describe("traffic classification", () => {
         { category: "feed", canonicalPath: feedPath },
       );
     }
+
+    // HEAD probes with browser UA do not inflate human page visits
+    assert.deepEqual(
+      classifyTrafficRequest({
+        method: "HEAD",
+        path: "/",
+        status: 200,
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36",
+      }),
+      { category: "other", canonicalPath: null },
+    );
 
     // Static assets excluded from visit counts
     assert.equal(
@@ -577,6 +633,66 @@ describe("rollupNginxLogs hourly/daily bucketing & zero-PII guarantees", () => {
     // 30d totals include Nov 10 (within 30d of Dec 5) + Dec 5
     assert.equal(doc.totals30d.humans, 44);
     assert.equal(doc.totals30d.uniqueVisitors, 20);
+  });
+
+  test("preserves priorDaily when boundary day only has assets or an intermediate rotated archive is missing", () => {
+    const now = new Date("2026-12-05T12:00:00Z");
+    const priorDaily = [
+      {
+        bucket: "2026-12-02",
+        humans: 50,
+        uniqueVisitors: 30,
+        aiAgents: 5,
+        searchBots: 2,
+        blockedScanners: 8,
+        feedHits: 100,
+      },
+      {
+        bucket: "2026-12-03",
+        humans: 80,
+        uniqueVisitors: 40,
+        aiAgents: 7,
+        searchBots: 3,
+        blockedScanners: 11,
+        feedHits: 140,
+      },
+    ];
+    // Dec 2 only has a trailing static asset left in the oldest rotated log,
+    // Dec 3 archive was corrupt/skipped, and Dec 5 has live human traffic
+    // from compressed + expanded forms of the same IPv6 visitor.
+    const log = [
+      makeLogLine({
+        stamp: "02/Dec/2026:23:59:59 +0000",
+        path: "/assets/main-HASH.js",
+        status: 200,
+        xff: "203.0.113.11",
+      }),
+      makeLogLine({
+        stamp: "05/Dec/2026:11:00:00 +0000",
+        path: "/",
+        xff: "2001:db8::abcd",
+      }),
+      makeLogLine({
+        stamp: "05/Dec/2026:11:15:00 +0000",
+        path: "/insights",
+        xff: "2001:0db8:0000:0000:0000:0000:0000:abcd",
+      }),
+    ].join("\n");
+
+    const doc = rollupNginxLogs(log, now, { priorDaily });
+    const dec2 = doc.daily.find((d) => d.bucket === "2026-12-02");
+    const dec3 = doc.daily.find((d) => d.bucket === "2026-12-03");
+    const dec5 = doc.daily.find((d) => d.bucket === "2026-12-05");
+
+    assert.equal(dec2?.humans, 50);
+    assert.equal(dec2?.uniqueVisitors, 30);
+    assert.equal(dec3?.humans, 80);
+    assert.equal(dec3?.uniqueVisitors, 40);
+    assert.equal(dec5?.humans, 2);
+    assert.equal(dec5?.uniqueVisitors, 1);
+
+    assert.equal(doc.totals30d.humans, 132);
+    assert.equal(doc.totals30d.uniqueVisitors, 71);
   });
 });
 
