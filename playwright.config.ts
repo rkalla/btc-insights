@@ -4,6 +4,7 @@ const port = 4173;
 
 export default defineConfig({
   testDir: "test/e2e",
+  globalSetup: "./test/e2e/global-setup.ts",
   fullyParallel: false,
   workers: 1,
   timeout: 60_000,

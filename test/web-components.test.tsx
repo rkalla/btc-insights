@@ -15,6 +15,7 @@ import { HeroSpectrum } from "../web/components/HeroSpectrum.tsx";
 import { OverlayControls } from "../web/components/OverlayControls.tsx";
 import {
   buildMasterChartOption,
+  getDateForXValue,
   lookupHudSnapshot,
   prepareChartDataset,
   type PreparedChartDataset,
@@ -303,6 +304,10 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     assert.ok(todayHud.btcPrice !== null && todayHud.btcPrice > 0);
     assert.ok(todayHud.compositeScore !== null);
     assert.ok(todayHud.models.some((m) => m.key === "powerLaw" && m.gapPct !== null));
+    const volCorridorToday = todayHud.models.find((m) => m.key === "volCorridor");
+    assert.ok(volCorridorToday);
+    assert.equal(volCorridorToday.primaryValue, null);
+    assert.equal(volCorridorToday.textValue, undefined);
 
     // Historical date (2022 bear low era)
     const bearHud = lookupHudSnapshot(
@@ -331,10 +336,22 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
       ),
     );
 
+    // Extended 2041–2045 Volatility Decay horizon lookup
+    const hud2044 = lookupHudSnapshot(
+      dataset,
+      parseUtcDateMs("2044-06-01"),
+      applyPreset(DEFAULT_PREFS, "projections-vol"),
+    );
+    assert.equal(hud2044.date, "2044-06-01");
+    assert.equal(hud2044.isFuture, true);
+    assert.ok(hud2044.volDecayBase !== null && hud2044.volDecayBase < 22);
+    assert.ok(hud2044.volDecayUpper !== null && hud2044.volDecayRaw !== null);
+
     // Log Block Height X-axis lookup near Cycle 3 halving block (630,000)
     const kruegerPrefs = applyPreset(DEFAULT_PREFS, "cycle-lows-log-log");
     const blockHud = lookupHudSnapshot(dataset, 630_000, kruegerPrefs);
     assert.ok(Math.abs(blockHud.blockHeight - 630_000) < 500);
     assert.ok(blockHud.btcPrice !== null && blockHud.btcPrice > 0);
+    assert.equal(getDateForXValue(dataset, 630_000, "log-block-height"), blockHud.date);
   });
 });

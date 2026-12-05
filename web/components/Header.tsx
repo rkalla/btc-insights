@@ -29,12 +29,21 @@ export function Header({
 
   useEffect(() => {
     if (injectedNowMs !== undefined) return;
-    const id = setInterval(() => {
+    const tick = () => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         setClockMs(Date.now());
       }
-    }, 30_000);
-    return () => clearInterval(id);
+    };
+    const id = setInterval(tick, 30_000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", tick);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", tick);
+      }
+    };
   }, [injectedNowMs]);
 
   const spotAsOf = live?.asOf.btcSpot ?? live?.generatedAt ?? null;

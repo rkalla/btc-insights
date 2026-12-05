@@ -114,34 +114,46 @@ export function useMarketData(
   const lastOnchainAsOfRef = useRef<ISOTimestamp | null>(null);
   const historyEndDateRef = useRef<ISODate | null>(null);
 
-  const refreshDailyFeeds = useCallback(async (signal?: AbortSignal) => {
-    if (dailyInFlightRef.current) return;
-    dailyInFlightRef.current = true;
-    try {
-      const [nextHistory, nextModels] = await Promise.all([
-        fetchJson<HistoryDocument>("/data/history.json", {
-          signal,
-          noCache: true,
-        }),
-        fetchJson<ModelsDocument>("/data/models.json", {
-          signal,
-          noCache: true,
-        }),
-      ]);
-      if (!mountedRef.current) return;
-      if (isValidHistoryDocument(nextHistory)) {
-        setHistory(nextHistory);
-        historyEndDateRef.current = nextHistory.endDate;
+  const refreshDailyFeeds = useCallback(
+    async (signal?: AbortSignal, targetOnchainAsOf?: ISOTimestamp | null) => {
+      if (dailyInFlightRef.current) return;
+      dailyInFlightRef.current = true;
+      try {
+        const [nextHistory, nextModels] = await Promise.all([
+          fetchJson<HistoryDocument>("/data/history.json", {
+            signal,
+            noCache: true,
+          }),
+          fetchJson<ModelsDocument>("/data/models.json", {
+            signal,
+            noCache: true,
+          }),
+        ]);
+        if (!mountedRef.current) return;
+        const validHistory = isValidHistoryDocument(nextHistory);
+        const validModels = isValidModelsDocument(nextModels);
+        if (validHistory) {
+          setHistory(nextHistory);
+          historyEndDateRef.current = nextHistory.endDate;
+        }
+        if (validModels) {
+          setModels(nextModels);
+        }
+        if (validHistory && validModels) {
+          if (targetOnchainAsOf) {
+            lastOnchainAsOfRef.current = targetOnchainAsOf;
+          }
+          setError(null);
+        }
+      } catch {
+        // Keep existing daily data intact on background refresh failure;
+        // lastOnchainAsOfRef intentionally stays unchanged so the next poll retries.
+      } finally {
+        dailyInFlightRef.current = false;
       }
-      if (isValidModelsDocument(nextModels)) {
-        setModels(nextModels);
-      }
-    } catch {
-      // Keep existing daily data intact on background refresh failure.
-    } finally {
-      dailyInFlightRef.current = false;
-    }
-  }, []);
+    },
+    [],
+  );
 
   const pollLive = useCallback(
     async (signal?: AbortSignal) => {
@@ -166,14 +178,15 @@ export function useMarketData(
             historyEndDateRef.current,
           );
 
-        lastOnchainAsOfRef.current = nextLive.asOf.onchainDaily;
         lastPollAtRef.current = Date.now();
         setLive(nextLive);
         setLastPollAt(lastPollAtRef.current);
         setPollError(null);
 
         if (needsDailyRefresh) {
-          void refreshDailyFeeds(signal);
+          void refreshDailyFeeds(signal, nextLive.asOf.onchainDaily);
+        } else {
+          lastOnchainAsOfRef.current = nextLive.asOf.onchainDaily;
         }
       } catch (err) {
         if (!mountedRef.current) return;
@@ -191,48 +204,64 @@ export function useMarketData(
     [refreshDailyFeeds],
   );
 
-  const loadAll = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [nextHistory, nextModels, nextLive] = await Promise.all([
-        fetchJson<HistoryDocument>("/data/history.json", { signal }),
-        fetchJson<ModelsDocument>("/data/models.json", { signal }),
-        fetchJson<LiveDocument>("/data/live.json", { signal, noCache: true }),
-      ]);
-      if (!mountedRef.current) return;
+  const loadAll = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [nextHistory, nextModels, nextLive] = await Promise.all([
+          fetchJson<HistoryDocument>("/data/history.json", { signal }),
+          fetchJson<ModelsDocument>("/data/models.json", { signal }),
+          fetchJson<LiveDocument>("/data/live.json", { signal, noCache: true }),
+        ]);
+        if (!mountedRef.current) return;
 
-      if (!isValidHistoryDocument(nextHistory)) {
-        throw new Error("Malformed /data/history.json");
-      }
-      if (!isValidModelsDocument(nextModels)) {
-        throw new Error("Malformed /data/models.json");
-      }
-      if (!isValidLiveDocument(nextLive)) {
-        throw new Error("Malformed /data/live.json");
-      }
+        if (!isValidHistoryDocument(nextHistory)) {
+          throw new Error("Malformed /data/history.json");
+        }
+        if (!isValidModelsDocument(nextModels)) {
+          throw new Error("Malformed /data/models.json");
+        }
+        if (!isValidLiveDocument(nextLive)) {
+          throw new Error("Malformed /data/live.json");
+        }
 
-      historyEndDateRef.current = nextHistory.endDate;
-      lastOnchainAsOfRef.current = nextLive.asOf.onchainDaily;
-      lastPollAtRef.current = Date.now();
+        historyEndDateRef.current = nextHistory.endDate;
+        lastPollAtRef.current = Date.now();
 
-      setHistory(nextHistory);
-      setModels(nextModels);
-      setLive(nextLive);
-      setLastPollAt(lastPollAtRef.current);
-      setPollError(null);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(
-        err instanceof Error ? err.message : "Unable to load market data",
-      );
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
+        setHistory(nextHistory);
+        setModels(nextModels);
+        setLive(nextLive);
+        setLastPollAt(lastPollAtRef.current);
+        setPollError(null);
+
+        // If browser cache returned an older history.json than live.asOf.onchainDaily,
+        // immediately revalidate daily feeds with cache: "no-cache".
+        if (
+          shouldRefreshDailyFeeds(
+            null,
+            nextLive.asOf.onchainDaily,
+            nextHistory.endDate,
+          )
+        ) {
+          void refreshDailyFeeds(signal, nextLive.asOf.onchainDaily);
+        } else {
+          lastOnchainAsOfRef.current = nextLive.asOf.onchainDaily;
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(
+          err instanceof Error ? err.message : "Unable to load market data",
+        );
+      } finally {
+        if (mountedRef.current) {
+          setLoading(false);
+        }
       }
-    }
-  }, []);
+    },
+    [refreshDailyFeeds],
+  );
 
   // Initial parallel fetch of static /data/*.json
   useEffect(() => {

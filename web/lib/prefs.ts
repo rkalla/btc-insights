@@ -536,12 +536,7 @@ export function sanitizePrefs(
     subPanel,
   });
 
-  const preset: ChartPresetId | "custom" =
-    matched !== "custom"
-      ? matched
-      : typeof obj.preset === "string" && VALID_PRESET_IDS.has(obj.preset)
-        ? "custom"
-        : "custom";
+  const preset: ChartPresetId | "custom" = matched;
 
   return {
     version: PREFS_SCHEMA_VERSION,
@@ -872,7 +867,11 @@ export function parsePrefsFromHash(
   if (sp && VALID_SUB_PANELS.has(sp)) patch.subPanel = sp;
 
   const tr = params.get("tr");
-  if (tr && VALID_TIME_RANGES.has(tr)) patch.timeRangePreset = tr;
+  if (tr && VALID_TIME_RANGES.has(tr)) {
+    patch.timeRangePreset = tr;
+  } else if (f !== null || t !== null) {
+    patch.timeRangePreset = "custom";
+  }
 
   const ov = params.get("ov");
   if (ov !== null) {

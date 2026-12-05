@@ -5,6 +5,7 @@ import { MasterChart } from "../components/MasterChart.tsx";
 import {
   DEFAULT_PREFS,
   clonePrefs,
+  parsePrefsFromHash,
   resolveInitialPrefs,
   savePrefsToStorage,
   updatePrefs,
@@ -22,6 +23,7 @@ function applyThemeToDocument(theme: ThemeMode): void {
 
 function clearLocationHash(): void {
   if (typeof window === "undefined" || !window.location.hash) return;
+  if (!parsePrefsFromHash(window.location.hash).hasChartConfig) return;
   try {
     window.history.replaceState(
       null,
@@ -103,6 +105,7 @@ export function App() {
 
   const handleChangePrefs = useCallback(
     (next: UserPrefs | ((prev: UserPrefs) => UserPrefs)) => {
+      clearLocationHash();
       setPrefs((prev) => (typeof next === "function" ? next(prev) : next));
     },
     [],

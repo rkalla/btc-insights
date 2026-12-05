@@ -240,6 +240,28 @@ describe("web/lib/prefs.ts persistence, presets & URL hash serialization", () =>
     assert.equal(fromHash.prefs.preset, "cowen-roadmap");
     assert.equal(fromHash.prefs.cyclePhaseShading, true);
     assert.equal(fromHash.prefs.dateTo, "2042-12-31");
+
+    // Shared custom window without `tr` must NOT inherit recipient's `timeRangePreset`
+    const storedWith1Y = updatePrefs(DEFAULT_PREFS, {
+      timeRangePreset: "1Y",
+      dateFrom: "2025-12-05",
+      dateTo: "2026-12-05",
+    });
+    const storageWith1Y = createMemoryStorage({
+      [PREFS_STORAGE_KEY]: JSON.stringify(storedWith1Y),
+    });
+    const customShared = updatePrefs(DEFAULT_PREFS, {
+      timeRangePreset: "custom",
+      dateFrom: "2018-01-01",
+      dateTo: "2035-01-01",
+      subPanel: "mvrv",
+    });
+    const customHash = serializePrefsToHash(customShared);
+    const resolvedCustom = resolveInitialPrefs(customHash, storageWith1Y);
+    assert.equal(resolvedCustom.fromHash, true);
+    assert.equal(resolvedCustom.prefs.timeRangePreset, "custom");
+    assert.equal(resolvedCustom.prefs.dateFrom, "2018-01-01");
+    assert.equal(resolvedCustom.prefs.dateTo, "2035-01-01");
   });
 
   test("soloOverlay solos one overlay and un-soloing restores prior mask", () => {
