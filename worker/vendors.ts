@@ -67,10 +67,23 @@ const LOCK_STALE_MS = 15 * 60_000;
 
 function withLiveDefaults(deps: VendorDeps): VendorDeps {
   return {
-    timeoutMs: LIVE_FAILOVER_TIMEOUT_MS,
-    maxRetries: LIVE_FAILOVER_MAX_RETRIES,
     ...deps,
+    timeoutMs: deps.timeoutMs ?? LIVE_FAILOVER_TIMEOUT_MS,
+    maxRetries: deps.maxRetries ?? LIVE_FAILOVER_MAX_RETRIES,
   };
+}
+
+function parseStrictFiniteNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 class NonRetryableHttpError extends Error {
@@ -131,6 +144,42 @@ function inspectStaleLock(lockPath: string): "missing" | "active" | "stale" {
   return "stale";
 }
 
+function extractLockToken(content: string): string | null {
+  const parts = content.trim().split(/\s+/);
+  return parts.length >= 2 ? parts[1] : null;
+}
+
+function acquireExclusiveFile(filePath: string, payload: string): void {
+  const fd = openSync(filePath, "wx", 0o600);
+  try {
+    writeFileSync(fd, payload, "utf8");
+  } catch (writeErr) {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore close failure
+    }
+    try {
+      unlinkSync(filePath);
+    } catch {
+      // ignore unlink failure
+    }
+    throw writeErr;
+  }
+  closeSync(fd);
+}
+
+function releaseOwnedLock(filePath: string, token: string): void {
+  try {
+    const current = readFileSync(filePath, "utf8");
+    if (extractLockToken(current) === token) {
+      unlinkSync(filePath);
+    }
+  } catch {
+    // ignore already-removed or inaccessible lockfile
+  }
+}
+
 export async function withLockfile<T>(
   stateDir: string,
   lockName: string,
@@ -142,29 +191,9 @@ export async function withLockfile<T>(
   const token = randomBytes(8).toString("hex");
   const payload = `${process.pid} ${token} ${new Date().toISOString()}\n`;
 
-  const acquire = (): void => {
-    const fd = openSync(lockPath, "wx", 0o600);
-    try {
-      writeFileSync(fd, payload, "utf8");
-    } catch (writeErr) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close failure
-      }
-      try {
-        unlinkSync(lockPath);
-      } catch {
-        // ignore unlink failure
-      }
-      throw writeErr;
-    }
-    closeSync(fd);
-  };
-
   const acquireOrContend = (): void => {
     try {
-      acquire();
+      acquireExclusiveFile(lockPath, payload);
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
         throw new LockContentionError(lockPath);
@@ -174,7 +203,7 @@ export async function withLockfile<T>(
   };
 
   try {
-    acquire();
+    acquireExclusiveFile(lockPath, payload);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== "EEXIST") throw err;
@@ -186,28 +215,40 @@ export async function withLockfile<T>(
     if (status === "missing") {
       acquireOrContend();
     } else {
-      // Serialize stale-lock reclamation with an atomic recovery lock to avoid TOCTOU races.
-      let recoverFd: number;
-      try {
-        recoverFd = openSync(recoverPath, "wx", 0o600);
-      } catch (recoverErr) {
-        if ((recoverErr as NodeJS.ErrnoException)?.code !== "EEXIST") {
-          throw recoverErr;
-        }
-        // Clean up an abandoned recovery lock only if it is itself stale.
+      // Serialize stale-lock reclamation with an atomic, PID+token-owned recovery lock.
+      const recoverToken = randomBytes(8).toString("hex");
+      const recoverPayload = `${process.pid} ${recoverToken} ${new Date().toISOString()}\n`;
+
+      const acquireRecover = (): boolean => {
         try {
-          const rst = statSync(recoverPath);
-          if (Date.now() - rst.mtimeMs > LOCK_STALE_MS) {
-            unlinkSync(recoverPath);
+          acquireExclusiveFile(recoverPath, recoverPayload);
+          return true;
+        } catch (recoverErr) {
+          if ((recoverErr as NodeJS.ErrnoException)?.code !== "EEXIST") {
+            throw recoverErr;
           }
-        } catch {
-          // ignore
+          return false;
         }
-        throw new LockContentionError(lockPath);
+      };
+
+      if (!acquireRecover()) {
+        const recoverStatus = inspectStaleLock(recoverPath);
+        if (recoverStatus === "active") {
+          throw new LockContentionError(lockPath);
+        }
+        if (recoverStatus === "stale") {
+          try {
+            unlinkSync(recoverPath);
+          } catch {
+            // ignore race if another process already unlinked it
+          }
+        }
+        if (!acquireRecover()) {
+          throw new LockContentionError(lockPath);
+        }
       }
 
       try {
-        closeSync(recoverFd);
         const rechecked = inspectStaleLock(lockPath);
         if (rechecked === "active") {
           throw new LockContentionError(lockPath);
@@ -221,11 +262,7 @@ export async function withLockfile<T>(
         }
         acquireOrContend();
       } finally {
-        try {
-          unlinkSync(recoverPath);
-        } catch {
-          // ignore recovery lock cleanup failure
-        }
+        releaseOwnedLock(recoverPath, recoverToken);
       }
     }
   }
@@ -233,14 +270,7 @@ export async function withLockfile<T>(
   try {
     return await fn();
   } finally {
-    try {
-      const current = readFileSync(lockPath, "utf8");
-      if (current.includes(token)) {
-        unlinkSync(lockPath);
-      }
-    } catch {
-      // ignore already-removed or inaccessible lockfile
-    }
+    releaseOwnedLock(lockPath, token);
   }
 }
 
@@ -556,7 +586,8 @@ export async function fetchLiveGoldQuote(
   env: VendorEnvConfig = {},
   deps: VendorDeps = {},
 ): Promise<LiveGoldQuote | null> {
-  if (!env.goldQuoteUrl) return null;
+  const goldQuoteUrl = env.goldQuoteUrl?.trim();
+  if (!goldQuoteUrl) return null;
 
   const liveDeps = withLiveDefaults(deps);
   const headers: Record<string, string> = {};
@@ -564,7 +595,7 @@ export async function fetchLiveGoldQuote(
     headers["X-API-Key"] = env.goldQuoteApiKey;
   }
   const payload = await fetchJsonWithRetry<unknown>(
-    env.goldQuoteUrl,
+    goldQuoteUrl,
     headers,
     liveDeps,
   );
@@ -622,18 +653,14 @@ export async function fetchCoinMetricsDailySince(
   for (const row of rawRows) {
     const date = String(row.time ?? "").slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const priceUsd = Number(row.PriceUSD);
-    if (!Number.isFinite(priceUsd) || priceUsd <= 0) continue;
+    const priceUsd = parseStrictFiniteNumber(row.PriceUSD);
+    if (priceUsd === null || priceUsd <= 0) continue;
 
-    const rawMvrv = row.CapMVRVCur != null ? Number(row.CapMVRVCur) : null;
-    const mvrv =
-      rawMvrv !== null && Number.isFinite(rawMvrv) && rawMvrv > 0 ? rawMvrv : null;
+    const rawMvrv = parseStrictFiniteNumber(row.CapMVRVCur);
+    const mvrv = rawMvrv !== null && rawMvrv > 0 ? rawMvrv : null;
     const realizedPrice = mvrv !== null ? priceUsd / mvrv : null;
-    if (row.BlkCnt === undefined || row.BlkCnt === null || row.BlkCnt === "") {
-      continue;
-    }
-    const parsedBlkCnt = Number(row.BlkCnt);
-    if (!Number.isFinite(parsedBlkCnt) || parsedBlkCnt < 0) {
+    const parsedBlkCnt = parseStrictFiniteNumber(row.BlkCnt);
+    if (parsedBlkCnt === null || parsedBlkCnt < 0) {
       continue;
     }
     const blkCnt = Math.round(parsedBlkCnt);
@@ -656,7 +683,8 @@ export async function fetchYahooGoldDailySince(
   deps: VendorDeps = {},
 ): Promise<Map<ISODate, number>> {
   const period1 = Math.floor(Date.parse(`${startDate}T00:00:00Z`) / 1000) - 7 * 86_400;
-  const nowMs = deps.nowIso ? Date.parse(deps.nowIso) : Date.now();
+  const parsedNowMs = deps.nowIso ? Date.parse(deps.nowIso) : Number.NaN;
+  const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
   const period2 = Math.floor(nowMs / 1000) + 86_400;
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/GC=F?period1=${period1}&period2=${period2}&interval=1d`;
 
@@ -682,11 +710,18 @@ export async function fetchYahooGoldDailySince(
 
   const goldByDate = new Map<ISODate, number>();
   for (let i = 0; i < timestamps.length; i += 1) {
+    const ts = timestamps[i];
     const close = closes[i];
-    if (typeof close !== "number" || !Number.isFinite(close) || close <= 0) {
+    if (
+      typeof ts !== "number" ||
+      !Number.isFinite(ts) ||
+      typeof close !== "number" ||
+      !Number.isFinite(close) ||
+      close <= 0
+    ) {
       continue;
     }
-    const date = nyFormatter.format(new Date(timestamps[i] * 1000));
+    const date = nyFormatter.format(new Date(ts * 1000));
     goldByDate.set(date, Math.round(close * 10_000) / 10_000);
   }
   return goldByDate;

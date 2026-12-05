@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, test } from "vitest";
 import { addDays } from "../shared/math.ts";
@@ -25,13 +26,14 @@ import {
   runDailyWorker,
   type PersistedDailyRows,
 } from "../worker/daily.ts";
-import { runLiveWorker } from "../worker/live.ts";
+import { isValidDailySnapshot, runLiveWorker } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 import {
   LockContentionError,
   fetchCoinMetricsDailySince,
   fetchLiveBtcSpot,
   fetchLiveGoldQuote,
+  fetchYahooGoldDailySince,
   withLockfile,
 } from "../worker/vendors.ts";
 
@@ -637,5 +639,264 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(partialLive.spot.stale, false);
     assert.equal(partialLive.blockHeight.height, seedBlockHeight + 2000);
     assert.equal(partialLive.blockHeight.stale, true);
+  });
+
+  test("live failover uses default maxRetries: 1 even with explicit undefined overrides, and still retries HTTP 429", async () => {
+    let callsDefault = 0;
+    await assert.rejects(
+      () =>
+        fetchLiveBtcSpot(
+          {},
+          {
+            fetchImpl: async () => {
+              callsDefault += 1;
+              return new Response("down", { status: 503 });
+            },
+            sleepImpl: noSleep,
+          },
+        ),
+      /All BTC spot vendors failed/,
+    );
+    // 4 endpoints (Coinbase stats, Coinbase ticker, Kraken, CoinGecko) * (1 initial + 1 retry) = 8 calls.
+    assert.equal(callsDefault, 8);
+
+    let callsExplicitUndefined = 0;
+    await assert.rejects(
+      () =>
+        fetchLiveBtcSpot(
+          {},
+          {
+            fetchImpl: async () => {
+              callsExplicitUndefined += 1;
+              return new Response("down", { status: 503 });
+            },
+            sleepImpl: noSleep,
+            maxRetries: undefined,
+            timeoutMs: undefined,
+          },
+        ),
+      /All BTC spot vendors failed/,
+    );
+    assert.equal(callsExplicitUndefined, 8);
+
+    // HTTP 429 must still retry and succeed on the retry attempt.
+    let attempts429 = 0;
+    const quote = await fetchLiveBtcSpot(
+      {},
+      {
+        fetchImpl: async () => {
+          attempts429 += 1;
+          if (attempts429 === 1) {
+            return new Response("rate limited", { status: 429 });
+          }
+          return jsonResponse({ last: "44500.00", open: "44000.00" });
+        },
+        sleepImpl: noSleep,
+      },
+    );
+    assert.equal(attempts429, 2);
+    assert.equal(quote.source, "coinbase");
+    assert.equal(quote.priceUsd, 44_500);
+  });
+
+  test("fetchCoinMetricsDailySince rejects whitespace/boolean coercion and fetchYahooGoldDailySince skips bad timestamps", async () => {
+    const cmFetch: typeof fetch = async () =>
+      jsonResponse({
+        data: [
+          { time: "2026-12-05T00:00:00Z", PriceUSD: "46000", CapMVRVCur: "0.9", BlkCnt: "   " },
+          { time: "2026-12-06T00:00:00Z", PriceUSD: true, CapMVRVCur: true, BlkCnt: false },
+          { time: "2026-12-07T00:00:00Z", PriceUSD: "46250", CapMVRVCur: "0.91", BlkCnt: " 144 " },
+        ],
+      });
+    const bars = await fetchCoinMetricsDailySince(
+      "2026-12-05",
+      {},
+      { fetchImpl: cmFetch, sleepImpl: noSleep, maxRetries: 0 },
+    );
+    assert.equal(bars.length, 1);
+    assert.equal(bars[0].date, "2026-12-07");
+    assert.equal(bars[0].blkCnt, 144);
+
+    const validTs = Math.floor(Date.parse("2026-12-05T17:00:00Z") / 1000);
+    const yahooFetch: typeof fetch = async () =>
+      jsonResponse({
+        chart: {
+          result: [
+            {
+              timestamp: [null, "not-a-timestamp", validTs],
+              indicators: { quote: [{ close: [3800, 3805, 3810.25] }] },
+            },
+          ],
+        },
+      });
+    const goldMap = await fetchYahooGoldDailySince("2026-12-04", {
+      fetchImpl: yahooFetch,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      nowIso: "not-a-date",
+    });
+    assert.equal(goldMap.size, 1);
+    assert.equal(goldMap.get("2026-12-05"), 3810.25);
+  });
+
+  test("withLockfile reclaims abandoned stale .recover inline, protects live-PID .recover, and survives concurrent child processes", async () => {
+    const stateDir = makeTempDir("btc-worker-lock-race-");
+    const lockPath = join(stateDir, "live.lock");
+    const recoverPath = `${lockPath}.recover`;
+    const twentyMinsAgo = new Date(Date.now() - 20 * 60_000);
+
+    // 1. Live-PID stale .recover must NOT be stolen.
+    writeFileSync(lockPath, "999999 dead-lock 2026-12-05T11:00:00.000Z\n");
+    utimesSync(lockPath, twentyMinsAgo, twentyMinsAgo);
+    writeFileSync(recoverPath, `${process.pid} live-recover 2026-12-05T11:00:00.000Z\n`);
+    utimesSync(recoverPath, twentyMinsAgo, twentyMinsAgo);
+    await assert.rejects(
+      () => withLockfile(stateDir, "live", async () => "nope"),
+      LockContentionError,
+    );
+    assert.equal(existsSync(recoverPath), true);
+
+    // 2. Dead-PID stale .recover must be cleaned up and reclaimed inline without dropping the tick.
+    writeFileSync(recoverPath, "999998 dead-recover 2026-12-05T11:00:00.000Z\n");
+    utimesSync(recoverPath, twentyMinsAgo, twentyMinsAgo);
+    const recovered = await withLockfile(stateDir, "live", async () => "inline-ok");
+    assert.equal(recovered, "inline-ok");
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(existsSync(recoverPath), false);
+
+    // 3. True multi-process race: two child processes simultaneously reclaiming a stale dead-PID lock.
+    writeFileSync(lockPath, "999999 dead-race 2026-12-05T11:00:00.000Z\n");
+    utimesSync(lockPath, twentyMinsAgo, twentyMinsAgo);
+
+    const vendorsUrl = new URL("../worker/vendors.ts", import.meta.url).href;
+    const childScript = `
+      import { withLockfile, LockContentionError } from ${JSON.stringify(vendorsUrl)};
+      try {
+        await withLockfile(${JSON.stringify(stateDir)}, "live", async () => {
+          await new Promise((r) => setTimeout(r, 150));
+        });
+        console.log("WON");
+      } catch (err) {
+        if (err instanceof LockContentionError) {
+          console.log("CONTENDED");
+        } else {
+          console.error(err);
+          process.exit(2);
+        }
+      }
+    `;
+
+    const runChild = (): Promise<string> =>
+      new Promise((res, rej) => {
+        const proc = spawn(
+          process.execPath,
+          ["--experimental-strip-types", "--input-type=module", "-e", childScript],
+          { cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        proc.stdout.on("data", (d) => { stdout += d.toString(); });
+        proc.stderr.on("data", (d) => { stderr += d.toString(); });
+        proc.on("close", (code) => {
+          if (code !== 0) {
+            rej(new Error(`Child exited ${code}: ${stderr}`));
+          } else {
+            res(stdout.trim());
+          }
+        });
+      });
+
+    const outcomes = await Promise.all([runChild(), runChild()]);
+    assert.equal(outcomes.filter((o) => o === "WON").length, 1);
+    assert.equal(outcomes.filter((o) => o === "CONTENDED").length, 1);
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(existsSync(recoverPath), false);
+  });
+
+  test("isValidDailySnapshot rejects subtly corrupt nested fields and live worker handles same-day gold/spot tie-breaking", async () => {
+    const root = makeTempDir("btc-worker-tiebreak-");
+    const dataDir = join(root, "data");
+    const stateDir = join(root, "state");
+    const seed = loadSeedDataset();
+    const seedLastDate = seed.btc[seed.btc.length - 1].date;
+    const seedGoldDate = seed.gold[seed.gold.length - 1].sourceDate;
+    const seedBlockHeight = seed.btc[seed.btc.length - 1].blockHeight;
+
+    await runDailyWorker(
+      { mode: "daily", seedOnly: true, dataDir, stateDir },
+      { siteDir: root, nowIso: `${seedLastDate}T23:00:00.000Z` },
+    );
+
+    const snapshotPath = join(stateDir, "daily-snapshot.json");
+    const validSnap = JSON.parse(readFileSync(snapshotPath, "utf8")) as Record<string, unknown>;
+    assert.equal(isValidDailySnapshot(validSnap), true);
+
+    const badMvrv = structuredClone(validSnap);
+    (badMvrv.latestBtc as Record<string, unknown>).realizedPrice = "corrupt";
+    assert.equal(isValidDailySnapshot(badMvrv), false);
+
+    const badCross = structuredClone(validSnap);
+    badCross.btcGoldLastDownCross = { date: "2026-11-01" };
+    assert.equal(isValidDailySnapshot(badCross), false);
+
+    const badTail = structuredClone(validSnap);
+    badTail.tail200dPrices = [50_000, Number.NaN];
+    assert.equal(isValidDailySnapshot(badTail), false);
+
+    // Gold tie-breaking on same sourceDate: live quote after 21:00Z is kept on GOLD_QUOTE_URL outage (with goldStale=true).
+    const postCloseGoldFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("coinbase.com")) {
+        return jsonResponse({ last: "45100.00", open: "45000.00" });
+      }
+      if (url.includes("mempool.space")) {
+        return new Response(String(seedBlockHeight + 5), { status: 200 });
+      }
+      if (url.includes("gold.invalid")) {
+        return jsonResponse({ price: 3899.5 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      {
+        env: { goldQuoteUrl: "https://gold.invalid/quote" },
+        vendorDeps: { fetchImpl: postCloseGoldFetch, sleepImpl: noSleep, maxRetries: 0 },
+        nowIso: `${seedGoldDate}T22:30:00.000Z`,
+      },
+    );
+    const liveAfterPostClose = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(liveAfterPostClose.gold.priceUsd, 3899.5);
+    assert.equal(liveAfterPostClose.gold.source, "gold-quote");
+    assert.equal(liveAfterPostClose.gold.stale, false);
+
+    // Next tick: GOLD_QUOTE_URL fails + all BTC spot vendors fail, mempool succeeds.
+    // Must keep post-close 22:30Z gold (newer than 21:00Z snapshot) with goldStale=true,
+    // and prefer snapshot spot (23:59:59Z) over older existingLive spot (22:30:00Z) with spotStale=true.
+    const partialFailFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("mempool.space")) {
+        return new Response(String(seedBlockHeight + 6), { status: 200 });
+      }
+      return new Response("down", { status: 503 });
+    };
+
+    await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      {
+        env: { goldQuoteUrl: "https://gold.invalid/quote" },
+        vendorDeps: { fetchImpl: partialFailFetch, sleepImpl: noSleep, maxRetries: 0 },
+        nowIso: `${seedGoldDate}T22:35:00.000Z`,
+      },
+    );
+    const liveOnOutage = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(liveOnOutage.gold.priceUsd, 3899.5);
+    assert.equal(liveOnOutage.gold.source, "gold-quote");
+    assert.equal(liveOnOutage.gold.stale, true);
+    assert.equal(liveOnOutage.spot.source, "seed-daily");
+    assert.equal(liveOnOutage.spot.stale, true);
+    assert.equal(liveOnOutage.blockHeight.height, seedBlockHeight + 6);
+    assert.equal(liveOnOutage.blockHeight.stale, false);
   });
 });

@@ -276,26 +276,77 @@ function isFiniteOlsFit(value: unknown): boolean {
   );
 }
 
+function isIsoDateString(value: unknown): value is ISODate {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function isNullablePositiveFinite(value: unknown): boolean {
+  return (
+    value === null ||
+    (typeof value === "number" && Number.isFinite(value) && value > 0)
+  );
+}
+
+function isFiniteNumberArray(
+  value: unknown,
+  options: { positiveOnly?: boolean; nonEmpty?: boolean } = {},
+): boolean {
+  if (!Array.isArray(value)) return false;
+  if (options.nonEmpty && value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const n = value[i];
+    if (typeof n !== "number" || !Number.isFinite(n)) return false;
+    if (options.positiveOnly && n <= 0) return false;
+  }
+  return true;
+}
+
+function isValidCrossAnchor(value: unknown): boolean {
+  if (value === null) return true;
+  if (!value || typeof value !== "object") return false;
+  const a = value as Record<string, unknown>;
+  return (
+    isIsoDateString(a.date) &&
+    typeof a.btcPrice === "number" &&
+    Number.isFinite(a.btcPrice) &&
+    a.btcPrice > 0 &&
+    typeof a.goldPrice === "number" &&
+    Number.isFinite(a.goldPrice) &&
+    a.goldPrice > 0 &&
+    typeof a.ratio === "number" &&
+    Number.isFinite(a.ratio) &&
+    a.ratio > 0
+  );
+}
+
 export function isValidDailySnapshot(
   value: unknown,
 ): value is DailySnapshotState {
   if (!value || typeof value !== "object") return false;
   const s = value as Record<string, unknown>;
   if (s.version !== DAILY_SNAPSHOT_VERSION) return false;
-  if (typeof s.asOfDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s.asOfDate)) {
+  if (!isIsoDateString(s.asOfDate)) {
     return false;
   }
-  if (typeof s.onchainDailyAsOf !== "string") return false;
+  if (
+    typeof s.onchainDailyAsOf !== "string" ||
+    !Number.isFinite(Date.parse(s.onchainDailyAsOf))
+  ) {
+    return false;
+  }
 
   const latestBtc = s.latestBtc as Record<string, unknown> | undefined;
   if (
     !latestBtc ||
+    !isIsoDateString(latestBtc.date) ||
     typeof latestBtc.priceUsd !== "number" ||
     !Number.isFinite(latestBtc.priceUsd) ||
     latestBtc.priceUsd <= 0 ||
     typeof latestBtc.blockHeight !== "number" ||
     !Number.isFinite(latestBtc.blockHeight) ||
-    latestBtc.blockHeight <= 0
+    latestBtc.blockHeight <= 0 ||
+    !isNullablePositiveFinite(latestBtc.realizedPrice) ||
+    !isNullablePositiveFinite(latestBtc.mvrv)
   ) {
     return false;
   }
@@ -306,9 +357,16 @@ export function isValidDailySnapshot(
     typeof latestGold.closeUsd !== "number" ||
     !Number.isFinite(latestGold.closeUsd) ||
     latestGold.closeUsd <= 0 ||
-    typeof latestGold.sourceDate !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(latestGold.sourceDate) ||
+    !isIsoDateString(latestGold.sourceDate) ||
     typeof latestGold.filled !== "boolean"
+  ) {
+    return false;
+  }
+
+  if (
+    typeof s.prevDayPriceUsd !== "number" ||
+    !Number.isFinite(s.prevDayPriceUsd) ||
+    s.prevDayPriceUsd <= 0
   ) {
     return false;
   }
@@ -325,18 +383,19 @@ export function isValidDailySnapshot(
   }
 
   if (
-    !Array.isArray(s.powerLawSortedResiduals) ||
-    !Array.isArray(s.tail200dPrices) ||
-    !Array.isArray(s.tail200wPrices) ||
-    !Array.isArray(s.sortedMayerHistory) ||
-    !Array.isArray(s.sortedSma200wHistory) ||
-    !Array.isArray(s.btcGoldTailRatios)
+    !isFiniteNumberArray(s.powerLawSortedResiduals, { nonEmpty: true }) ||
+    !isFiniteNumberArray(s.tail200dPrices, { positiveOnly: true, nonEmpty: true }) ||
+    !isFiniteNumberArray(s.tail200wPrices, { positiveOnly: true, nonEmpty: true }) ||
+    !isFiniteNumberArray(s.sortedMayerHistory, { positiveOnly: true }) ||
+    !isFiniteNumberArray(s.sortedSma200wHistory, { positiveOnly: true }) ||
+    !isFiniteNumberArray(s.btcGoldTailRatios, { positiveOnly: true, nonEmpty: true }) ||
+    !isValidCrossAnchor(s.btcGoldLastDownCross)
   ) {
     return false;
   }
 
   return (
-    typeof s.cycleAthDate === "string" &&
+    isIsoDateString(s.cycleAthDate) &&
     typeof s.cycleAthPrice === "number" &&
     Number.isFinite(s.cycleAthPrice) &&
     s.cycleAthPrice > 0
@@ -415,6 +474,7 @@ export async function runLiveWorker(
       goldQuoteUrl: process.env.GOLD_QUOTE_URL,
       goldQuoteApiKey: process.env.GOLD_QUOTE_API_KEY,
     };
+    const hasGoldQuoteUrl = Boolean(env.goldQuoteUrl?.trim());
 
     const vendorDeps: VendorDeps = {
       ...deps.vendorDeps,
@@ -460,7 +520,7 @@ export async function runLiveWorker(
       goldRes = g;
 
       // Full vendor outage guard: preserve existing valid live.json/summary.json untouched.
-      const goldAttempted = Boolean(env.goldQuoteUrl);
+      const goldAttempted = hasGoldQuoteUrl;
       const allAttemptedFailed =
         spotFailed && blockFailed && (!goldAttempted || goldFailed);
       if (allAttemptedFailed && existingLive && existsSync(summaryPath)) {
@@ -578,7 +638,7 @@ export async function runLiveWorker(
     const goldStale =
       !options.seedOnly &&
       (diffDays(liveDate, goldSourceDate) > 10 ||
-        (Boolean(env.goldQuoteUrl) && goldRes === null));
+        (hasGoldQuoteUrl && goldRes === null));
 
     const inputs: LiveTelemetryInputs = {
       spotPriceUsd,

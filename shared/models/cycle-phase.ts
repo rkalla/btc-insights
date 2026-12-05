@@ -200,8 +200,9 @@ export function computeCyclePhaseState(
   const nextHalvingEstimateDate = addDays(currentDate, daysUntilNextHalving);
 
   // Find global ATH up to currentDate (and include live spot if higher).
-  let athDate = rows[0]?.date ?? currentDate;
-  let athPrice = rows[0]?.priceUsd ?? currentPrice;
+  const firstEligible = rows[0] && rows[0].date <= currentDate ? rows[0] : null;
+  let athDate = firstEligible ? firstEligible.date : currentDate;
+  let athPrice = firstEligible ? firstEligible.priceUsd : currentPrice;
   for (const row of rows) {
     if (row.date > currentDate) break;
     if (row.priceUsd > athPrice) {

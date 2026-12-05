@@ -57,12 +57,15 @@ export function evaluateGoldMoveGuard(
 } {
   if (
     !crossAnchor ||
+    !Number.isFinite(zScore) ||
     zScore > GOLD_CROSS_TOLERANCE_Z ||
     !Number.isFinite(btcPrice) ||
     btcPrice <= 0 ||
     !Number.isFinite(goldPrice) ||
     goldPrice <= 0 ||
+    !Number.isFinite(crossAnchor.btcPrice) ||
     crossAnchor.btcPrice <= 0 ||
+    !Number.isFinite(crossAnchor.goldPrice) ||
     crossAnchor.goldPrice <= 0
   ) {
     return {
