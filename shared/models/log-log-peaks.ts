@@ -103,10 +103,11 @@ export function scoreLogLogPeaks(
 export function buildForwardPeakTargets(
   peakOls: OlsFitStats,
 ): ForwardPeakTarget[] {
+  // Industry halving-epoch numbering: Cycle 5 (2028-2032), Cycle 6 (2032-2036), Cycle 7 (2036-2040).
   const cycles: Array<{ cycle: number; year: number }> = [
-    { cycle: 4, year: 2029 },
-    { cycle: 5, year: 2033 },
-    { cycle: 6, year: 2037 },
+    { cycle: 5, year: 2029 },
+    { cycle: 6, year: 2033 },
+    { cycle: 7, year: 2037 },
   ];
   return cycles.map(({ cycle, year }) => {
     const lowEstimate = evaluateLogLogPeak(peakOls, `${year}-01-15`);

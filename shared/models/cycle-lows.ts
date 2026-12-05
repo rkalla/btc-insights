@@ -12,10 +12,10 @@ interface AnchorWindowSpec {
 }
 
 const BEAR_LOW_WINDOWS: readonly AnchorWindowSpec[] = [
-  { label: "Cycle 1 Low (Nov 2011)", startDate: "2011-06-01", endDate: "2012-03-01" },
-  { label: "Cycle 2 Low (Jan 2015)", startDate: "2014-01-01", endDate: "2015-12-31" },
-  { label: "Cycle 3 Low (Dec 2018)", startDate: "2018-01-01", endDate: "2019-06-01" },
-  { label: "Cycle 4 Low (Nov 2022)", startDate: "2022-01-01", endDate: "2023-06-01" },
+  { label: "Genesis Era Low (Nov 2011)", startDate: "2011-06-01", endDate: "2012-03-01" },
+  { label: "Cycle 1 Low (Jan 2015)", startDate: "2014-01-01", endDate: "2015-12-31" },
+  { label: "Cycle 2 Low (Dec 2018)", startDate: "2018-01-01", endDate: "2019-06-01" },
+  { label: "Cycle 3 Low (Nov 2022)", startDate: "2022-01-01", endDate: "2023-06-01" },
 ];
 
 export const CURRENT_CYCLE_LOW_CUTOFF = "2025-11-01";
@@ -68,7 +68,7 @@ export function extractBearLowAnchors(
     }
     if (currentBest) {
       anchors.push({
-        label: "Cycle 5 Developing Low",
+        label: "Cycle 4 Developing Low",
         date: currentBest.date,
         price: currentBest.priceUsd,
         blockHeight: currentBest.blockHeight,
