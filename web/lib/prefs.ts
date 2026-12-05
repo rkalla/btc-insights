@@ -1,13 +1,23 @@
-import { addDays } from "../../shared/math.ts";
+import { CORE_SIGNAL_IDS } from "../../shared/composite.ts";
+import { addDays, clamp, roundTo } from "../../shared/math.ts";
 import {
+  CORE_SIGNAL_WEIGHTS,
   SEED_START_DATE,
   type ChartPresetId,
   type ISODate,
+  type SignalId,
   type SubPanelId,
 } from "../../shared/types.ts";
 
 export const PREFS_STORAGE_KEY = "btc-insights:prefs:v1";
+export const SIZING_STORAGE_KEY = "btc-insights:sizing:v1";
 export const PREFS_SCHEMA_VERSION = 1 as const;
+
+export type SignalWeightsMap = Record<SignalId, number>;
+
+export const DEFAULT_SIGNAL_WEIGHTS: Readonly<SignalWeightsMap> = {
+  ...CORE_SIGNAL_WEIGHTS,
+};
 
 export const MIN_CHART_DATE: ISODate = SEED_START_DATE; // "2010-07-18"
 export const MAX_CHART_DATE: ISODate = "2045-12-31";
@@ -359,6 +369,7 @@ export interface UserPrefs {
   dateFrom: ISODate;
   dateTo: ISODate;
   subPanel: SubPanelChoice;
+  customSignalWeights: SignalWeightsMap;
 }
 
 const DEFAULT_PRESET = CHART_PRESET_MAP["full-atlas"];
@@ -377,6 +388,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   dateFrom: DEFAULT_PRESET.dateFrom,
   dateTo: DEFAULT_PRESET.dateTo,
   subPanel: DEFAULT_PRESET.subPanel,
+  customSignalWeights: { ...DEFAULT_SIGNAL_WEIGHTS },
 };
 
 export interface StorageLike {
@@ -435,7 +447,10 @@ function overlaysEqual(
 }
 
 export function detectMatchingPreset(
-  prefs: Omit<UserPrefs, "preset" | "version" | "theme" | "timeRangePreset">,
+  prefs: Omit<
+    UserPrefs,
+    "preset" | "version" | "theme" | "timeRangePreset" | "customSignalWeights"
+  >,
 ): ChartPresetId | "custom" {
   for (const preset of CHART_PRESETS) {
     if (
@@ -453,6 +468,35 @@ export function detectMatchingPreset(
     }
   }
   return "custom";
+}
+
+export function sanitizeSignalWeights(
+  raw: unknown,
+  fallback: Readonly<SignalWeightsMap> = DEFAULT_SIGNAL_WEIGHTS,
+): SignalWeightsMap {
+  const out: SignalWeightsMap = { ...fallback };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return out;
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const id of CORE_SIGNAL_IDS) {
+    const val = obj[id];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      out[id] = roundTo(clamp(val, 0, 1), 4);
+    }
+  }
+  return out;
+}
+
+export function hasCustomSignalWeights(
+  weights: Readonly<SignalWeightsMap>,
+): boolean {
+  for (const id of CORE_SIGNAL_IDS) {
+    if (Math.abs(weights[id] - DEFAULT_SIGNAL_WEIGHTS[id]) > 1e-6) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function sanitizePrefs(
@@ -538,6 +582,11 @@ export function sanitizePrefs(
 
   const preset: ChartPresetId | "custom" = matched;
 
+  const customSignalWeights = sanitizeSignalWeights(
+    obj.customSignalWeights,
+    fallback.customSignalWeights,
+  );
+
   return {
     version: PREFS_SCHEMA_VERSION,
     theme,
@@ -552,6 +601,7 @@ export function sanitizePrefs(
     dateFrom,
     dateTo,
     subPanel,
+    customSignalWeights,
   };
 }
 
@@ -559,6 +609,7 @@ export function clonePrefs(prefs: UserPrefs): UserPrefs {
   return {
     ...prefs,
     visibleOverlays: { ...prefs.visibleOverlays },
+    customSignalWeights: { ...prefs.customSignalWeights },
   };
 }
 
@@ -581,6 +632,7 @@ export function applyPreset(
     dateFrom: spec.dateFrom,
     dateTo: spec.dateTo,
     subPanel: spec.subPanel,
+    customSignalWeights: { ...current.customSignalWeights },
   };
 }
 
@@ -595,6 +647,12 @@ export function updatePrefs(
     visibleOverlays: patch.visibleOverlays
       ? { ...patch.visibleOverlays }
       : { ...current.visibleOverlays },
+    customSignalWeights: patch.customSignalWeights
+      ? sanitizeSignalWeights(
+          patch.customSignalWeights,
+          current.customSignalWeights,
+        )
+      : { ...current.customSignalWeights },
   };
   const { dateFrom, dateTo } = normalizeDateWindow(
     merged.dateFrom,
@@ -912,4 +970,107 @@ export function resolveInitialPrefs(
 export function buildShareableUrl(prefs: UserPrefs, baseUrl: string): string {
   const withoutHash = baseUrl.split("#")[0];
   return `${withoutHash}${serializePrefsToHash(prefs)}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Local-Only Portfolio Sizing Preferences (Never Leaves Browser)             */
+/* -------------------------------------------------------------------------- */
+
+export type BudgetCadence = "weekly" | "monthly";
+
+export interface LocalSizingPrefs {
+  budgetUsd: number;
+  cadence: BudgetCadence;
+  dryPowderUsd: number;
+  targetAllocationPct: number | null;
+  currentAllocationPct: number | null;
+}
+
+export const DEFAULT_LOCAL_SIZING: LocalSizingPrefs = {
+  budgetUsd: 250,
+  cadence: "weekly",
+  dryPowderUsd: 0,
+  targetAllocationPct: 10,
+  currentAllocationPct: null,
+};
+
+export function sanitizeLocalSizing(
+  raw: unknown,
+  fallback: LocalSizingPrefs = DEFAULT_LOCAL_SIZING,
+): LocalSizingPrefs {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const obj = raw as Record<string, unknown>;
+  const budgetUsd =
+    typeof obj.budgetUsd === "number" && Number.isFinite(obj.budgetUsd)
+      ? roundTo(clamp(obj.budgetUsd, 0, 1_000_000), 2)
+      : fallback.budgetUsd;
+  const cadence: BudgetCadence =
+    obj.cadence === "monthly" || obj.cadence === "weekly"
+      ? obj.cadence
+      : fallback.cadence;
+  const dryPowderUsd =
+    typeof obj.dryPowderUsd === "number" && Number.isFinite(obj.dryPowderUsd)
+      ? roundTo(clamp(obj.dryPowderUsd, 0, 10_000_000), 2)
+      : fallback.dryPowderUsd;
+  const targetAllocationPct =
+    obj.targetAllocationPct === null
+      ? null
+      : typeof obj.targetAllocationPct === "number" &&
+          Number.isFinite(obj.targetAllocationPct)
+        ? roundTo(clamp(obj.targetAllocationPct, 0, 100), 1)
+        : fallback.targetAllocationPct;
+  const currentAllocationPct =
+    obj.currentAllocationPct === null
+      ? null
+      : typeof obj.currentAllocationPct === "number" &&
+          Number.isFinite(obj.currentAllocationPct)
+        ? roundTo(clamp(obj.currentAllocationPct, 0, 100), 1)
+        : fallback.currentAllocationPct;
+
+  return {
+    budgetUsd,
+    cadence,
+    dryPowderUsd,
+    targetAllocationPct,
+    currentAllocationPct,
+  };
+}
+
+export function loadLocalSizingFromStorage(
+  storage: StorageLike | null = getBrowserStorage(),
+): LocalSizingPrefs {
+  if (!storage) return { ...DEFAULT_LOCAL_SIZING };
+  try {
+    const raw = storage.getItem(SIZING_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_LOCAL_SIZING };
+    return sanitizeLocalSizing(JSON.parse(raw), DEFAULT_LOCAL_SIZING);
+  } catch {
+    return { ...DEFAULT_LOCAL_SIZING };
+  }
+}
+
+export function saveLocalSizingToStorage(
+  sizing: LocalSizingPrefs,
+  storage: StorageLike | null = getBrowserStorage(),
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(SIZING_STORAGE_KEY, JSON.stringify(sizing));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearLocalSizingStorage(
+  storage: StorageLike | null = getBrowserStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(SIZING_STORAGE_KEY);
+  } catch {
+    // Ignore restricted storage environments.
+  }
 }
