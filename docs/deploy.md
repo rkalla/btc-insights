@@ -36,9 +36,9 @@ npm run build
 ./scripts/verify-host.sh "$DEPLOY_HOST"
 ```
 
-- `scripts/deploy-site.sh` verifies built `dist/` artifacts exist, runs `rsync -a --delete --no-perms --no-group --exclude data/ dist/ ...`, restores `<deploy-user>:www-data` ownership and `2750`/`640` permissions, and verifies the `locked` read-only invariant as `www-data`.
+- `scripts/deploy-site.sh` verifies built `dist/` artifacts exist, runs `rsync -a --delete --no-perms --no-group --chmod=D2750,F640 --exclude data/ dist/ ...`, restores `<deploy-user>:www-data` ownership and `2750`/`640` permissions, gracefully reloads `nginx` to flush `open_file_cache`, and verifies the `locked` read-only invariant as `www-data`.
 - `scripts/deploy-job.sh` verifies `job/*.mjs` and `data/seed/SHA256SUMS` and syncs bundled `job/run.mjs`, `job/traffic.mjs`, and `data/seed/` without touching `.env`.
-- `scripts/verify-host.sh` performs a read-only audit of Node 24 LTS, `nginx` syntax & status, `unattended-upgrades`, all three `btc-insights-{live,daily,traffic}.timer` units, inactive Docker, `locked` filesystem permissions, zero hidden files under `/var/www/html`, and origin HTTP caching, gzip, security headers, `/visitors/` redirect, and dotfile denial.
+- `scripts/verify-host.sh` performs a read-only audit of Node 24 LTS, `nginx` syntax & status, `unattended-upgrades`, all three `btc-insights-{live,daily,traffic}.timer` units, inactive Docker, `locked` filesystem permissions, zero hidden files under `/var/www/html`, and origin HTTP caching, gzip, security headers, `/visitors/` redirect, dotfile denial, and non-cacheable 403/404 responses.
 
 ## Systemd Units
 

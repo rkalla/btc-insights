@@ -59,6 +59,7 @@ for f in \
 done
 sudo -u www-data test ! -w /var/www/html
 sudo -u www-data test ! -w /var/www/html/index.html
+sudo -u www-data test ! -w /var/www/html/insights/index.html
 sudo -u www-data test ! -w /var/www/html/data
 echo 'locked'
 
@@ -70,17 +71,24 @@ echo '--- origin http caching, gzip & security headers ---'
 check_route() {
   route=\"\$1\"
   expected_cc=\"\$2\"
+  expect_gzip=\"\${3:-yes}\"
   headers=\$(curl -sSI -H 'Accept-Encoding: gzip' \"http://localhost:8000\${route}\" | tr -d '\r')
   printf '%s\n' \"\$headers\" | grep -qi '^HTTP/1\.[01] 200'
-  printf '%s\n' \"\$headers\" | grep -qi '^Content-Encoding: gzip'
+  if [ \"\$expect_gzip\" = 'yes' ]; then
+    printf '%s\n' \"\$headers\" | grep -qi '^Content-Encoding: gzip'
+    printf '%s\n' \"\$headers\" | grep -qi '^Vary: Accept-Encoding'
+  fi
   printf '%s\n' \"\$headers\" | grep -qi \"^Cache-Control: \${expected_cc}\$\"
   printf '%s\n' \"\$headers\" | grep -qi '^Content-Security-Policy:'
   printf '%s\n' \"\$headers\" | grep -qi '^X-Content-Type-Options: nosniff'
   printf '%s\n' \"\$headers\" | grep -qi '^X-Frame-Options: DENY'
+  printf '%s\n' \"\$headers\" | grep -qi '^Referrer-Policy: strict-origin-when-cross-origin'
+  printf '%s\n' \"\$headers\" | grep -qi '^Permissions-Policy:'
 }
 
 check_route '/' 'public, max-age=60, stale-while-revalidate=300'
 check_route '/insights' 'public, max-age=60, stale-while-revalidate=300'
+check_route '/insights/' 'public, max-age=60, stale-while-revalidate=300'
 check_route '/data/summary.json' 'public, max-age=30, stale-while-revalidate=120'
 check_route '/data/live.json' 'public, max-age=30, stale-while-revalidate=120'
 check_route '/data/history.json' 'public, max-age=3600, stale-while-revalidate=86400'
@@ -90,14 +98,20 @@ check_route '/llms.txt' 'public, max-age=300'
 first_asset=\$(find /var/www/html/assets -maxdepth 1 -type f -name '*.js' | head -n 1 | xargs basename)
 test -n \"\$first_asset\"
 check_route \"/assets/\${first_asset}\" 'public, max-age=31536000, immutable'
+check_route '/fonts/geist-latin-400-normal.woff2' 'public, max-age=31536000, immutable' 'no'
 
-visitors_headers=\$(curl -sSI 'http://localhost:8000/visitors/' | tr -d '\r')
-printf '%s\n' \"\$visitors_headers\" | grep -qi '^HTTP/1\.[01] 301'
-printf '%s\n' \"\$visitors_headers\" | grep -qi '^Location: /insights\$'
+for vpath in /visitors /visitors/; do
+  visitors_headers=\$(curl -sSI \"http://localhost:8000\${vpath}\" | tr -d '\r')
+  printf '%s\n' \"\$visitors_headers\" | grep -qi '^HTTP/1\.[01] 301'
+  printf '%s\n' \"\$visitors_headers\" | grep -qi '^Location: /insights\$'
+done
 
-for dotpath in /.env /.git; do
-  code=\$(curl -s -o /dev/null -w '%{http_code}' \"http://localhost:8000\${dotpath}\")
-  test \"\$code\" = '403' -o \"\$code\" = '404'
+for errpath in /.env /.git /assets/nonexistent-audit-check.js; do
+  err_headers=\$(curl -sSI \"http://localhost:8000\${errpath}\" | tr -d '\r')
+  printf '%s\n' \"\$err_headers\" | grep -qiE '^HTTP/1\.[01] (403|404)'
+  printf '%s\n' \"\$err_headers\" | grep -qi '^X-Content-Type-Options: nosniff'
+  printf '%s\n' \"\$err_headers\" | grep -qi '^X-Frame-Options: DENY'
+  ! printf '%s\n' \"\$err_headers\" | grep -qi '^Cache-Control:.*public'
 done
 echo 'origin http audit: ok'
 "

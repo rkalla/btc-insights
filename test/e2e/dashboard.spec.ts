@@ -55,10 +55,15 @@ async function waitForThemeTransitions(page: Page): Promise<void> {
 
 async function expectWcagClean(page: Page): Promise<void> {
   await waitForThemeTransitions(page);
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa"])
+  const wcagResults = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
-  expect(results.violations).toEqual([]);
+  expect(wcagResults.violations).toEqual([]);
+
+  const landmarkResults = await new AxeBuilder({ page })
+    .withRules(["landmark-unique"])
+    .analyze();
+  expect(landmarkResults.violations).toEqual([]);
 }
 
 test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite", () => {
@@ -84,8 +89,14 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(page.getByTestId("new-cash-posture")).toContainText(
       "New Cash Posture",
     );
+    await expect(page.getByTestId("new-cash-posture")).toContainText(
+      /Accumulation|DCA|Hold|Pause|Reserve|Deploy|Trim|Sell/i,
+    );
     await expect(page.getByTestId("held-coins-posture")).toContainText(
       "Held Coins Posture",
+    );
+    await expect(page.getByTestId("held-coins-posture")).toContainText(
+      /Hold|Trim|Take|Structural|Core|Protect/i,
     );
 
     // MasterChart canvas renders with desktop dimensions
@@ -101,6 +112,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
 
     // 2. All 6 Chart Presets switch scales, axes, date ranges, sub-panels, and overlays cleanly
     await page.getByTestId("preset-bear-floor-hunter").click();
+    await expect(page.getByTestId("preset-bear-floor-hunter")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -124,6 +139,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
 
     await page.getByTestId("preset-cycle-lows-log-log").click();
+    await expect(page.getByTestId("preset-cycle-lows-log-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -142,6 +161,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
 
     await page.getByTestId("preset-linear-channel").click();
+    await expect(page.getByTestId("preset-linear-channel")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("yaxis-linear")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -157,6 +180,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     ).toHaveAttribute("aria-pressed", "true");
 
     await page.getByTestId("preset-projections-vol").click();
+    await expect(page.getByTestId("preset-projections-vol")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -176,6 +203,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
 
     await page.getByTestId("preset-cowen-roadmap").click();
+    await expect(page.getByTestId("preset-cowen-roadmap")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("toggle-cycle-phase")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -187,6 +218,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     ).toHaveAttribute("aria-pressed", "true");
 
     await page.getByTestId("preset-full-atlas").click();
+    await expect(page.getByTestId("preset-full-atlas")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -253,6 +288,9 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     const initialNormPowerLaw = await page
       .getByTestId("weight-norm-power-law")
       .textContent();
+    const initialDynamicBtc = await page
+      .getByTestId("bt-kpi-dynamic-btc")
+      .textContent();
     await page.getByTestId("weight-toggle-btc-gold").uncheck();
     await page.getByTestId("weight-slider-power-law").fill("50");
     await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
@@ -261,6 +299,9 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
       .textContent();
     expect(updatedNormPowerLaw).not.toBe(initialNormPowerLaw);
     await expect(page.getByTestId("bt-kpi-alpha")).not.toHaveText("—");
+    await expect(page.getByTestId("bt-kpi-dynamic-btc")).not.toHaveText(
+      initialDynamicBtc ?? "",
+    );
 
     expectCleanTelemetry(telemetry);
   });
@@ -325,7 +366,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
     await expect(page.getByTestId("date-to-input")).toHaveValue("2040-12-31");
 
-    // Reset restores Full Atlas defaults cleanly and survives reload
+    // Reset restores Full Atlas defaults cleanly, clears share hash, and survives reload
     await page.getByTestId("reset-defaults-btn").click();
     await expect(page.getByTestId("preset-full-atlas")).toHaveAttribute(
       "aria-pressed",
@@ -336,6 +377,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
       "true",
     );
     await expect(page.getByTestId("customized-reset-indicator")).toBeHidden();
+    expect(page.url()).not.toContain("#v=1");
 
     await page.reload();
     await expect(page.getByTestId("preset-full-atlas")).toHaveAttribute(
@@ -365,8 +407,9 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(page.locator("html")).toHaveClass(/light/);
     await expectWcagClean(page);
 
-    // Navigate to /insights/ -> shares light theme, renders 24h hourly & daily charts + tables
-    await page.goto("/insights/");
+    // Navigate to /insights/ via header nav link -> shares light theme, renders 24h hourly & daily charts + tables
+    await page.locator('header a[href="/insights/"]').click();
+    await page.waitForURL("**/insights/");
     await expect(page.locator("html")).toHaveClass(/light/);
     await expect(page.getByTestId("insights-page")).toBeVisible();
     await expect(page.getByTestId("kpi-strip")).toBeVisible();
@@ -422,7 +465,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
       page.getByTestId("master-chart-canvas-wrapper").locator("canvas").first(),
     ).toBeVisible();
 
-    // Switch preset & expand a signal card on mobile
+    // Switch preset, expand signal cards, and open Personal Drawer on mobile
     await page.getByTestId("preset-bear-floor-hunter").click();
     await expect(page.getByTestId("subpanel-mvrv")).toHaveAttribute(
       "aria-pressed",
@@ -430,6 +473,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
     await page.getByTestId("expand-signal-power-law").click();
     await expect(page.getByTestId("signal-details-power-law")).toBeVisible();
+    await page.getByTestId("expand-signal-cycle-lows").click();
+    await expect(page.getByTestId("signal-details-cycle-lows")).toBeVisible();
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("personal-drawer")).toBeVisible();
 
     const dashboardOverflow = await page.evaluate(
       () =>
