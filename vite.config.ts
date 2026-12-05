@@ -18,6 +18,18 @@ export default defineConfig({
         main: resolve(rootDir, "web/index.html"),
         insights: resolve(rootDir, "web/insights/index.html"),
       },
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) {
+            return "echarts";
+          }
+          if (id.includes("node_modules/react") || id.includes("node_modules/react-dom")) {
+            return "react-vendor";
+          }
+          return undefined;
+        },
+      },
     },
+    chunkSizeWarningLimit: 700,
   },
 });
