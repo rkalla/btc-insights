@@ -209,3 +209,26 @@ test("docs/deploy.md documents the Slice 0 v2 host baseline", () => {
     true,
   );
 });
+
+test("deploy and host verification scripts enforce read-only permissions, timers, caching, and dotfile denial", () => {
+  assert.equal(deploySiteSh.includes("--exclude data/"), true);
+  assert.equal(deploySiteSh.includes("chmod 2750"), true);
+  assert.equal(deploySiteSh.includes("chmod 640"), true);
+  assert.equal(deploySiteSh.includes("echo locked"), true);
+
+  assert.equal(deployJobSh.includes("--exclude .env"), true);
+  assert.equal(deployJobSh.includes("job/run.mjs"), true);
+  assert.equal(deployJobSh.includes("job/traffic.mjs"), true);
+  assert.equal(deployJobSh.includes("sha256sum -c data/seed/SHA256SUMS"), true);
+
+  assert.equal(verifyHostSh.includes("btc-insights-live.timer"), true);
+  assert.equal(verifyHostSh.includes("btc-insights-daily.timer"), true);
+  assert.equal(verifyHostSh.includes("btc-insights-traffic.timer"), true);
+  assert.equal(verifyHostSh.includes("sudo nginx -t"), true);
+  assert.equal(verifyHostSh.includes("Content-Encoding: gzip"), true);
+  assert.equal(
+    verifyHostSh.includes("public, max-age=31536000, immutable"),
+    true,
+  );
+  assert.equal(verifyHostSh.includes("/.env /.git"), true);
+});

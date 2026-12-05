@@ -1,0 +1,471 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
+
+interface TelemetryCollector {
+  thirdPartyUrls: string[];
+  failedResponses: string[];
+  pageErrors: string[];
+  consoleErrors: string[];
+}
+
+function attachTelemetryListeners(page: Page): TelemetryCollector {
+  const collector: TelemetryCollector = {
+    thirdPartyUrls: [],
+    failedResponses: [],
+    pageErrors: [],
+    consoleErrors: [],
+  };
+
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
+      collector.thirdPartyUrls.push(req.url());
+    }
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) {
+      collector.failedResponses.push(`${res.status()} ${res.url()}`);
+    }
+  });
+  page.on("pageerror", (err) => collector.pageErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      collector.consoleErrors.push(msg.text());
+    }
+  });
+
+  return collector;
+}
+
+function expectCleanTelemetry(collector: TelemetryCollector): void {
+  expect(collector.thirdPartyUrls).toEqual([]);
+  expect(collector.failedResponses).toEqual([]);
+  expect(collector.pageErrors).toEqual([]);
+  expect(collector.consoleErrors).toEqual([]);
+}
+
+async function waitForThemeTransitions(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const transitions = document
+      .getAnimations()
+      .filter((anim) => anim instanceof CSSTransition);
+    await Promise.all(transitions.map((anim) => anim.finished.catch(() => {})));
+  });
+}
+
+async function expectWcagClean(page: Page): Promise<void> {
+  await waitForThemeTransitions(page);
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa"])
+    .analyze();
+  expect(results.violations).toEqual([]);
+}
+
+test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite", () => {
+  test("desktop (1440x900): Hero Spectrum, all 6 presets, overlays, date slicing, sub-panels, signal cards, and backtest simulator", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const telemetry = attachTelemetryListeners(page);
+
+    await page.goto("/");
+
+    // 1. Hero Spectrum: live spot, 0–100 score, 7-zone badge, consensus count, New Cash & Held Coins posture
+    const hero = page.getByTestId("hero-spectrum");
+    await expect(hero).toBeVisible();
+    await expect(hero).toContainText(/\d+(?:\.\d)? \/ 100/);
+    await expect(page.getByTestId("telemetry-spot-price")).toContainText(/\$\d/);
+    await expect(page.getByTestId("active-zone-badge")).toContainText(
+      /Maximum Accumulation|High-Conviction Accumulation|Value Accumulation|Neutral \/ Hold|Caution \/ Trim|High Euphoria|Extreme Overheating/,
+    );
+    await expect(page.getByTestId("telemetry-consensus-pill")).toContainText(
+      /\d+ of 6 Core Signals/,
+    );
+    await expect(page.getByTestId("new-cash-posture")).toContainText(
+      "New Cash Posture",
+    );
+    await expect(page.getByTestId("held-coins-posture")).toContainText(
+      "Held Coins Posture",
+    );
+
+    // MasterChart canvas renders with desktop dimensions
+    const canvas = page
+      .getByTestId("master-chart-canvas-wrapper")
+      .locator("canvas")
+      .first();
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(600);
+    expect(box!.height).toBeGreaterThan(320);
+
+    // 2. All 6 Chart Presets switch scales, axes, date ranges, sub-panels, and overlays cleanly
+    await page.getByTestId("preset-bear-floor-hunter").click();
+    await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("xaxis-time")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-mvrv")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2014-01-01");
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2027-12-31");
+    await expect(
+      page.getByTestId("overlay-pill-deepCapitulation"),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("overlay-pill-powerLaw")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await page.getByTestId("preset-cycle-lows-log-log").click();
+    await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("xaxis-block-height")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("overlay-pill-cycleLows")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("overlay-pill-powerLaw")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await page.getByTestId("preset-linear-channel").click();
+    await expect(page.getByTestId("yaxis-linear")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("xaxis-time")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2017-01-01");
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2031-12-31");
+    await expect(
+      page.getByTestId("overlay-pill-linearChannel"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByTestId("preset-projections-vol").click();
+    await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-volatility")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2040-12-31");
+    await expect(page.getByTestId("overlay-pill-volCorridor")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("overlay-pill-semiLogCagr")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await page.getByTestId("preset-cowen-roadmap").click();
+    await expect(page.getByTestId("toggle-cycle-phase")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2018-01-01");
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2042-12-31");
+    await expect(
+      page.getByTestId("overlay-pill-cowenMilestones"),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByTestId("preset-full-atlas").click();
+    await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("xaxis-time")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-composite")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2010-07-18");
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2038-12-31");
+
+    // 3. Overlay pill toggle + solo, date slicing, and sub-panel switcher
+    const powerLawPill = page.getByTestId("overlay-pill-powerLaw");
+    await powerLawPill.click();
+    await expect(powerLawPill).toHaveAttribute("aria-pressed", "false");
+    await powerLawPill.click();
+    await expect(powerLawPill).toHaveAttribute("aria-pressed", "true");
+
+    const smaPill = page.getByTestId("overlay-pill-sma200w");
+    await smaPill.dblclick();
+    await expect(smaPill).toHaveAttribute("data-solo", "true");
+    await expect(powerLawPill).toHaveAttribute("aria-pressed", "false");
+    await smaPill.dblclick();
+    await expect(smaPill).toHaveAttribute("data-solo", "false");
+    await expect(powerLawPill).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByTestId("range-2017-2035").click();
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2017-01-01");
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2035-12-31");
+    await page.getByTestId("date-from-input").fill("2020-01-01");
+    await expect(page.getByTestId("date-from-input")).toHaveValue("2020-01-01");
+
+    for (const sp of ["volatility", "mvrv", "btc-gold", "composite"] as const) {
+      await page.getByTestId(`subpanel-${sp}`).click();
+      await expect(page.getByTestId(`subpanel-${sp}`)).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+
+    // 4. Signal cards expand with backtest/Wilson floors & "Where This Model Breaks"
+    await expect(page.getByTestId("signal-grid")).toBeVisible();
+    await expect(page.getByTestId("breaks-box-power-law")).toContainText(
+      "Where This Model Breaks",
+    );
+    const backtestStrip = page.getByTestId("backtest-strip-power-law");
+    await expect(backtestStrip).toContainText("W90 floor");
+    await expect(backtestStrip).toContainText("1Y Med");
+    await expect(backtestStrip).toContainText("2Y Med");
+    await expect(backtestStrip).toContainText("4Y Med");
+    await page.getByTestId("expand-signal-power-law").click();
+    const details = page.getByTestId("signal-details-power-law");
+    await expect(details).toBeVisible();
+    await expect(details).toContainText("Origin & Thesis");
+    await expect(details).toContainText("Formula");
+    await expect(details).toContainText("Start-Year Sensitivity");
+
+    // 5. Backtest Simulator updates dynamically on custom weights
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    const initialNormPowerLaw = await page
+      .getByTestId("weight-norm-power-law")
+      .textContent();
+    await page.getByTestId("weight-toggle-btc-gold").uncheck();
+    await page.getByTestId("weight-slider-power-law").fill("50");
+    await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
+    const updatedNormPowerLaw = await page
+      .getByTestId("weight-norm-power-law")
+      .textContent();
+    expect(updatedNormPowerLaw).not.toBe(initialNormPowerLaw);
+    await expect(page.getByTestId("bt-kpi-alpha")).not.toHaveText("—");
+
+    expectCleanTelemetry(telemetry);
+  });
+
+  test("desktop (1440x900): localStorage persistence survives hard reload, Reset restores defaults, and URL hash overrides localStorage on load", async ({
+    page,
+    browser,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const telemetry = attachTelemetryListeners(page);
+
+    // Create a shareable URL for projections-vol + volCorridor solo in an isolated context
+    const senderContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+    });
+    const senderPage = await senderContext.newPage();
+    await senderPage.goto("/");
+    await expect(senderPage.getByTestId("hero-spectrum")).toBeVisible();
+    await senderPage.getByTestId("preset-projections-vol").click();
+    await senderPage.getByTestId("overlay-pill-volCorridor").dblclick();
+    await senderPage.getByTestId("copy-share-link").click();
+    const sharedUrl = senderPage.url();
+    expect(sharedUrl).toContain("#v=1");
+    await senderContext.close();
+
+    // Customize workspace in primary session -> saved in localStorage
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await page.getByTestId("preset-linear-channel").click();
+    await page.getByTestId("subpanel-mvrv").click();
+    await page.getByTestId("toggle-cycle-phase").click();
+    await expect(page.getByTestId("customized-reset-indicator")).toBeVisible();
+
+    // Hard reload verifies localStorage persistence
+    await page.reload();
+    await expect(page.getByTestId("yaxis-linear")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-mvrv")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("toggle-cycle-phase")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Navigating to a shared URL hash overrides existing localStorage on load
+    await page.goto(sharedUrl);
+    await expect(page.getByTestId("yaxis-log")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-volatility")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("overlay-pill-volCorridor")).toHaveAttribute(
+      "data-solo",
+      "true",
+    );
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2040-12-31");
+
+    // Reset restores Full Atlas defaults cleanly and survives reload
+    await page.getByTestId("reset-defaults-btn").click();
+    await expect(page.getByTestId("preset-full-atlas")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-composite")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("customized-reset-indicator")).toBeHidden();
+
+    await page.reload();
+    await expect(page.getByTestId("preset-full-atlas")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("subpanel-composite")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    expectCleanTelemetry(telemetry);
+  });
+
+  test("desktop (1440x900): /insights traffic analytics + dark/light WCAG axe-core checks on both routes", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const telemetry = attachTelemetryListeners(page);
+
+    // Dashboard dark & light WCAG checks
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expectWcagClean(page);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expectWcagClean(page);
+
+    // Navigate to /insights/ -> shares light theme, renders 24h hourly & daily charts + tables
+    await page.goto("/insights/");
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(page.getByTestId("kpi-strip")).toBeVisible();
+
+    const trafficCanvas = page
+      .getByTestId("traffic-chart-canvas")
+      .locator("canvas")
+      .first();
+    await expect(trafficCanvas).toBeVisible();
+    const box = await trafficCanvas.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(500);
+    expect(box!.height).toBeGreaterThan(250);
+
+    // Switch 24h hourly -> 30d daily chart
+    await page.getByTestId("timeframe-30d").click();
+    await expect(page.getByTestId("timeframe-30d")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("traffic-chart-section")).toContainText(
+      "Daily UTC rollups",
+    );
+
+    // Breakdown tables
+    await expect(page.getByTestId("table-top-pages")).toContainText("/");
+    await expect(page.getByTestId("table-top-referrers")).toContainText(
+      "github.com",
+    );
+    await expect(page.getByTestId("table-feed-breakdown")).toContainText(
+      "/data/live.json",
+    );
+
+    // Light & dark WCAG checks on /insights/
+    await expectWcagClean(page);
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expectWcagClean(page);
+
+    expectCleanTelemetry(telemetry);
+  });
+
+  test("mobile (390x844): dashboard & /insights render without horizontal overflow and pass dark/light WCAG checks", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const telemetry = attachTelemetryListeners(page);
+
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("active-zone-badge")).toBeVisible();
+    await expect(
+      page.getByTestId("master-chart-canvas-wrapper").locator("canvas").first(),
+    ).toBeVisible();
+
+    // Switch preset & expand a signal card on mobile
+    await page.getByTestId("preset-bear-floor-hunter").click();
+    await expect(page.getByTestId("subpanel-mvrv")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.getByTestId("expand-signal-power-law").click();
+    await expect(page.getByTestId("signal-details-power-law")).toBeVisible();
+
+    const dashboardOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(dashboardOverflow).toBeLessThanOrEqual(1);
+
+    // Mobile WCAG dark & light on /
+    await expectWcagClean(page);
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expectWcagClean(page);
+
+    // Mobile /insights/ check
+    await page.goto("/insights/");
+    await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(
+      page.getByTestId("traffic-chart-canvas").locator("canvas").first(),
+    ).toBeVisible();
+    await page.getByTestId("timeframe-30d").click();
+    await expect(page.getByTestId("table-top-pages")).toBeVisible();
+
+    const insightsOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(insightsOverflow).toBeLessThanOrEqual(2);
+
+    // Mobile WCAG light & dark on /insights/
+    await expectWcagClean(page);
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expectWcagClean(page);
+
+    expectCleanTelemetry(telemetry);
+  });
+});

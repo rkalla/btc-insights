@@ -36,9 +36,9 @@ npm run build
 ./scripts/verify-host.sh "$DEPLOY_HOST"
 ```
 
-- `scripts/deploy-site.sh` runs `rsync -a --delete --no-perms --no-group --exclude data/ dist/ ...`, restores `www-data` group ownership and `2750`/`640` permissions, and verifies the `locked` read-only invariant as `www-data`.
-- `scripts/deploy-job.sh` syncs bundled `job/run.mjs`, `job/traffic.mjs`, and `data/seed/` without touching `.env`.
-- `scripts/verify-host.sh` performs a read-only audit of Node 24 LTS, `nginx`, `unattended-upgrades`, inactive Docker, and `locked` filesystem permissions.
+- `scripts/deploy-site.sh` verifies built `dist/` artifacts exist, runs `rsync -a --delete --no-perms --no-group --exclude data/ dist/ ...`, restores `<deploy-user>:www-data` ownership and `2750`/`640` permissions, and verifies the `locked` read-only invariant as `www-data`.
+- `scripts/deploy-job.sh` verifies `job/*.mjs` and `data/seed/SHA256SUMS` and syncs bundled `job/run.mjs`, `job/traffic.mjs`, and `data/seed/` without touching `.env`.
+- `scripts/verify-host.sh` performs a read-only audit of Node 24 LTS, `nginx` syntax & status, `unattended-upgrades`, all three `btc-insights-{live,daily,traffic}.timer` units, inactive Docker, `locked` filesystem permissions, zero hidden files under `/var/www/html`, and origin HTTP caching, gzip, security headers, `/visitors/` redirect, and dotfile denial.
 
 ## Systemd Units
 
