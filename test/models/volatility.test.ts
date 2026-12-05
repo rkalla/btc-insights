@@ -81,4 +81,34 @@ describe("Volatility Compression, Linear Channel & 2027-2040 Projections", () =>
     assert.ok(p2038.volCorridorLow >= 325_000 && p2038.volCorridorLow <= 445_000);
     assert.ok(p2030.volCorridorHigh > p2030.volCorridorLow);
   });
+
+  test("buildProjections2027To2040 does not flatten elapsed 2027 months when latestDate is mid-2027", () => {
+    const pl = computePowerLawSeries(btc);
+    const cl = computeCycleLowsSeries(btc);
+    const ll = computeLogLogPeaksSeries(btc);
+
+    const projections = buildProjections2027To2040({
+      latestDate: "2027-06-15",
+      latestBlockHeight: 995_000,
+      powerLawFit: pl.fullHistoryFit,
+      cycleLowsBlockFit: cl.blockHeightOls,
+      logLogPeakFit: ll.peakOls,
+      troughMultiplier: ll.troughMultiplier,
+    });
+
+    assert.equal(projections.length, 168);
+    // Elapsed 2027 months (Jan..Jun 2027) must remain strictly increasing, never clamped flat.
+    for (let i = 1; i < projections.length; i += 1) {
+      assert.ok(
+        projections[i].blockHeightEstimate > projections[i - 1].blockHeightEstimate,
+        `Expected strictly increasing blockHeightEstimate at ${projections[i].date}`,
+      );
+      assert.ok(
+        projections[i].cycleLowsFloor > projections[i - 1].cycleLowsFloor,
+        `Expected strictly increasing cycleLowsFloor at ${projections[i].date}`,
+      );
+    }
+    assert.ok(projections[0].blockHeightEstimate < 995_000);
+    assert.ok(projections[6].blockHeightEstimate > 995_000);
+  });
 });

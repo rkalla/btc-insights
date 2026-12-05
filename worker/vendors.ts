@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -28,6 +29,7 @@ export interface VendorDeps {
   sleepImpl?: SleepLike;
   timeoutMs?: number;
   maxRetries?: number;
+  nowIso?: ISOTimestamp;
 }
 
 export interface LiveSpotQuote {
@@ -59,7 +61,27 @@ export interface CoinMetricsDailyBar {
 }
 
 const DEFAULT_TIMEOUT_MS = 12_000;
+const LIVE_FAILOVER_TIMEOUT_MS = 6_000;
+const LIVE_FAILOVER_MAX_RETRIES = 1;
 const LOCK_STALE_MS = 15 * 60_000;
+
+function withLiveDefaults(deps: VendorDeps): VendorDeps {
+  return {
+    timeoutMs: LIVE_FAILOVER_TIMEOUT_MS,
+    maxRetries: LIVE_FAILOVER_MAX_RETRIES,
+    ...deps,
+  };
+}
+
+class NonRetryableHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, url: string) {
+    super(`HTTP ${status} fetching ${url}`);
+    this.name = "NonRetryableHttpError";
+    this.status = status;
+  }
+}
 
 export const defaultSleep: SleepLike = (ms) =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -71,6 +93,44 @@ export class LockContentionError extends Error {
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // EPERM means the process exists but belongs to another user.
+    return code === "EPERM";
+  }
+}
+
+function inspectStaleLock(lockPath: string): "missing" | "active" | "stale" {
+  let st;
+  let content: string;
+  try {
+    st = statSync(lockPath);
+    content = readFileSync(lockPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return "missing";
+    }
+    return "active";
+  }
+
+  if (Date.now() - st.mtimeMs <= LOCK_STALE_MS) {
+    return "active";
+  }
+
+  const pidToken = content.trim().split(/\s+/)[0];
+  const pid = Number(pidToken);
+  if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+    return "active";
+  }
+
+  return "stale";
+}
+
 export async function withLockfile<T>(
   stateDir: string,
   lockName: string,
@@ -78,50 +138,108 @@ export async function withLockfile<T>(
 ): Promise<T> {
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const lockPath = join(stateDir, `${lockName}.lock`);
+  const recoverPath = `${lockPath}.recover`;
+  const token = randomBytes(8).toString("hex");
+  const payload = `${process.pid} ${token} ${new Date().toISOString()}\n`;
 
-  const acquire = (): number => {
+  const acquire = (): void => {
     const fd = openSync(lockPath, "wx", 0o600);
-    writeFileSync(fd, `${process.pid} ${new Date().toISOString()}\n`, "utf8");
-    return fd;
+    try {
+      writeFileSync(fd, payload, "utf8");
+    } catch (writeErr) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // ignore unlink failure
+      }
+      throw writeErr;
+    }
+    closeSync(fd);
   };
 
-  let fd: number;
+  const acquireOrContend = (): void => {
+    try {
+      acquire();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+        throw new LockContentionError(lockPath);
+      }
+      throw err;
+    }
+  };
+
   try {
-    fd = acquire();
+    acquire();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code !== "EEXIST") throw err;
 
-    let isStale = false;
-    try {
-      const st = statSync(lockPath);
-      if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-        isStale = true;
-      }
-    } catch {
-      isStale = true;
-    }
-
-    if (!isStale) {
+    const status = inspectStaleLock(lockPath);
+    if (status === "active") {
       throw new LockContentionError(lockPath);
     }
+    if (status === "missing") {
+      acquireOrContend();
+    } else {
+      // Serialize stale-lock reclamation with an atomic recovery lock to avoid TOCTOU races.
+      let recoverFd: number;
+      try {
+        recoverFd = openSync(recoverPath, "wx", 0o600);
+      } catch (recoverErr) {
+        if ((recoverErr as NodeJS.ErrnoException)?.code !== "EEXIST") {
+          throw recoverErr;
+        }
+        // Clean up an abandoned recovery lock only if it is itself stale.
+        try {
+          const rst = statSync(recoverPath);
+          if (Date.now() - rst.mtimeMs > LOCK_STALE_MS) {
+            unlinkSync(recoverPath);
+          }
+        } catch {
+          // ignore
+        }
+        throw new LockContentionError(lockPath);
+      }
 
-    try {
-      unlinkSync(lockPath);
-    } catch {
-      // ignore race on stale unlink
+      try {
+        closeSync(recoverFd);
+        const rechecked = inspectStaleLock(lockPath);
+        if (rechecked === "active") {
+          throw new LockContentionError(lockPath);
+        }
+        if (rechecked === "stale") {
+          try {
+            unlinkSync(lockPath);
+          } catch {
+            // ignore race if already removed
+          }
+        }
+        acquireOrContend();
+      } finally {
+        try {
+          unlinkSync(recoverPath);
+        } catch {
+          // ignore recovery lock cleanup failure
+        }
+      }
     }
-    fd = acquire();
   }
 
   try {
-    closeSync(fd);
     return await fn();
   } finally {
     try {
-      unlinkSync(lockPath);
+      const current = readFileSync(lockPath, "utf8");
+      if (current.includes(token)) {
+        unlinkSync(lockPath);
+      }
     } catch {
-      // ignore already-removed lockfile
+      // ignore already-removed or inaccessible lockfile
     }
   }
 }
@@ -140,7 +258,7 @@ export function writeAtomicFileWithGzip(
 
   const rawBuf = typeof content === "string" ? Buffer.from(content, "utf8") : content;
   const gzBuf = gzipSync(rawBuf, { level: 9 });
-  const suffix = `.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+  const suffix = `.tmp.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}`;
 
   const tmpRaw = `${targetPath}${suffix}`;
   const tmpGz = `${targetPath}.gz${suffix}`;
@@ -168,9 +286,19 @@ export function writeAtomicFileWithGzip(
 export function writeAtomicJson(targetPath: string, payload: unknown): void {
   const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true });
-  const tmp = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
-  renameSync(tmp, targetPath);
+  const tmp = `${targetPath}.tmp.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, targetPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 export function readJsonIfExists<T>(filePath: string): T | null {
@@ -207,8 +335,11 @@ async function fetchTextWithRetry(
       });
       if (!response.ok) {
         const retryable = response.status === 429 || response.status >= 500;
+        if (!retryable) {
+          throw new NonRetryableHttpError(response.status, url);
+        }
         const err = new Error(`HTTP ${response.status} fetching ${url}`);
-        if (!retryable || attempt === maxRetries) {
+        if (attempt === maxRetries) {
           throw err;
         }
         lastError = err;
@@ -216,6 +347,9 @@ async function fetchTextWithRetry(
       }
       return await response.text();
     } catch (err) {
+      if (err instanceof NonRetryableHttpError) {
+        throw err;
+      }
       lastError = err;
       if (attempt === maxRetries) {
         throw err;
@@ -241,11 +375,13 @@ async function fetchJsonWithRetry<T>(
 export async function fetchCoinbaseSpot(
   deps: VendorDeps = {},
 ): Promise<LiveSpotQuote> {
+  const liveDeps = withLiveDefaults(deps);
+  const nowIso = liveDeps.nowIso ?? new Date().toISOString();
   try {
     const stats = await fetchJsonWithRetry<{ last?: string; open?: string }>(
       "https://api.exchange.coinbase.com/products/BTC-USD/stats",
       {},
-      deps,
+      liveDeps,
     );
     const priceUsd = Number(stats.last);
     if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
@@ -258,13 +394,13 @@ export async function fetchCoinbaseSpot(
       priceUsd,
       change24hPct,
       source: "coinbase",
-      asOf: new Date().toISOString(),
+      asOf: nowIso,
     };
   } catch {
     const ticker = await fetchJsonWithRetry<{ price?: string; time?: string }>(
       "https://api.exchange.coinbase.com/products/BTC-USD/ticker",
       {},
-      deps,
+      liveDeps,
     );
     const priceUsd = Number(ticker.price);
     if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
@@ -274,7 +410,7 @@ export async function fetchCoinbaseSpot(
       priceUsd,
       change24hPct: null,
       source: "coinbase",
-      asOf: new Date().toISOString(),
+      asOf: nowIso,
     };
   }
 }
@@ -282,10 +418,12 @@ export async function fetchCoinbaseSpot(
 export async function fetchKrakenSpot(
   deps: VendorDeps = {},
 ): Promise<LiveSpotQuote> {
+  const liveDeps = withLiveDefaults(deps);
+  const nowIso = liveDeps.nowIso ?? new Date().toISOString();
   const payload = await fetchJsonWithRetry<{
     error?: string[];
     result?: Record<string, { c?: [string, string]; o?: string }>;
-  }>("https://api.kraken.com/0/public/Ticker?pair=XBTUSD", {}, deps);
+  }>("https://api.kraken.com/0/public/Ticker?pair=XBTUSD", {}, liveDeps);
 
   if (payload.error && payload.error.length > 0) {
     throw new Error(`Kraken API error: ${payload.error.join(", ")}`);
@@ -305,7 +443,7 @@ export async function fetchKrakenSpot(
     priceUsd,
     change24hPct,
     source: "kraken",
-    asOf: new Date().toISOString(),
+    asOf: nowIso,
   };
 }
 
@@ -313,6 +451,8 @@ export async function fetchCoinGeckoSpot(
   env: VendorEnvConfig = {},
   deps: VendorDeps = {},
 ): Promise<LiveSpotQuote> {
+  const liveDeps = withLiveDefaults(deps);
+  const nowIso = liveDeps.nowIso ?? new Date().toISOString();
   const headers: Record<string, string> = {};
   if (env.coinGeckoApiKey) {
     headers["x-cg-demo-api-key"] = env.coinGeckoApiKey;
@@ -322,7 +462,7 @@ export async function fetchCoinGeckoSpot(
   }>(
     "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_24hr_change=true",
     headers,
-    deps,
+    liveDeps,
   );
 
   const priceUsd = Number(payload.bitcoin?.usd);
@@ -337,7 +477,7 @@ export async function fetchCoinGeckoSpot(
     priceUsd,
     change24hPct,
     source: "coingecko",
-    asOf: new Date().toISOString(),
+    asOf: nowIso,
   };
 }
 
@@ -348,12 +488,13 @@ export async function fetchLiveBtcSpot(
   env: VendorEnvConfig = {},
   deps: VendorDeps = {},
 ): Promise<LiveSpotQuote> {
+  const liveDeps = withLiveDefaults(deps);
   const errors: string[] = [];
 
   for (const [name, fn] of [
-    ["coinbase", () => fetchCoinbaseSpot(deps)],
-    ["kraken", () => fetchKrakenSpot(deps)],
-    ["coingecko", () => fetchCoinGeckoSpot(env, deps)],
+    ["coinbase", () => fetchCoinbaseSpot(liveDeps)],
+    ["kraken", () => fetchKrakenSpot(liveDeps)],
+    ["coingecko", () => fetchCoinGeckoSpot(env, liveDeps)],
   ] as const) {
     try {
       return await fn();
@@ -368,10 +509,12 @@ export async function fetchLiveBtcSpot(
 export async function fetchMempoolBlockHeight(
   deps: VendorDeps = {},
 ): Promise<LiveBlockHeightQuote> {
+  const liveDeps = withLiveDefaults(deps);
+  const nowIso = liveDeps.nowIso ?? new Date().toISOString();
   const text = await fetchTextWithRetry(
     "https://mempool.space/api/blocks/tip/height",
     {},
-    deps,
+    liveDeps,
   );
   const height = Number(text.trim());
   if (!Number.isInteger(height) || height <= 0) {
@@ -380,12 +523,17 @@ export async function fetchMempoolBlockHeight(
   return {
     height,
     source: "mempool.space",
-    asOf: new Date().toISOString(),
+    asOf: nowIso,
   };
 }
 
 function extractNumericQuote(payload: unknown): number | null {
-  if (typeof payload === "number" && Number.isFinite(payload) && payload > 0) {
+  if (
+    typeof payload === "number" &&
+    Number.isFinite(payload) &&
+    payload > 100 &&
+    payload < 100_000
+  ) {
     return payload;
   }
   if (!payload || typeof payload !== "object") return null;
@@ -393,7 +541,7 @@ function extractNumericQuote(payload: unknown): number | null {
 
   for (const key of ["price", "last", "close", "xauusd", "XAUUSD", "usd", "value"]) {
     const val = Number(obj[key]);
-    if (Number.isFinite(val) && val > 100) return val;
+    if (Number.isFinite(val) && val > 100 && val < 100_000) return val;
   }
   for (const nested of ["data", "result", "quote", "quotes", "rates"]) {
     if (obj[nested] && typeof obj[nested] === "object") {
@@ -410,17 +558,22 @@ export async function fetchLiveGoldQuote(
 ): Promise<LiveGoldQuote | null> {
   if (!env.goldQuoteUrl) return null;
 
+  const liveDeps = withLiveDefaults(deps);
   const headers: Record<string, string> = {};
   if (env.goldQuoteApiKey) {
     headers["X-API-Key"] = env.goldQuoteApiKey;
   }
-  const payload = await fetchJsonWithRetry<unknown>(env.goldQuoteUrl, headers, deps);
+  const payload = await fetchJsonWithRetry<unknown>(
+    env.goldQuoteUrl,
+    headers,
+    liveDeps,
+  );
   const priceUsd = extractNumericQuote(payload);
   if (priceUsd === null) {
     throw new Error("Could not extract valid gold price from GOLD_QUOTE_URL payload");
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = liveDeps.nowIso ?? new Date().toISOString();
   return {
     priceUsd,
     sourceDate: nowIso.slice(0, 10),
@@ -476,7 +629,14 @@ export async function fetchCoinMetricsDailySince(
     const mvrv =
       rawMvrv !== null && Number.isFinite(rawMvrv) && rawMvrv > 0 ? rawMvrv : null;
     const realizedPrice = mvrv !== null ? priceUsd / mvrv : null;
-    const blkCnt = Math.max(0, Math.round(Number(row.BlkCnt ?? 0)));
+    if (row.BlkCnt === undefined || row.BlkCnt === null || row.BlkCnt === "") {
+      continue;
+    }
+    const parsedBlkCnt = Number(row.BlkCnt);
+    if (!Number.isFinite(parsedBlkCnt) || parsedBlkCnt < 0) {
+      continue;
+    }
+    const blkCnt = Math.round(parsedBlkCnt);
 
     out.push({
       date,
@@ -496,7 +656,8 @@ export async function fetchYahooGoldDailySince(
   deps: VendorDeps = {},
 ): Promise<Map<ISODate, number>> {
   const period1 = Math.floor(Date.parse(`${startDate}T00:00:00Z`) / 1000) - 7 * 86_400;
-  const period2 = Math.floor(Date.now() / 1000) + 86_400;
+  const nowMs = deps.nowIso ? Date.parse(deps.nowIso) : Date.now();
+  const period2 = Math.floor(nowMs / 1000) + 86_400;
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/GC=F?period1=${period1}&period2=${period2}&interval=1d`;
 
   const payload = await fetchJsonWithRetry<{

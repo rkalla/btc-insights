@@ -163,9 +163,7 @@ export function computeLogLogPeaksSeries(
         subset.map((a) => Math.log10(a.price)),
       );
       activeTroughMult =
-        availableCount >= 3 && row.date >= "2022-11-09"
-          ? troughMultiplier
-          : DEFAULT_TROUGH_MULTIPLIER;
+        availableCount >= 3 ? troughMultiplier : DEFAULT_TROUGH_MULTIPLIER;
       cachedCount = availableCount;
     }
 

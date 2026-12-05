@@ -2,10 +2,8 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { runFullBacktestSuite } from "../shared/backtest.ts";
 import {
-  CORE_SIGNAL_IDS,
   MODEL_METADATA,
-  SIGNAL_LABELS,
-  classifySignalStance,
+  buildLiveSignalReadings,
   computeCompositeScore,
 } from "../shared/composite.ts";
 import { addDays, diffDays, roundTo } from "../shared/math.ts";
@@ -31,7 +29,6 @@ import {
   evaluateLinearChannel,
 } from "../shared/models/volatility.ts";
 import {
-  CORE_SIGNAL_WEIGHTS,
   type BtcDailySeedRow,
   type GoldDailySeedRow,
   type HistoryDailyRow,
@@ -39,7 +36,6 @@ import {
   type ISODate,
   type ISOTimestamp,
   type LiveDocument,
-  type LiveSignalReading,
   type ModelsDocument,
   type OlsFitStats,
   type SummaryDocument,
@@ -52,6 +48,7 @@ import {
   withLockfile,
   writeAtomicFileWithGzip,
   writeAtomicJson,
+  type CoinMetricsDailyBar,
   type VendorDeps,
   type VendorEnvConfig,
 } from "./vendors.ts";
@@ -121,11 +118,16 @@ export function formatLlmsTxt(params: {
     )
     .join("\n");
 
+  const goldFormatted = live.gold.priceUsd.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
   return [
     "# BTC Insights — Bitcoin Market Intelligence & Quantitative Valuation Feeds",
     "",
     `As-of date: ${asOfDate} (generated ${generatedAt})`,
-    `Spot reference: $${Math.round(live.spot.priceUsd).toLocaleString("en-US")} | Block height: ${live.blockHeight.height} | Gold: $${roundTo(live.gold.priceUsd, 2)}`,
+    `Spot reference: $${Math.round(live.spot.priceUsd).toLocaleString("en-US")} | Block height: ${live.blockHeight.height} | Gold: $${goldFormatted}`,
     `Composite Score: ${roundTo(live.composite.score, 1)}/100 — ${live.composite.zoneLabel}`,
     `New Cash Posture: ${live.composite.newCashPosture}`,
     `Held Coins Posture: ${live.composite.heldCoinsPosture}`,
@@ -340,65 +342,39 @@ export function buildDailyArtifacts(
     goldDriven: latestBg.goldDriven,
   });
 
-  const liveSignals: LiveSignalReading[] = CORE_SIGNAL_IDS.map((id) => {
-    const rawScore = latestRow.signalScores[id] ?? 50;
-    const baseWeight = CORE_SIGNAL_WEIGHTS[id];
-    const effectiveWeight = latestComp.effectiveWeights[id];
-    let modelValue: number | null = null;
-    let gapPct: number | null = null;
-    let displayReading = "";
-
-    if (id === "power-law") {
-      modelValue = latestRow.models.powerLawFair;
-      gapPct = latestRow.gaps.powerLawPct;
-      displayReading = `${gapPct >= 0 ? "+" : ""}${roundTo(gapPct, 1)}% vs $${Math.round(modelValue).toLocaleString("en-US")}`;
-    } else if (id === "cycle-lows") {
-      modelValue = latestRow.models.cycleLowsFloor;
-      gapPct = latestRow.gaps.cycleLowsPct;
-      displayReading =
-        gapPct !== null && modelValue !== null
-          ? `${gapPct >= 0 ? "+" : ""}${roundTo(gapPct, 1)}% vs $${Math.round(modelValue).toLocaleString("en-US")} floor`
-          : "Warming up";
-    } else if (id === "log-log-peaks") {
-      modelValue = latestRow.models.logLogPeak;
-      gapPct = latestRow.gaps.logLogPeaksPct;
-      displayReading =
-        gapPct !== null && modelValue !== null
-          ? `${roundTo(gapPct, 1)}% below $${Math.round(modelValue).toLocaleString("en-US")} peak curve`
-          : "Warming up";
-    } else if (id === "onchain-mvrv") {
-      modelValue = latestRow.realizedPrice;
-      gapPct =
-        latestRow.mvrv !== null ? roundTo((latestRow.mvrv - 1) * 100, 1) : null;
-      displayReading =
-        latestRow.mvrv !== null && modelValue !== null
-          ? `MVRV ${roundTo(latestRow.mvrv, 2)}x (RP $${Math.round(modelValue).toLocaleString("en-US")})`
-          : "Unavailable";
-    } else if (id === "technical-sma") {
-      modelValue = latestRow.sma200w;
-      gapPct =
-        latestRow.gaps.sma200wRatio !== null
-          ? roundTo((latestRow.gaps.sma200wRatio - 1) * 100, 1)
-          : null;
-      displayReading = `200W ${latestRow.gaps.sma200wRatio ?? "-"}x · Mayer ${latestRow.gaps.mayerMultiple ?? "-"}x`;
-    } else {
-      modelValue = latestGold.closeUsd;
-      gapPct = latestRow.gaps.btcGoldZ52w;
-      displayReading = `52w Z ${latestRow.gaps.btcGoldZ52w ?? "-"} (BTC/XAU ${roundTo(latestBg.ratio, 2)})`;
-    }
-
-    return {
-      id,
-      name: SIGNAL_LABELS[id],
-      score: roundTo(rawScore, 1),
-      stance: classifySignalStance(rawScore),
-      baseWeight,
-      effectiveWeight: roundTo(effectiveWeight, 4),
-      modelValue,
-      gapPct,
-      displayReading,
-      ...(id === "btc-gold" && latestBg.goldDriven ? { goldDriven: true } : {}),
-    };
+  const liveSignals = buildLiveSignalReadings({
+    scores: latestRow.signalScores,
+    effectiveWeights: latestComp.effectiveWeights,
+    powerLaw: {
+      fairValue: latestRow.models.powerLawFair,
+      gapPct: latestRow.gaps.powerLawPct,
+    },
+    cycleLows: {
+      floor: latestRow.models.cycleLowsFloor,
+      gapPct: latestRow.gaps.cycleLowsPct,
+    },
+    logLogPeaks: {
+      peak: latestRow.models.logLogPeak,
+      gapPct: latestRow.gaps.logLogPeaksPct,
+    },
+    mvrv: {
+      mvrv: latestRow.mvrv,
+      realizedPrice: latestRow.realizedPrice,
+    },
+    technical: {
+      sma200w: latestRow.sma200w,
+      sma200wRatio: latestRow.gaps.sma200wRatio,
+      mayerMultiple: latestRow.gaps.mayerMultiple,
+    },
+    btcGold: {
+      goldPriceUsd: latestGold.closeUsd,
+      zScore: latestRow.gaps.btcGoldZ52w,
+      ratio: latestBg.ratio,
+      goldDriven: latestBg.goldDriven,
+      goldShare: latestBg.goldShare,
+      btcLegPct: latestBg.btcLegPct,
+      goldLegPct: latestBg.goldLegPct,
+    },
   });
 
   const cyclePhase = computeCyclePhaseState(
@@ -494,16 +470,11 @@ export function buildDailyArtifacts(
   };
 }
 
-function mergeDailyRows(
+export function mergeDailyRows(
   base: PersistedDailyRows,
-  newBtcBars: readonly {
-    date: ISODate;
-    priceUsd: number;
-    mvrv: number | null;
-    realizedPrice: number | null;
-    blkCnt: number;
-  }[],
+  newBtcBars: readonly CoinMetricsDailyBar[],
   newGoldMap: ReadonlyMap<ISODate, number>,
+  todayUtc?: ISODate,
 ): { merged: PersistedDailyRows; appendedCount: number } {
   const btc = [...base.btc];
   const gold = [...base.gold];
@@ -512,8 +483,16 @@ function mergeDailyRows(
   let lastGold = gold[gold.length - 1];
   let appendedCount = 0;
 
-  const barMap = new Map(newBtcBars.map((b) => [b.date, b]));
-  const maxDate = newBtcBars.reduce(
+  const eligibleBars = newBtcBars.filter(
+    (b) =>
+      (!todayUtc || b.date < todayUtc) &&
+      Number.isFinite(b.priceUsd) &&
+      b.priceUsd > 0 &&
+      Number.isFinite(b.blkCnt) &&
+      b.blkCnt >= 0,
+  );
+  const barMap = new Map(eligibleBars.map((b) => [b.date, b]));
+  const maxDate = eligibleBars.reduce(
     (max, b) => (b.date > max ? b.date : max),
     lastBtc.date,
   );
@@ -589,17 +568,21 @@ export async function runDailyWorker(
   return withLockfile(options.stateDir, "daily", async () => {
     const seed = loadSeedDataset(deps.seedDir);
     const rowsCachePath = resolve(options.stateDir, "daily-rows.json");
-    const cachedRows = readJsonIfExists<PersistedDailyRows>(rowsCachePath);
+    const cachedRows = options.seedOnly
+      ? null
+      : readJsonIfExists<PersistedDailyRows>(rowsCachePath);
 
     let currentRows: PersistedDailyRows =
       cachedRows &&
       Array.isArray(cachedRows.btc) &&
       Array.isArray(cachedRows.gold) &&
       cachedRows.btc.length >= seed.btc.length &&
-      cachedRows.btc.length === cachedRows.gold.length
+      cachedRows.btc.length === cachedRows.gold.length &&
+      cachedRows.btc[0]?.date === seed.btc[0]?.date
         ? cachedRows
         : { btc: seed.btc, gold: seed.gold };
 
+    const generatedAt = deps.nowIso ?? new Date().toISOString();
     let appendedCount = 0;
     if (!options.seedOnly) {
       const env: VendorEnvConfig = deps.env ?? {
@@ -608,22 +591,33 @@ export async function runDailyWorker(
         goldQuoteUrl: process.env.GOLD_QUOTE_URL,
         goldQuoteApiKey: process.env.GOLD_QUOTE_API_KEY,
       };
+      const vendorDeps: VendorDeps = {
+        ...deps.vendorDeps,
+        ...(deps.nowIso && !deps.vendorDeps?.nowIso
+          ? { nowIso: deps.nowIso }
+          : {}),
+      };
       const lastDate = currentRows.btc[currentRows.btc.length - 1].date;
       const fetchStart = addDays(lastDate, 1);
-      const todayUtc = (deps.nowIso ?? new Date().toISOString()).slice(0, 10);
+      const todayUtc = generatedAt.slice(0, 10);
 
       if (fetchStart < todayUtc) {
         try {
           const [newBars, newGoldMap] = await Promise.all([
-            fetchCoinMetricsDailySince(fetchStart, env, deps.vendorDeps),
-            fetchYahooGoldDailySince(lastDate, deps.vendorDeps).catch((err) => {
+            fetchCoinMetricsDailySince(fetchStart, env, vendorDeps),
+            fetchYahooGoldDailySince(lastDate, vendorDeps).catch((err) => {
               console.warn(
                 `[daily] Yahoo GC=F update failed (${err instanceof Error ? err.message : String(err)}); using forward-fill <= 10d`,
               );
               return new Map<ISODate, number>();
             }),
           ]);
-          const merged = mergeDailyRows(currentRows, newBars, newGoldMap);
+          const merged = mergeDailyRows(
+            currentRows,
+            newBars,
+            newGoldMap,
+            todayUtc,
+          );
           currentRows = merged.merged;
           appendedCount = merged.appendedCount;
         } catch (err) {
@@ -634,7 +628,6 @@ export async function runDailyWorker(
       }
     }
 
-    const generatedAt = deps.nowIso ?? new Date().toISOString();
     const built = buildDailyArtifacts(
       currentRows.btc,
       currentRows.gold,
@@ -659,7 +652,9 @@ export async function runDailyWorker(
       writeAtomicFileWithGzip(summaryPath, JSON.stringify(built.initialSummary));
     }
 
-    writeAtomicJson(rowsCachePath, currentRows);
+    if (!options.seedOnly) {
+      writeAtomicJson(rowsCachePath, currentRows);
+    }
     writeAtomicJson(
       resolve(options.stateDir, "daily-snapshot.json"),
       built.snapshot,

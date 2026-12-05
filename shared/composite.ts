@@ -1,9 +1,10 @@
-import { clamp } from "./math.ts";
+import { clamp, roundTo } from "./math.ts";
 import {
   COMPOSITE_ZONES,
   CORE_SIGNAL_WEIGHTS,
   type CompositeZoneSpec,
   type DailySignalScores,
+  type LiveSignalReading,
   type ModelMetadata,
   type SignalId,
   type SignalStance,
@@ -255,4 +256,149 @@ export function computeCompositeScore(
       summary,
     },
   };
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function formatSignedPct(value: number, decimals = 1): string {
+  const rounded = normalizeZero(roundTo(value, decimals));
+  return `${rounded >= 0 ? "+" : ""}${rounded}%`;
+}
+
+export function formatGoldDrivenNote(
+  goldShare: number,
+  goldLegPct: number,
+  btcLegPct: number,
+): string {
+  if (!Number.isFinite(goldShare) || goldShare > 1) {
+    return `Gold outpaced BTC (${formatSignedPct(goldLegPct)} vs ${formatSignedPct(btcLegPct)}); weight dampened 50%.`;
+  }
+  const sharePct = Math.min(100, Math.max(0, Math.round(goldShare * 100)));
+  return `Gold rising accounted for ${sharePct}% of BTC/XAU decline; weight dampened 50%.`;
+}
+
+export interface LiveSignalFormatInputs {
+  scores: DailySignalScores;
+  effectiveWeights: Readonly<Record<SignalId, number>>;
+  powerLaw: { fairValue: number; gapPct: number };
+  cycleLows: { floor: number | null; gapPct: number | null };
+  logLogPeaks: { peak: number | null; gapPct: number | null };
+  mvrv: { mvrv: number | null; realizedPrice: number | null };
+  technical: {
+    sma200w: number | null;
+    sma200wRatio: number | null;
+    mayerMultiple: number | null;
+  };
+  btcGold: {
+    goldPriceUsd: number;
+    zScore: number | null;
+    ratio: number;
+    goldDriven: boolean;
+    goldShare: number;
+    btcLegPct: number;
+    goldLegPct: number;
+  };
+}
+
+/**
+ * Formats all 6 core voting signals consistently across daily and live builders.
+ */
+export function buildLiveSignalReadings(
+  inputs: LiveSignalFormatInputs,
+): LiveSignalReading[] {
+  return CORE_SIGNAL_IDS.map((id) => {
+    const rawScore = inputs.scores[id] ?? 50;
+    const baseWeight = CORE_SIGNAL_WEIGHTS[id];
+    const effectiveWeight = roundTo(inputs.effectiveWeights[id], 4);
+    const common = {
+      id,
+      name: SIGNAL_LABELS[id],
+      score: roundTo(rawScore, 1),
+      stance: classifySignalStance(rawScore),
+      baseWeight,
+      effectiveWeight,
+    };
+
+    if (id === "power-law") {
+      const { fairValue, gapPct } = inputs.powerLaw;
+      return {
+        ...common,
+        modelValue: roundTo(fairValue, 2),
+        gapPct: roundTo(gapPct, 2),
+        displayReading: `${formatSignedPct(gapPct)} vs $${Math.round(fairValue).toLocaleString("en-US")}`,
+      };
+    }
+
+    if (id === "cycle-lows") {
+      const { floor, gapPct } = inputs.cycleLows;
+      return {
+        ...common,
+        modelValue: floor !== null ? roundTo(floor, 2) : null,
+        gapPct: gapPct !== null ? roundTo(gapPct, 2) : null,
+        displayReading:
+          gapPct !== null && floor !== null
+            ? `${formatSignedPct(gapPct)} vs $${Math.round(floor).toLocaleString("en-US")} floor`
+            : "Warming up",
+      };
+    }
+
+    if (id === "log-log-peaks") {
+      const { peak, gapPct } = inputs.logLogPeaks;
+      let displayReading = "Warming up";
+      if (gapPct !== null && peak !== null) {
+        const roundedGap = normalizeZero(roundTo(gapPct, 1));
+        const formattedPeak = Math.round(peak).toLocaleString("en-US");
+        displayReading =
+          roundedGap < 0
+            ? `${Math.abs(roundedGap)}% below $${formattedPeak} peak curve`
+            : `+${roundedGap}% above $${formattedPeak} peak curve`;
+      }
+      return {
+        ...common,
+        modelValue: peak !== null ? roundTo(peak, 2) : null,
+        gapPct: gapPct !== null ? roundTo(gapPct, 2) : null,
+        displayReading,
+      };
+    }
+
+    if (id === "onchain-mvrv") {
+      const { mvrv, realizedPrice } = inputs.mvrv;
+      return {
+        ...common,
+        modelValue: realizedPrice !== null ? roundTo(realizedPrice, 2) : null,
+        gapPct: mvrv !== null ? roundTo((mvrv - 1) * 100, 2) : null,
+        displayReading:
+          mvrv !== null && realizedPrice !== null
+            ? `MVRV ${roundTo(mvrv, 2)}x (RP $${Math.round(realizedPrice).toLocaleString("en-US")})`
+            : "Unavailable",
+      };
+    }
+
+    if (id === "technical-sma") {
+      const { sma200w, sma200wRatio, mayerMultiple } = inputs.technical;
+      return {
+        ...common,
+        modelValue: sma200w !== null ? roundTo(sma200w, 2) : null,
+        gapPct:
+          sma200wRatio !== null ? roundTo((sma200wRatio - 1) * 100, 2) : null,
+        displayReading: `200W ${sma200wRatio !== null ? roundTo(sma200wRatio, 2) : "-"}x · Mayer ${mayerMultiple !== null ? roundTo(mayerMultiple, 2) : "-"}x`,
+      };
+    }
+
+    const bg = inputs.btcGold;
+    return {
+      ...common,
+      modelValue: roundTo(bg.goldPriceUsd, 2),
+      gapPct: bg.zScore !== null ? roundTo(bg.zScore, 3) : null,
+      displayReading: `52w Z ${bg.zScore !== null ? roundTo(bg.zScore, 2) : "-"} (BTC/XAU ${roundTo(bg.ratio, 2)})`,
+      ...(bg.goldDriven
+        ? {
+            goldDriven: true,
+            note: formatGoldDrivenNote(bg.goldShare, bg.goldLegPct, bg.btcLegPct),
+          }
+        : {}),
+    };
+  });
 }

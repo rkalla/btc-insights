@@ -1,9 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  CORE_SIGNAL_IDS,
-  SIGNAL_LABELS,
-  classifySignalStance,
+  buildLiveSignalReadings,
   computeCompositeScore,
 } from "../shared/composite.ts";
 import { addDays, diffDays, roundTo } from "../shared/math.ts";
@@ -14,8 +12,8 @@ import {
 } from "../shared/models/cycle-lows.ts";
 import {
   BLOCKS_PER_DAY,
-  HALVINGS,
   getCowenPhaseForDate,
+  getLastHalvingForDate,
 } from "../shared/models/cycle-phase.ts";
 import {
   evaluateLogLogPeak,
@@ -25,16 +23,18 @@ import { scoreMvrv } from "../shared/models/onchain.ts";
 import { scoreLivePowerLaw } from "../shared/models/power-law.ts";
 import { scoreLiveTechnical } from "../shared/models/technical.ts";
 import {
-  CORE_SIGNAL_WEIGHTS,
   type CyclePhaseState,
   type FeedTimestamps,
   type ISODate,
   type ISOTimestamp,
   type LiveDocument,
-  type LiveSignalReading,
   type SummaryDocument,
 } from "../shared/types.ts";
-import { buildDailyArtifacts, type DailySnapshotState } from "./daily.ts";
+import {
+  DAILY_SNAPSHOT_VERSION,
+  buildDailyArtifacts,
+  type DailySnapshotState,
+} from "./daily.ts";
 import { loadSeedDataset, type WorkerRunOptions } from "./run.ts";
 import {
   fetchLiveBtcSpot,
@@ -104,7 +104,6 @@ export function computeLiveDocuments(
       ? inputs.spotPriceUsd / realizedPrice
       : snapshot.latestBtc.mvrv;
   const mvrvScore = scoreMvrv(liveMvrv);
-  const mvrvGapPct = liveMvrv !== null ? (liveMvrv - 1) * 100 : null;
 
   // 5. 200W SMA & Mayer Multiple
   const tech = scoreLiveTechnical(
@@ -136,107 +135,31 @@ export function computeLiveDocuments(
     goldDriven: bg.goldDriven,
   });
 
-  const signals: LiveSignalReading[] = CORE_SIGNAL_IDS.map((id) => {
-    const rawScore = signalScores[id] ?? 50;
-    const baseWeight = CORE_SIGNAL_WEIGHTS[id];
-    const effectiveWeight = roundTo(composite.effectiveWeights[id], 4);
-
-    if (id === "power-law") {
-      return {
-        id,
-        name: SIGNAL_LABELS[id],
-        score: roundTo(rawScore, 1),
-        stance: classifySignalStance(rawScore),
-        baseWeight,
-        effectiveWeight,
-        modelValue: roundTo(pl.fairValue, 2),
-        gapPct: roundTo(pl.gapPct, 2),
-        displayReading: `${pl.gapPct >= 0 ? "+" : ""}${roundTo(pl.gapPct, 1)}% vs $${Math.round(pl.fairValue).toLocaleString("en-US")}`,
-      };
-    }
-    if (id === "cycle-lows") {
-      return {
-        id,
-        name: SIGNAL_LABELS[id],
-        score: roundTo(rawScore, 1),
-        stance: classifySignalStance(rawScore),
-        baseWeight,
-        effectiveWeight,
-        modelValue: roundTo(clFloor, 2),
-        gapPct: roundTo(clGapPct, 2),
-        displayReading: `${clGapPct >= 0 ? "+" : ""}${roundTo(clGapPct, 1)}% vs $${Math.round(clFloor).toLocaleString("en-US")} floor`,
-      };
-    }
-    if (id === "log-log-peaks") {
-      return {
-        id,
-        name: SIGNAL_LABELS[id],
-        score: roundTo(rawScore, 1),
-        stance: classifySignalStance(rawScore),
-        baseWeight,
-        effectiveWeight,
-        modelValue: roundTo(llPeak, 2),
-        gapPct: roundTo(llGapPct, 2),
-        displayReading: `${roundTo(llGapPct, 1)}% below $${Math.round(llPeak).toLocaleString("en-US")} peak curve`,
-      };
-    }
-    if (id === "onchain-mvrv") {
-      return {
-        id,
-        name: SIGNAL_LABELS[id],
-        score: roundTo(rawScore, 1),
-        stance: classifySignalStance(rawScore),
-        baseWeight,
-        effectiveWeight,
-        modelValue: realizedPrice !== null ? roundTo(realizedPrice, 2) : null,
-        gapPct: mvrvGapPct !== null ? roundTo(mvrvGapPct, 2) : null,
-        displayReading:
-          liveMvrv !== null && realizedPrice !== null
-            ? `MVRV ${roundTo(liveMvrv, 2)}x (RP $${Math.round(realizedPrice).toLocaleString("en-US")})`
-            : "Unavailable",
-      };
-    }
-    if (id === "technical-sma") {
-      return {
-        id,
-        name: SIGNAL_LABELS[id],
-        score: roundTo(rawScore, 1),
-        stance: classifySignalStance(rawScore),
-        baseWeight,
-        effectiveWeight,
-        modelValue: tech.sma200w !== null ? roundTo(tech.sma200w, 2) : null,
-        gapPct:
-          tech.sma200wRatio !== null
-            ? roundTo((tech.sma200wRatio - 1) * 100, 2)
-            : null,
-        displayReading: `200W ${tech.sma200wRatio !== null ? roundTo(tech.sma200wRatio, 2) : "-"}x · Mayer ${tech.mayerMultiple !== null ? roundTo(tech.mayerMultiple, 2) : "-"}x`,
-      };
-    }
-
-    return {
-      id,
-      name: SIGNAL_LABELS[id],
-      score: roundTo(rawScore, 1),
-      stance: classifySignalStance(rawScore),
-      baseWeight,
-      effectiveWeight,
-      modelValue: roundTo(inputs.goldPriceUsd, 2),
-      gapPct: bg.zScore !== null ? roundTo(bg.zScore, 3) : null,
-      displayReading: `52w Z ${bg.zScore !== null ? roundTo(bg.zScore, 2) : "-"} (BTC/XAU ${roundTo(bg.ratio, 2)})`,
-      ...(bg.goldDriven
-        ? {
-            goldDriven: true,
-            note: `Gold rising accounted for ${Math.round(bg.goldShare * 100)}% of BTC/XAU decline; weight dampened 50%.`,
-          }
-        : {}),
-    };
+  const signals = buildLiveSignalReadings({
+    scores: signalScores,
+    effectiveWeights: composite.effectiveWeights,
+    powerLaw: { fairValue: pl.fairValue, gapPct: pl.gapPct },
+    cycleLows: { floor: clFloor, gapPct: clGapPct },
+    logLogPeaks: { peak: llPeak, gapPct: llGapPct },
+    mvrv: { mvrv: liveMvrv, realizedPrice },
+    technical: {
+      sma200w: tech.sma200w,
+      sma200wRatio: tech.sma200wRatio,
+      mayerMultiple: tech.mayerMultiple,
+    },
+    btcGold: {
+      goldPriceUsd: inputs.goldPriceUsd,
+      zScore: bg.zScore,
+      ratio: bg.ratio,
+      goldDriven: bg.goldDriven,
+      goldShare: bg.goldShare,
+      btcLegPct: bg.btcLegPct,
+      goldLegPct: bg.goldLegPct,
+    },
   });
 
   // Cycle Phase state
-  let lastHalving = HALVINGS[HALVINGS.length - 1];
-  for (const h of HALVINGS) {
-    if (h.date <= liveDate) lastHalving = h;
-  }
+  const lastHalving = getLastHalvingForDate(liveDate);
   const daysSinceHalving = Math.max(0, diffDays(liveDate, lastHalving.date));
   const nextHalvingBlock =
     Math.floor(inputs.blockHeight / 210_000) * 210_000 + 210_000;
@@ -338,6 +261,109 @@ export function computeLiveDocuments(
   return { live, summary };
 }
 
+function isFiniteOlsFit(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const f = value as Record<string, unknown>;
+  return (
+    typeof f.intercept === "number" &&
+    Number.isFinite(f.intercept) &&
+    typeof f.slope === "number" &&
+    Number.isFinite(f.slope) &&
+    typeof f.rSquared === "number" &&
+    Number.isFinite(f.rSquared) &&
+    typeof f.sampleCount === "number" &&
+    Number.isFinite(f.sampleCount)
+  );
+}
+
+export function isValidDailySnapshot(
+  value: unknown,
+): value is DailySnapshotState {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Record<string, unknown>;
+  if (s.version !== DAILY_SNAPSHOT_VERSION) return false;
+  if (typeof s.asOfDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s.asOfDate)) {
+    return false;
+  }
+  if (typeof s.onchainDailyAsOf !== "string") return false;
+
+  const latestBtc = s.latestBtc as Record<string, unknown> | undefined;
+  if (
+    !latestBtc ||
+    typeof latestBtc.priceUsd !== "number" ||
+    !Number.isFinite(latestBtc.priceUsd) ||
+    latestBtc.priceUsd <= 0 ||
+    typeof latestBtc.blockHeight !== "number" ||
+    !Number.isFinite(latestBtc.blockHeight) ||
+    latestBtc.blockHeight <= 0
+  ) {
+    return false;
+  }
+
+  const latestGold = s.latestGold as Record<string, unknown> | undefined;
+  if (
+    !latestGold ||
+    typeof latestGold.closeUsd !== "number" ||
+    !Number.isFinite(latestGold.closeUsd) ||
+    latestGold.closeUsd <= 0 ||
+    typeof latestGold.sourceDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(latestGold.sourceDate) ||
+    typeof latestGold.filled !== "boolean"
+  ) {
+    return false;
+  }
+
+  if (
+    !isFiniteOlsFit(s.powerLawFit) ||
+    !isFiniteOlsFit(s.cycleLowsBlockFit) ||
+    !isFiniteOlsFit(s.logLogPeakFit) ||
+    typeof s.troughMultiplier !== "number" ||
+    !Number.isFinite(s.troughMultiplier) ||
+    s.troughMultiplier <= 0
+  ) {
+    return false;
+  }
+
+  if (
+    !Array.isArray(s.powerLawSortedResiduals) ||
+    !Array.isArray(s.tail200dPrices) ||
+    !Array.isArray(s.tail200wPrices) ||
+    !Array.isArray(s.sortedMayerHistory) ||
+    !Array.isArray(s.sortedSma200wHistory) ||
+    !Array.isArray(s.btcGoldTailRatios)
+  ) {
+    return false;
+  }
+
+  return (
+    typeof s.cycleAthDate === "string" &&
+    typeof s.cycleAthPrice === "number" &&
+    Number.isFinite(s.cycleAthPrice) &&
+    s.cycleAthPrice > 0
+  );
+}
+
+function parseTimestampMs(ts: string | undefined): number {
+  if (!ts) return Number.NaN;
+  return Date.parse(ts);
+}
+
+function isUsableLiveDocument(value: unknown): value is LiveDocument {
+  if (!value || typeof value !== "object") return false;
+  const d = value as Record<string, unknown>;
+  const spot = d.spot as Record<string, unknown> | undefined;
+  const blockHeight = d.blockHeight as Record<string, unknown> | undefined;
+  const gold = d.gold as Record<string, unknown> | undefined;
+  const asOf = d.asOf as Record<string, unknown> | undefined;
+  return (
+    d.schemaVersion === 2 &&
+    Boolean(spot && typeof spot.priceUsd === "number" && Number.isFinite(spot.priceUsd) && spot.priceUsd > 0) &&
+    Boolean(blockHeight && typeof blockHeight.height === "number" && Number.isFinite(blockHeight.height) && blockHeight.height > 0) &&
+    Boolean(gold && typeof gold.priceUsd === "number" && Number.isFinite(gold.priceUsd) && gold.priceUsd > 0 && typeof gold.sourceDate === "string") &&
+    Boolean(asOf && typeof asOf.btcSpot === "string" && typeof asOf.blockHeight === "string" && typeof asOf.gold === "string")
+  );
+}
+
 export async function runLiveWorker(
   options: WorkerRunOptions,
   deps: {
@@ -355,10 +381,19 @@ export async function runLiveWorker(
 }> {
   return withLockfile(options.stateDir, "live", async () => {
     const generatedAt = deps.nowIso ?? new Date().toISOString();
+    const liveDate: ISODate = generatedAt.slice(0, 10);
     const snapshotPath = resolve(options.stateDir, "daily-snapshot.json");
-    let snapshot = readJsonIfExists<DailySnapshotState>(snapshotPath);
+    const rawSnapshot = readJsonIfExists<unknown>(snapshotPath);
 
-    if (!snapshot) {
+    let snapshot: DailySnapshotState;
+    if (isValidDailySnapshot(rawSnapshot)) {
+      snapshot = rawSnapshot;
+    } else {
+      if (rawSnapshot !== null) {
+        console.warn(
+          "[live] daily-snapshot.json version mismatch or malformed; rebuilding from seed dataset.",
+        );
+      }
       const seed = loadSeedDataset(deps.seedDir);
       const built = buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
       snapshot = built.snapshot;
@@ -367,13 +402,25 @@ export async function runLiveWorker(
 
     const livePath = resolve(options.dataDir, "live.json");
     const summaryPath = resolve(options.dataDir, "summary.json");
-    const existingLive = readJsonIfExists<LiveDocument>(livePath);
+    const rawExistingLive = options.seedOnly
+      ? null
+      : readJsonIfExists<unknown>(livePath);
+    const existingLive = isUsableLiveDocument(rawExistingLive)
+      ? rawExistingLive
+      : null;
 
     const env: VendorEnvConfig = deps.env ?? {
       coinGeckoApiKey: process.env.COINGECKO_API_KEY,
       coinMetricsBaseUrl: process.env.COINMETRICS_BASE_URL,
       goldQuoteUrl: process.env.GOLD_QUOTE_URL,
       goldQuoteApiKey: process.env.GOLD_QUOTE_API_KEY,
+    };
+
+    const vendorDeps: VendorDeps = {
+      ...deps.vendorDeps,
+      ...(deps.nowIso && !deps.vendorDeps?.nowIso
+        ? { nowIso: deps.nowIso }
+        : {}),
     };
 
     let spotRes: Awaited<ReturnType<typeof fetchLiveBtcSpot>> | null = null;
@@ -386,21 +433,21 @@ export async function runLiveWorker(
 
     if (!options.seedOnly) {
       const [s, b, g] = await Promise.all([
-        fetchLiveBtcSpot(env, deps.vendorDeps).catch((err) => {
+        fetchLiveBtcSpot(env, vendorDeps).catch((err) => {
           spotFailed = true;
           console.warn(
             `[live] BTC spot failover exhausted: ${err instanceof Error ? err.message : String(err)}`,
           );
           return null;
         }),
-        fetchMempoolBlockHeight(deps.vendorDeps).catch((err) => {
+        fetchMempoolBlockHeight(vendorDeps).catch((err) => {
           blockFailed = true;
           console.warn(
             `[live] mempool.space height failed: ${err instanceof Error ? err.message : String(err)}`,
           );
           return null;
         }),
-        fetchLiveGoldQuote(env, deps.vendorDeps).catch((err) => {
+        fetchLiveGoldQuote(env, vendorDeps).catch((err) => {
           goldFailed = true;
           console.warn(
             `[live] GOLD_QUOTE_URL failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -430,50 +477,127 @@ export async function runLiveWorker(
       }
     }
 
-    const fallbackSpotPrice =
-      existingLive?.spot.priceUsd ?? snapshot.latestBtc.priceUsd;
-    const fallbackChange24h =
-      existingLive?.spot.change24hPct ??
-      (snapshot.prevDayPriceUsd > 0
+    // Spot fallback: prefer whichever of existingLive vs snapshot has newer asOf.
+    const snapshotSpotMs = parseTimestampMs(snapshot.onchainDailyAsOf);
+    const existingSpotMs = parseTimestampMs(existingLive?.asOf.btcSpot);
+    const useExistingSpot =
+      existingLive !== null &&
+      Number.isFinite(existingSpotMs) &&
+      (!Number.isFinite(snapshotSpotMs) || existingSpotMs > snapshotSpotMs);
+
+    const snapshotChange24h =
+      snapshot.prevDayPriceUsd > 0
         ? ((snapshot.latestBtc.priceUsd / snapshot.prevDayPriceUsd) - 1) * 100
-        : null);
-    const fallbackBlockHeight =
-      existingLive?.blockHeight.height ?? snapshot.latestBtc.blockHeight;
-    const fallbackGoldPrice =
-      existingLive?.gold.priceUsd ?? snapshot.latestGold.closeUsd;
-    const fallbackGoldDate =
-      existingLive?.gold.sourceDate ?? snapshot.latestGold.sourceDate;
+        : null;
+
+    const spotPriceUsd = spotRes
+      ? spotRes.priceUsd
+      : useExistingSpot
+        ? existingLive.spot.priceUsd
+        : snapshot.latestBtc.priceUsd;
+    const change24hPct = spotRes
+      ? spotRes.change24hPct
+      : useExistingSpot
+        ? existingLive.spot.change24hPct
+        : snapshotChange24h;
+    const spotSource = spotRes
+      ? spotRes.source
+      : useExistingSpot
+        ? existingLive.spot.source
+        : "seed-daily";
+    const spotAsOf = spotRes
+      ? spotRes.asOf
+      : useExistingSpot
+        ? existingLive.asOf.btcSpot
+        : snapshot.onchainDailyAsOf;
+
+    // Block height fallback: enforce monotonic Math.max against snapshot.latestBtc.
+    const existingBlockMs = parseTimestampMs(existingLive?.asOf.blockHeight);
+    const useExistingBlock =
+      existingLive !== null &&
+      (existingLive.blockHeight.height > snapshot.latestBtc.blockHeight ||
+        (existingLive.blockHeight.height === snapshot.latestBtc.blockHeight &&
+          Number.isFinite(existingBlockMs) &&
+          (!Number.isFinite(snapshotSpotMs) || existingBlockMs > snapshotSpotMs)));
+
+    const blockHeight = blockRes
+      ? blockRes.height
+      : useExistingBlock
+        ? existingLive.blockHeight.height
+        : snapshot.latestBtc.blockHeight;
+    const blockHeightSource = blockRes
+      ? blockRes.source
+      : useExistingBlock
+        ? existingLive.blockHeight.source
+        : "seed-daily";
+    const blockHeightAsOf = blockRes
+      ? blockRes.asOf
+      : useExistingBlock
+        ? existingLive.asOf.blockHeight
+        : snapshot.onchainDailyAsOf;
+
+    // Gold fallback: prefer newer sourceDate (never freeze on an older gold date),
+    // keeping price, filled, sourceDate, source, and asOf coupled to the winning source.
+    const snapshotGoldAsOf = `${snapshot.latestGold.sourceDate}T21:00:00.000Z`;
+    const snapshotGoldMs = parseTimestampMs(snapshotGoldAsOf);
+    const existingGoldMs = parseTimestampMs(existingLive?.asOf.gold);
+    const useExistingGold =
+      existingLive !== null &&
+      (existingLive.gold.sourceDate > snapshot.latestGold.sourceDate ||
+        (existingLive.gold.sourceDate === snapshot.latestGold.sourceDate &&
+          !(existingLive.gold.filled && !snapshot.latestGold.filled) &&
+          Number.isFinite(existingGoldMs) &&
+          (!Number.isFinite(snapshotGoldMs) || existingGoldMs > snapshotGoldMs)));
+
+    const goldPriceUsd = goldRes
+      ? goldRes.priceUsd
+      : useExistingGold
+        ? existingLive.gold.priceUsd
+        : snapshot.latestGold.closeUsd;
+    const goldFilled = goldRes
+      ? false
+      : useExistingGold
+        ? existingLive.gold.filled
+        : snapshot.latestGold.filled;
+    const goldSourceDate = goldRes
+      ? goldRes.sourceDate
+      : useExistingGold
+        ? existingLive.gold.sourceDate
+        : snapshot.latestGold.sourceDate;
+    const goldSource = goldRes
+      ? goldRes.source
+      : useExistingGold
+        ? existingLive.gold.source
+        : "comex-gc-f";
+    const goldAsOf = goldRes
+      ? goldRes.asOf
+      : useExistingGold
+        ? existingLive.asOf.gold
+        : snapshotGoldAsOf;
+
+    const goldStale =
+      !options.seedOnly &&
+      (diffDays(liveDate, goldSourceDate) > 10 ||
+        (Boolean(env.goldQuoteUrl) && goldRes === null));
 
     const inputs: LiveTelemetryInputs = {
-      spotPriceUsd: spotRes ? spotRes.priceUsd : fallbackSpotPrice,
-      change24hPct: spotRes ? spotRes.change24hPct : fallbackChange24h,
-      spotSource: spotRes
-        ? spotRes.source
-        : existingLive?.spot.source ?? "seed-daily",
+      spotPriceUsd,
+      change24hPct,
+      spotSource,
       spotStale: !options.seedOnly && spotRes === null,
-      spotAsOf: spotRes
-        ? spotRes.asOf
-        : existingLive?.asOf.btcSpot ?? snapshot.onchainDailyAsOf,
+      spotAsOf,
 
-      blockHeight: blockRes ? blockRes.height : fallbackBlockHeight,
-      blockHeightSource: blockRes
-        ? blockRes.source
-        : existingLive?.blockHeight.source ?? "seed-daily",
+      blockHeight,
+      blockHeightSource,
       blockHeightStale: !options.seedOnly && blockRes === null,
-      blockHeightAsOf: blockRes
-        ? blockRes.asOf
-        : existingLive?.asOf.blockHeight ?? snapshot.onchainDailyAsOf,
+      blockHeightAsOf,
 
-      goldPriceUsd: goldRes ? goldRes.priceUsd : fallbackGoldPrice,
-      goldFilled: goldRes ? false : snapshot.latestGold.filled,
-      goldSourceDate: goldRes ? goldRes.sourceDate : fallbackGoldDate,
-      goldSource: goldRes
-        ? goldRes.source
-        : existingLive?.gold.source ?? "comex-gc-f",
-      goldStale: Boolean(env.goldQuoteUrl) && !options.seedOnly && goldRes === null,
-      goldAsOf: goldRes
-        ? goldRes.asOf
-        : existingLive?.asOf.gold ?? `${fallbackGoldDate}T21:00:00.000Z`,
+      goldPriceUsd,
+      goldFilled,
+      goldSourceDate,
+      goldSource,
+      goldStale,
+      goldAsOf,
     };
 
     const { live, summary } = computeLiveDocuments(

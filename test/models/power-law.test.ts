@@ -61,4 +61,25 @@ describe("Full-History Power Law", () => {
         evaluatePowerLaw(series.fullHistoryFit, "2026-12-05"),
     );
   });
+
+  test("Day-30 post-warmup point does not artificially spike to 98.39 and guards priceUsd <= 0", () => {
+    const day30 = series.points[POWER_LAW_WARMUP_DAYS];
+    assert.equal(day30.score, 50);
+    assert.equal(series.sortedResiduals.length, btc.length - POWER_LAW_WARMUP_DAYS);
+
+    assert.throws(() =>
+      computePowerLawSeries([
+        { date: "2010-07-18", priceUsd: 0.08 },
+        { date: "2010-07-19", priceUsd: 0 },
+      ]),
+    );
+    assert.throws(() =>
+      scoreLivePowerLaw(
+        0,
+        "2026-12-05",
+        series.fullHistoryFit,
+        series.sortedResiduals,
+      ),
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
+import { GENESIS_DATE } from "../../shared/types.ts";
 import {
   COWEN_ROADMAP,
   buildBearAnaloguePaths,
@@ -41,5 +42,17 @@ describe("4-Year Cycle Phase & Benjamin Cowen Macro Roadmap", () => {
     assert.equal(analogues.cycle2018[0].drawdownPct, 0);
     assert.ok(analogues.cycle2018.length > 500);
     assert.ok(analogues.cycle2022.length > 500);
+  });
+
+  test("handles pre-2012 dates as Cycle 0 anchored to Genesis instead of Cycle 4", () => {
+    const preHalving = computeCyclePhaseState(btc, "2011-06-01", 10, 128_000);
+    assert.equal(preHalving.currentCycle, 0);
+    assert.equal(preHalving.lastHalvingDate, GENESIS_DATE);
+    assert.ok(preHalving.daysSinceHalving > 800 && preHalving.daysSinceHalving < 900);
+
+    const onFirstHalving = computeCyclePhaseState(btc, "2012-11-28", 12.3, 210_000);
+    assert.equal(onFirstHalving.currentCycle, 1);
+    assert.equal(onFirstHalving.lastHalvingDate, "2012-11-28");
+    assert.equal(onFirstHalving.daysSinceHalving, 0);
   });
 });
