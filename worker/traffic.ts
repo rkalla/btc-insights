@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { createReadStream, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { createInterface } from "node:readline";
+import { createGunzip, gunzipSync } from "node:zlib";
 import type {
   TrafficBucket,
   TrafficDocument,
@@ -216,7 +217,17 @@ export function createEmptyTrafficDocument(
 
 function unescapeNginxField(value: string): string {
   if (!value.includes("\\")) return value;
-  return value.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  return value.replace(
+    /\\(?:x([0-9a-fA-F]{2})|(["\\]))/g,
+    (match, hex?: string, escaped?: string) => {
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16);
+        return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : "";
+      }
+      if (escaped !== undefined) return escaped;
+      return match;
+    },
+  );
 }
 
 function safeDecodePath(path: string): string {
@@ -317,54 +328,23 @@ export function parseNginxLogLine(line: string): ParsedNginxLogEntry | null {
   };
 }
 
-function normalizeIpLiteral(raw: string): string {
-  let cleaned = raw.trim().toLowerCase();
-  if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
-    cleaned = cleaned.slice(1, -1);
+function parseIpv4Octets(
+  raw: string,
+): [number, number, number, number] | null {
+  const parts = raw.split(".");
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
   }
-  if (cleaned.startsWith("::ffff:")) {
-    cleaned = cleaned.slice("::ffff:".length);
-  }
-  return cleaned;
+  return nums as [number, number, number, number];
 }
 
-function isPublicIpAddress(raw: string): boolean {
-  const ip = normalizeIpLiteral(raw);
-  if (!ip || ip === "-") return false;
-
-  if (ip.includes(":")) {
-    if (!/^[0-9a-f:]+$/.test(ip)) return false;
-    const colonCount = (ip.match(/:/g) ?? []).length;
-    if (colonCount < 2) return false;
-    if (
-      ip === "::" ||
-      ip === "::1" ||
-      /^fe[89ab][0-9a-f]:/.test(ip) ||
-      ip.startsWith("fc") ||
-      ip.startsWith("fd") ||
-      ip.startsWith("ff")
-    ) {
-      return false;
-    }
-    return true;
-  }
-
-  const parts = ip.split(".");
-  if (parts.length !== 4) return false;
-  const nums = parts.map((p) => Number(p));
-  if (
-    nums.some(
-      (n, idx) =>
-        !/^\d{1,3}$/.test(parts[idx] ?? "") ||
-        !Number.isInteger(n) ||
-        n < 0 ||
-        n > 255,
-    )
-  ) {
-    return false;
-  }
-
-  const [a, b] = nums as [number, number, number, number];
+function isPublicIpv4Octets(octets: [number, number, number, number]): boolean {
+  const [a, b] = octets;
   if (a === 0 || a === 10 || a === 127) return false;
   if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT
   if (a === 169 && b === 254) return false; // Link-local
@@ -372,6 +352,146 @@ function isPublicIpAddress(raw: string): boolean {
   if (a === 192 && b === 168) return false; // RFC 1918
   if (a >= 224) return false; // Multicast & reserved
   return true;
+}
+
+function parseIpv6Hextets(raw: string): number[] | null {
+  if (!raw || raw.includes("%")) return null;
+  if (raw.includes(":::")) return null;
+
+  const halves = raw.split("::");
+  if (halves.length > 2) return null;
+
+  const parseSide = (side: string, allowEmbeddedIpv4: boolean): number[] | null => {
+    if (!side) return [];
+    const tokens = side.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i] ?? "";
+      if (!token) return null;
+      if (allowEmbeddedIpv4 && i === tokens.length - 1 && token.includes(".")) {
+        const octets = parseIpv4Octets(token);
+        if (!octets) return null;
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        out.push(Number.parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  if (halves.length === 1) {
+    const groups = parseSide(halves[0] ?? "", true);
+    if (!groups || groups.length !== 8) return null;
+    return groups;
+  }
+
+  const left = parseSide(halves[0] ?? "", false);
+  const right = parseSide(halves[1] ?? "", true);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function formatCanonicalIpv6(hextets: readonly number[]): string {
+  // RFC 5952: compress the longest run of >= 2 consecutive zero hextets.
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+
+  for (let i = 0; i < 8; i += 1) {
+    if (hextets[i] === 0) {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+
+  const hex = hextets.map((h) => h.toString(16));
+  if (bestLen < 2) {
+    return hex.join(":");
+  }
+  const before = hex.slice(0, bestStart).join(":");
+  const after = hex.slice(bestStart + bestLen).join(":");
+  return `${before}::${after}`;
+}
+
+function canonicalizePublicIp(raw: string): string | null {
+  let cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned === "-") return null;
+
+  // Strip bracketed IPv6 + optional port: [2001:db8::1]:54321 or [2001:db8::1]
+  if (cleaned.startsWith("[")) {
+    const closeIdx = cleaned.indexOf("]");
+    if (closeIdx === -1) return null;
+    const after = cleaned.slice(closeIdx + 1);
+    if (after && !/^:\d{1,5}$/.test(after)) return null;
+    cleaned = cleaned.slice(1, closeIdx);
+  } else {
+    // Strip optional IPv4:port suffix (e.g. 203.0.113.10:54321)
+    const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(cleaned);
+    if (ipv4PortMatch) {
+      const port = Number(ipv4PortMatch[2]);
+      if (port > 65535) return null;
+      cleaned = ipv4PortMatch[1] ?? "";
+    }
+  }
+
+  if (cleaned.includes(":")) {
+    const hextets = parseIpv6Hextets(cleaned);
+    if (!hextets) return null;
+
+    // Unspecified (::) and loopback (::1)
+    const isFirstSevenZero =
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0 &&
+      hextets[6] === 0;
+    if (isFirstSevenZero && (hextets[7] === 0 || hextets[7] === 1)) {
+      return null;
+    }
+
+    // IPv4-mapped IPv6 (::ffff:0:0/96) -> delegate to IPv4 public check
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      const octets: [number, number, number, number] = [
+        (hextets[6]! >> 8) & 0xff,
+        hextets[6]! & 0xff,
+        (hextets[7]! >> 8) & 0xff,
+        hextets[7]! & 0xff,
+      ];
+      return isPublicIpv4Octets(octets) ? octets.join(".") : null;
+    }
+
+    const first = hextets[0]!;
+    if ((first & 0xfe00) === 0xfc00) return null; // fc00::/7 Unique local
+    if ((first & 0xffc0) === 0xfe80) return null; // fe80::/10 Link-local
+    if ((first & 0xffc0) === 0xfec0) return null; // fec0::/10 Site-local
+    if ((first & 0xff00) === 0xff00) return null; // ff00::/8 Multicast
+
+    return formatCanonicalIpv6(hextets);
+  }
+
+  const octets = parseIpv4Octets(cleaned);
+  if (!octets || !isPublicIpv4Octets(octets)) return null;
+  return octets.join(".");
 }
 
 /**
@@ -389,15 +509,15 @@ export function extractPublicClientKey(
       .map((hop) => hop.trim())
       .filter((hop) => hop.length > 0 && hop !== "-");
     for (let i = hops.length - 1; i >= 0; i -= 1) {
-      const candidate = hops[i] ?? "";
-      if (isPublicIpAddress(candidate)) {
-        return normalizeIpLiteral(candidate);
+      const canonical = canonicalizePublicIp(hops[i] ?? "");
+      if (canonical) {
+        return canonical;
       }
     }
   }
 
-  if (remoteAddr && isPublicIpAddress(remoteAddr)) {
-    return normalizeIpLiteral(remoteAddr);
+  if (remoteAddr) {
+    return canonicalizePublicIp(remoteAddr);
   }
 
   return null;
@@ -428,7 +548,7 @@ export function extractReferrerDomain(
   }
 
   let host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
-  if (host.startsWith("www.")) {
+  if (host.startsWith("www.") && host.indexOf(".", 4) !== -1) {
     host = host.slice(4);
   }
 
@@ -516,7 +636,7 @@ export function classifyTrafficRequest(entry: {
     return { category: "ai_agent", canonicalPath: null };
   }
 
-  if (canonicalPage && BROWSER_UA_RE.test(ua)) {
+  if (method === "GET" && canonicalPage && BROWSER_UA_RE.test(ua)) {
     return { category: "human", canonicalPath: canonicalPage };
   }
 
@@ -618,14 +738,10 @@ function applyCategoryToBucket(
   }
 }
 
-export function rollupNginxLogs(
-  logInput: string | Iterable<string>,
+function createTrafficRollupAccumulator(
   now: Date = new Date(),
   options: RollupOptions = {},
-): TrafficDocument {
-  const lines: Iterable<string> =
-    typeof logInput === "string" ? logInput.split(/\r?\n/) : logInput;
-
+) {
   const currentHourMs = floorToUtcHourMs(now);
   const window24StartMs = currentHourMs - 23 * HOUR_MS;
   const window24EndExclusiveMs = currentHourMs + HOUR_MS;
@@ -656,9 +772,9 @@ export function rollupNginxLogs(
 
   let earliestLogDate: string | null = null;
 
-  for (const rawLine of lines) {
+  function addLine(rawLine: string): void {
     const entry = parseNginxLogLine(rawLine);
-    if (!entry) continue;
+    if (!entry) return;
 
     const tsMs = entry.timestamp.getTime();
     const dateKey = utcDateKey(entry.timestamp);
@@ -685,7 +801,7 @@ export function rollupNginxLogs(
       classification.category === "asset" ||
       classification.category === "other"
     ) {
-      continue;
+      return;
     }
 
     const publicClientKey =
@@ -707,7 +823,11 @@ export function rollupNginxLogs(
         hourBucket = createMutableBucket();
         hourlyMap.set(hourKey, hourBucket);
       }
-      applyCategoryToBucket(hourBucket, classification.category, publicClientKey);
+      applyCategoryToBucket(
+        hourBucket,
+        classification.category,
+        publicClientKey,
+      );
       if (classification.category === "human" && publicClientKey) {
         uniques24h.add(publicClientKey);
       }
@@ -740,188 +860,280 @@ export function rollupNginxLogs(
     }
   }
 
-  // Build exact 24 contiguous UTC hourly buckets ending at current UTC hour.
-  const windowHours24: TrafficBucket[] = [];
-  let humans24h = 0;
-  let aiAgents24h = 0;
-  let searchBots24h = 0;
-  let blockedScanners24h = 0;
-  let feedHits24h = 0;
+  function finalize(): TrafficDocument {
+    // Build exact 24 contiguous UTC hourly buckets ending at current UTC hour.
+    const windowHours24: TrafficBucket[] = [];
+    let humans24h = 0;
+    let aiAgents24h = 0;
+    let searchBots24h = 0;
+    let blockedScanners24h = 0;
+    let feedHits24h = 0;
 
-  for (let i = 0; i < 24; i += 1) {
-    const hourMs = window24StartMs + i * HOUR_MS;
-    const key = utcHourKeyFromMs(hourMs);
-    const b = hourlyMap.get(key);
-    const bucket: TrafficBucket = {
-      bucket: key,
-      humans: b?.humans ?? 0,
-      uniqueVisitors: b ? b.uniqueSet.size : 0,
-      aiAgents: b?.aiAgents ?? 0,
-      searchBots: b?.searchBots ?? 0,
-      blockedScanners: b?.blockedScanners ?? 0,
-      feedHits: b?.feedHits ?? 0,
-    };
-    windowHours24.push(bucket);
-    humans24h += bucket.humans;
-    aiAgents24h += bucket.aiAgents;
-    searchBots24h += bucket.searchBots;
-    blockedScanners24h += bucket.blockedScanners;
-    feedHits24h += bucket.feedHits;
-  }
+    for (let i = 0; i < 24; i += 1) {
+      const hourMs = window24StartMs + i * HOUR_MS;
+      const key = utcHourKeyFromMs(hourMs);
+      const b = hourlyMap.get(key);
+      const bucket: TrafficBucket = {
+        bucket: key,
+        humans: b?.humans ?? 0,
+        uniqueVisitors: b ? b.uniqueSet.size : 0,
+        aiAgents: b?.aiAgents ?? 0,
+        searchBots: b?.searchBots ?? 0,
+        blockedScanners: b?.blockedScanners ?? 0,
+        feedHits: b?.feedHits ?? 0,
+      };
+      windowHours24.push(bucket);
+      humans24h += bucket.humans;
+      aiAgents24h += bucket.aiAgents;
+      searchBots24h += bucket.searchBots;
+      blockedScanners24h += bucket.blockedScanners;
+      feedHits24h += bucket.feedHits;
+    }
 
-  // Merge prior zero-PII daily history for dates rotated out of nginx logs.
-  const priorByDate = new Map<string, TrafficBucket>();
-  if (options.priorDaily) {
-    for (const item of options.priorDaily) {
-      if (isValidPriorBucket(item)) {
-        priorByDate.set(item.bucket, {
-          bucket: item.bucket,
-          humans: Math.round(item.humans),
-          uniqueVisitors: Math.round(item.uniqueVisitors),
-          aiAgents: Math.round(item.aiAgents),
-          searchBots: Math.round(item.searchBots),
-          blockedScanners: Math.round(item.blockedScanners),
-          feedHits: Math.round(item.feedHits),
-        });
+    // Merge prior zero-PII daily history for dates rotated out of nginx logs.
+    const priorByDate = new Map<string, TrafficBucket>();
+    if (options.priorDaily) {
+      for (const item of options.priorDaily) {
+        if (isValidPriorBucket(item)) {
+          priorByDate.set(item.bucket, {
+            bucket: item.bucket,
+            humans: Math.round(item.humans),
+            uniqueVisitors: Math.round(item.uniqueVisitors),
+            aiAgents: Math.round(item.aiAgents),
+            searchBots: Math.round(item.searchBots),
+            blockedScanners: Math.round(item.blockedScanners),
+            feedHits: Math.round(item.feedHits),
+          });
+        }
       }
     }
-  }
 
-  const allDates = new Set<string>([...dailyMap.keys(), ...priorByDate.keys()]);
-  const daily: TrafficBucket[] = [];
+    const allDates = new Set<string>([
+      ...dailyMap.keys(),
+      ...priorByDate.keys(),
+    ]);
+    const daily: TrafficBucket[] = [];
 
-  if (allDates.size > 0) {
-    const sortedDates = [...allDates].sort();
-    const firstDate = sortedDates[0]!;
-    const lastDate =
-      sortedDates[sortedDates.length - 1]! > todayKey
-        ? sortedDates[sortedDates.length - 1]!
-        : todayKey;
+    if (allDates.size > 0) {
+      const sortedDates = [...allDates].sort();
+      const firstDate = sortedDates[0]!;
+      const lastDate =
+        sortedDates[sortedDates.length - 1]! > todayKey
+          ? sortedDates[sortedDates.length - 1]!
+          : todayKey;
 
-    const cursor = new Date(`${firstDate}T00:00:00Z`);
-    const end = new Date(`${lastDate}T00:00:00Z`);
-    while (cursor.getTime() <= end.getTime()) {
-      const dateKey = utcDateKey(cursor);
-      const current = dailyMap.get(dateKey);
-      const prior = priorByDate.get(dateKey);
+      const cursor = new Date(`${firstDate}T00:00:00Z`);
+      const end = new Date(`${lastDate}T00:00:00Z`);
+      while (cursor.getTime() <= end.getTime()) {
+        const dateKey = utcDateKey(cursor);
+        const current = dailyMap.get(dateKey);
+        const prior = priorByDate.get(dateKey);
 
-      if (earliestLogDate !== null && dateKey < earliestLogDate && prior) {
-        daily.push(prior);
-      } else if (
-        earliestLogDate !== null &&
-        dateKey === earliestLogDate &&
-        prior &&
-        current
-      ) {
-        // Boundary day may be partially rotated out; keep the high-water mark.
-        daily.push({
-          bucket: dateKey,
-          humans: Math.max(prior.humans, current.humans),
-          uniqueVisitors: Math.max(prior.uniqueVisitors, current.uniqueSet.size),
-          aiAgents: Math.max(prior.aiAgents, current.aiAgents),
-          searchBots: Math.max(prior.searchBots, current.searchBots),
-          blockedScanners: Math.max(
-            prior.blockedScanners,
-            current.blockedScanners,
-          ),
-          feedHits: Math.max(prior.feedHits, current.feedHits),
-        });
-      } else if (current) {
-        daily.push({
-          bucket: dateKey,
-          humans: current.humans,
-          uniqueVisitors: current.uniqueSet.size,
-          aiAgents: current.aiAgents,
-          searchBots: current.searchBots,
-          blockedScanners: current.blockedScanners,
-          feedHits: current.feedHits,
-        });
-      } else if (prior && earliestLogDate === null) {
-        daily.push(prior);
-      } else {
-        daily.push({
-          bucket: dateKey,
-          humans: 0,
-          uniqueVisitors: 0,
-          aiAgents: 0,
-          searchBots: 0,
-          blockedScanners: 0,
-          feedHits: 0,
-        });
+        if (earliestLogDate !== null && dateKey < earliestLogDate && prior) {
+          daily.push(prior);
+        } else if (
+          earliestLogDate !== null &&
+          dateKey === earliestLogDate &&
+          prior &&
+          current
+        ) {
+          // Boundary day may be partially rotated out; keep the high-water mark.
+          daily.push({
+            bucket: dateKey,
+            humans: Math.max(prior.humans, current.humans),
+            uniqueVisitors: Math.max(
+              prior.uniqueVisitors,
+              current.uniqueSet.size,
+            ),
+            aiAgents: Math.max(prior.aiAgents, current.aiAgents),
+            searchBots: Math.max(prior.searchBots, current.searchBots),
+            blockedScanners: Math.max(
+              prior.blockedScanners,
+              current.blockedScanners,
+            ),
+            feedHits: Math.max(prior.feedHits, current.feedHits),
+          });
+        } else if (current) {
+          daily.push({
+            bucket: dateKey,
+            humans: current.humans,
+            uniqueVisitors: current.uniqueSet.size,
+            aiAgents: current.aiAgents,
+            searchBots: current.searchBots,
+            blockedScanners: current.blockedScanners,
+            feedHits: current.feedHits,
+          });
+        } else if (prior) {
+          // Preserve archived history when no classified requests exist in current
+          // logs (e.g. boundary day only had assets left, or an intermediate .gz
+          // archive was unreadable/skipped).
+          daily.push(prior);
+        } else {
+          daily.push({
+            bucket: dateKey,
+            humans: 0,
+            uniqueVisitors: 0,
+            aiAgents: 0,
+            searchBots: 0,
+            blockedScanners: 0,
+            feedHits: 0,
+          });
+        }
+
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
       }
-
-      cursor.setUTCDate(cursor.getUTCDate() + 1);
     }
-  }
 
-  // Compute trailing 30-day totals from daily buckets + deduplicated 30d unique set.
-  let humans30d = 0;
-  let aiAgents30d = 0;
-  let searchBots30d = 0;
-  let blockedScanners30d = 0;
-  let feedHits30d = 0;
-  let priorArchivedUniques30d = 0;
+    // Compute trailing 30-day totals from daily buckets + deduplicated 30d unique set.
+    let humans30d = 0;
+    let aiAgents30d = 0;
+    let searchBots30d = 0;
+    let blockedScanners30d = 0;
+    let feedHits30d = 0;
+    let priorArchivedUniques30d = 0;
 
-  for (const row of daily) {
-    if (row.bucket < window30StartKey || row.bucket > todayKey) continue;
-    humans30d += row.humans;
-    aiAgents30d += row.aiAgents;
-    searchBots30d += row.searchBots;
-    blockedScanners30d += row.blockedScanners;
-    feedHits30d += row.feedHits;
-    if (earliestLogDate === null || row.bucket < earliestLogDate) {
-      priorArchivedUniques30d += row.uniqueVisitors;
-    } else if (row.bucket === earliestLogDate) {
-      const currentDayUniques = dailyMap.get(earliestLogDate)?.uniqueSet.size ?? 0;
+    for (const row of daily) {
+      if (row.bucket < window30StartKey || row.bucket > todayKey) continue;
+      humans30d += row.humans;
+      aiAgents30d += row.aiAgents;
+      searchBots30d += row.searchBots;
+      blockedScanners30d += row.blockedScanners;
+      feedHits30d += row.feedHits;
+      const currentDayUniques = dailyMap.get(row.bucket)?.uniqueSet.size ?? 0;
       if (row.uniqueVisitors > currentDayUniques) {
         priorArchivedUniques30d += row.uniqueVisitors - currentDayUniques;
       }
     }
+
+    const uniqueVisitors24h = uniques24h.size;
+    const uniqueVisitors30d = uniques30d.size + priorArchivedUniques30d;
+
+    // Explicitly drop in-memory IP sets before returning.
+    uniques24h.clear();
+    uniques30d.clear();
+    for (const b of hourlyMap.values()) b.uniqueSet.clear();
+    for (const b of dailyMap.values()) b.uniqueSet.clear();
+
+    return {
+      schemaVersion: 2,
+      generatedAt: now.toISOString(),
+      zeroPii: true,
+      windowHours24,
+      daily,
+      totals24h: {
+        humans: humans24h,
+        uniqueVisitors: uniqueVisitors24h,
+        aiAgents: aiAgents24h,
+        searchBots: searchBots24h,
+        blockedScanners: blockedScanners24h,
+        feedHits: feedHits24h,
+      },
+      totals30d: {
+        humans: humans30d,
+        uniqueVisitors: uniqueVisitors30d,
+        aiAgents: aiAgents30d,
+        searchBots: searchBots30d,
+        blockedScanners: blockedScanners30d,
+        feedHits: feedHits30d,
+      },
+      topPages: toRankedList(pageCounts),
+      topReferrers: toRankedList(referrerCounts),
+      feedBreakdown: toRankedList(feedCounts, FEED_PATHS.size),
+      statusCodes24h,
+      statusCodesAll,
+    };
   }
 
-  const uniqueVisitors24h = uniques24h.size;
-  const uniqueVisitors30d = uniques30d.size + priorArchivedUniques30d;
+  return { addLine, finalize };
+}
 
-  // Explicitly drop in-memory IP sets before returning.
-  uniques24h.clear();
-  uniques30d.clear();
-  for (const b of hourlyMap.values()) b.uniqueSet.clear();
-  for (const b of dailyMap.values()) b.uniqueSet.clear();
+export function rollupNginxLogs(
+  logInput: string | Iterable<string>,
+  now: Date = new Date(),
+  options: RollupOptions = {},
+): TrafficDocument {
+  const lines: Iterable<string> =
+    typeof logInput === "string" ? logInput.split(/\r?\n/) : logInput;
+  const acc = createTrafficRollupAccumulator(now, options);
+  for (const rawLine of lines) {
+    acc.addLine(rawLine);
+  }
+  return acc.finalize();
+}
 
-  return {
-    schemaVersion: 2,
-    generatedAt: now.toISOString(),
-    zeroPii: true,
-    windowHours24,
-    daily,
-    totals24h: {
-      humans: humans24h,
-      uniqueVisitors: uniqueVisitors24h,
-      aiAgents: aiAgents24h,
-      searchBots: searchBots24h,
-      blockedScanners: blockedScanners24h,
-      feedHits: feedHits24h,
-    },
-    totals30d: {
-      humans: humans30d,
-      uniqueVisitors: uniqueVisitors30d,
-      aiAgents: aiAgents30d,
-      searchBots: searchBots30d,
-      blockedScanners: blockedScanners30d,
-      feedHits: feedHits30d,
-    },
-    topPages: toRankedList(pageCounts),
-    topReferrers: toRankedList(referrerCounts),
-    feedBreakdown: toRankedList(feedCounts, FEED_PATHS.size),
-    statusCodes24h,
-    statusCodesAll,
-  };
+export async function rollupNginxLogsAsync(
+  logInput: AsyncIterable<string> | Iterable<string>,
+  now: Date = new Date(),
+  options: RollupOptions = {},
+): Promise<TrafficDocument> {
+  const acc = createTrafficRollupAccumulator(now, options);
+  for await (const rawLine of logInput) {
+    acc.addLine(rawLine);
+  }
+  return acc.finalize();
 }
 
 export function listNginxAccessLogFiles(logDir: string): string[] {
   return readdirSync(logDir)
     .filter((name) => ACCESS_LOG_FILE_RE.test(name))
     .sort((a, b) => a.localeCompare(b));
+}
+
+export async function* iterNginxAccessLogLinesAsync(
+  logDir: string,
+): AsyncGenerator<string> {
+  const files = listNginxAccessLogFiles(logDir);
+  for (const name of files) {
+    const fullPath = join(logDir, name);
+    const isGzip = name.endsWith(".gz");
+    const fileStream = createReadStream(fullPath);
+    const gunzip = isGzip ? createGunzip() : null;
+    const input = gunzip ? fileStream.pipe(gunzip) : fileStream;
+
+    const fsErrorRef: { current: NodeJS.ErrnoException | null } = {
+      current: null,
+    };
+    fileStream.on("error", (err) => {
+      fsErrorRef.current = err as NodeJS.ErrnoException;
+      if (gunzip) {
+        gunzip.destroy(err);
+      }
+    });
+
+    const rl = createInterface({
+      input,
+      crlfDelay: Infinity,
+    });
+
+    try {
+      for await (const line of rl) {
+        if (line.length > 0) yield line;
+      }
+    } catch (err) {
+      if (fsErrorRef.current) {
+        if (fsErrorRef.current.code === "ENOENT") {
+          // Rotated file vanished between readdirSync and stream open.
+          continue;
+        }
+        throw fsErrorRef.current;
+      }
+      if (isGzip) {
+        console.warn(
+          `btc-insights traffic worker: skipping unreadable archive ${name}: ${(err as Error).message}`,
+        );
+        continue;
+      }
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") {
+        continue;
+      }
+      throw err;
+    } finally {
+      rl.close();
+      gunzip?.destroy();
+      fileStream.destroy();
+    }
+  }
 }
 
 export function* iterNginxAccessLogLines(logDir: string): Generator<string> {
@@ -982,9 +1194,13 @@ export async function runTrafficJob(
         ? savedState.daily
         : [];
 
-    const doc = rollupNginxLogs(iterNginxAccessLogLines(logDir), now, {
-      priorDaily,
-    });
+    const doc = await rollupNginxLogsAsync(
+      iterNginxAccessLogLinesAsync(logDir),
+      now,
+      {
+        priorDaily,
+      },
+    );
 
     const targetPath = join(dataDir, "traffic.json");
     writeAtomicFileWithGzip(targetPath, `${JSON.stringify(doc)}\n`);

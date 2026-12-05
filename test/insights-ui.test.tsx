@@ -106,6 +106,35 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
     assert.equal(isValidTrafficDocument({ ...doc, zeroPii: false }), false);
     assert.equal(isValidTrafficDocument({ ...doc, schemaVersion: 1 }), false);
     assert.equal(isValidTrafficDocument(null), false);
+    // Rejects malformed nested counters, NaN, and malformed bucket/ranked rows
+    assert.equal(
+      isValidTrafficDocument({
+        ...doc,
+        totals24h: { ...doc.totals24h, aiAgents: Number.NaN },
+      }),
+      false,
+    );
+    assert.equal(
+      isValidTrafficDocument({
+        ...doc,
+        statusCodes24h: { s2xx: 10 },
+      }),
+      false,
+    );
+    assert.equal(
+      isValidTrafficDocument({
+        ...doc,
+        daily: [{ bucket: "", humans: 1 }],
+      }),
+      false,
+    );
+    assert.equal(
+      isValidTrafficDocument({
+        ...doc,
+        topReferrers: [{ key: 123, count: 1 }],
+      }),
+      false,
+    );
   });
 
   test("sliceTrafficBuckets slices 24h, 30d, 90d, and all cleanly", () => {
@@ -138,6 +167,13 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
     });
     assert.equal(emptyStatus.total, 0);
     assert.equal(emptyStatus.healthyPct, 100);
+
+    // When doc.daily does not contain generatedAt's UTC date, todayHumans is 0 (not yesterday's count)
+    const yesterdayDoc = {
+      ...doc,
+      generatedAt: "2026-12-06T00:05:00.000Z",
+    };
+    assert.equal(computeTrafficKpis(yesterdayDoc).todayHumans, 0);
   });
 
   test("buildTrafficChartOption switches between stacked bar and stacked area modes and honors series toggles", () => {
@@ -171,6 +207,32 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
     assert.equal(areaSeries.length, 5);
     assert.equal(areaSeries.filter((s) => s.type === "line").length, 5);
     assert.equal(areaSeries.filter((s) => Boolean(s.areaStyle)).length, 4);
+
+    // Single-day daily view in Area mode shows symbols and centers on X-axis, with containLabel enabled
+    const singleDayArea = buildTrafficChartOption({
+      buckets: doc.daily.slice(-1),
+      timeframe: "30d",
+      chartMode: "area",
+      theme: "dark",
+      visibleSeries: { ...DEFAULT_SERIES_VISIBILITY },
+    });
+    const singleSeries = singleDayArea.series as Array<{
+      showSymbol?: boolean;
+      areaStyle?: unknown;
+    }>;
+    assert.equal(
+      singleSeries.filter((s) => Boolean(s.areaStyle) && s.showSymbol === true)
+        .length,
+      5,
+    );
+    assert.equal(
+      (singleDayArea.xAxis as { boundaryGap?: boolean }).boundaryGap,
+      true,
+    );
+    assert.equal(
+      (singleDayArea.grid as { containLabel?: boolean }).containLabel,
+      true,
+    );
   });
 
   test("InsightsPage renders badge, 6 KPIs, timeframe controls, breakdown tables, and HTTP status health", () => {

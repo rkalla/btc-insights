@@ -160,4 +160,96 @@ test.describe("Slice 5: Public Traffic Insights (/insights)", () => {
     );
     expect(overflow).toBeLessThanOrEqual(2);
   });
+
+  test("recovers ECharts canvas after switching through an empty timeframe and prevents mobile overflow on long referrer domains", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+
+    const longDomain =
+      "very-long-analytics-subdomain.enterprise-partner-portal.analytics-edge.example.com";
+    const windowHours24 = Array.from({ length: 24 }, (_, idx) => ({
+      bucket: `2026-12-05T${String(idx).padStart(2, "0")}:00Z`,
+      humans: idx === 23 ? 12 : 1,
+      uniqueVisitors: idx === 23 ? 8 : 1,
+      aiAgents: 3,
+      searchBots: 1,
+      blockedScanners: 2,
+      feedHits: 10,
+    }));
+
+    await page.route("**/data/traffic.json", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          schemaVersion: 2,
+          generatedAt: "2026-12-05T23:15:00.000Z",
+          zeroPii: true,
+          windowHours24,
+          daily: [],
+          totals24h: {
+            humans: 35,
+            uniqueVisitors: 12,
+            aiAgents: 72,
+            searchBots: 24,
+            blockedScanners: 48,
+            feedHits: 240,
+          },
+          totals30d: {
+            humans: 35,
+            uniqueVisitors: 12,
+            aiAgents: 72,
+            searchBots: 24,
+            blockedScanners: 48,
+            feedHits: 240,
+          },
+          topPages: [{ key: "/", count: 35 }],
+          topReferrers: [{ key: longDomain, count: 14 }],
+          feedBreakdown: [{ key: "/data/live.json", count: 240 }],
+          statusCodes24h: { s2xx: 371, s3xx: 0, s4xx: 48, s5xx: 0 },
+          statusCodesAll: { s2xx: 371, s3xx: 0, s4xx: 48, s5xx: 0 },
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto("/insights/");
+    await expect(page.getByTestId("traffic-chart-canvas").locator("canvas").first()).toBeVisible();
+
+    // Switch to 30D Daily (empty daily: []) -> unmounts chart host div
+    await page.getByTestId("timeframe-30d").click();
+    await expect(page.getByTestId("traffic-chart-section")).toContainText(
+      "No traffic buckets recorded for this timeframe yet.",
+    );
+
+    // Switch back to 24h Hourly -> ECharts must re-mount cleanly on the new DOM node
+    await page.getByTestId("timeframe-24h").click();
+    const recoveredCanvas = page
+      .getByTestId("traffic-chart-canvas")
+      .locator("canvas")
+      .first();
+    await expect(recoveredCanvas).toBeVisible();
+    const box = await recoveredCanvas.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(400);
+    expect(box!.height).toBeGreaterThan(250);
+
+    // Long referrer domain must wrap cleanly with zero horizontal overflow at 390px mobile
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId("table-top-referrers")).toContainText(longDomain);
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(2);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });
