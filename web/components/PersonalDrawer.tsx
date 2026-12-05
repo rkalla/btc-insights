@@ -112,9 +112,9 @@ export function computeSizingPreview(
 }
 
 function parseNonNegativeInput(raw: string, max: number): number {
-  const cleaned = raw.replace(/[^0-9.]/g, "");
-  if (!cleaned) return 0;
-  const num = Number(cleaned);
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const num = Number(trimmed);
   if (!Number.isFinite(num)) return 0;
   return roundTo(clamp(num, 0, max), 2);
 }
@@ -136,11 +136,32 @@ export function PersonalDrawer({
   const [sizing, setSizing] = useState<LocalSizingPrefs>(() =>
     loadLocalSizingFromStorage(),
   );
+  const [hasUserEdited, setHasUserEdited] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState<string>(() =>
+    String(sizing.budgetUsd),
+  );
+  const [dryPowderDraft, setDryPowderDraft] = useState<string>(() =>
+    String(sizing.dryPowderUsd),
+  );
   const [useCustomScore, setUseCustomScore] = useState(false);
 
   useEffect(() => {
+    if (!hasUserEdited) return;
     saveLocalSizingToStorage(sizing);
-  }, [sizing]);
+  }, [hasUserEdited, sizing]);
+
+  useEffect(() => {
+    if (customCompositeScore === null) {
+      setUseCustomScore(false);
+    }
+  }, [customCompositeScore]);
+
+  const updateSizing = (
+    updater: (prev: LocalSizingPrefs) => LocalSizingPrefs,
+  ) => {
+    setHasUserEdited(true);
+    setSizing(updater);
+  };
 
   const effectiveScore =
     useCustomScore &&
@@ -171,7 +192,10 @@ export function PersonalDrawer({
 
   const handleClear = () => {
     clearLocalSizingStorage();
+    setHasUserEdited(false);
     setSizing({ ...DEFAULT_LOCAL_SIZING });
+    setBudgetDraft(String(DEFAULT_LOCAL_SIZING.budgetUsd));
+    setDryPowderDraft(String(DEFAULT_LOCAL_SIZING.dryPowderUsd));
   };
 
   return (
@@ -296,16 +320,18 @@ export function PersonalDrawer({
                     min={0}
                     max={1000000}
                     step={25}
-                    value={sizing.budgetUsd}
-                    onChange={(e) =>
-                      setSizing((prev) => ({
+                    value={budgetDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setBudgetDraft(raw);
+                      updateSizing((prev) => ({
                         ...prev,
-                        budgetUsd: parseNonNegativeInput(
-                          e.target.value,
-                          1_000_000,
-                        ),
-                      }))
-                    }
+                        budgetUsd: parseNonNegativeInput(raw, 1_000_000),
+                      }));
+                    }}
+                    onBlur={() => {
+                      setBudgetDraft(String(sizing.budgetUsd));
+                    }}
                     className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm font-semibold"
                     style={{
                       backgroundColor: "var(--bg-surface)",
@@ -338,7 +364,7 @@ export function PersonalDrawer({
                           type="button"
                           aria-pressed={sizing.cadence === cad}
                           onClick={() =>
-                            setSizing((prev) => ({ ...prev, cadence: cad }))
+                            updateSizing((prev) => ({ ...prev, cadence: cad }))
                           }
                           data-testid={`sizing-cadence-${cad}`}
                           className="btc-btn rounded-md border-0 py-1 text-xs font-medium capitalize"
@@ -366,16 +392,18 @@ export function PersonalDrawer({
                   min={0}
                   max={10000000}
                   step={100}
-                  value={sizing.dryPowderUsd}
-                  onChange={(e) =>
-                    setSizing((prev) => ({
+                  value={dryPowderDraft}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setDryPowderDraft(raw);
+                    updateSizing((prev) => ({
                       ...prev,
-                      dryPowderUsd: parseNonNegativeInput(
-                        e.target.value,
-                        10_000_000,
-                      ),
-                    }))
-                  }
+                      dryPowderUsd: parseNonNegativeInput(raw, 10_000_000),
+                    }));
+                  }}
+                  onBlur={() => {
+                    setDryPowderDraft(String(sizing.dryPowderUsd));
+                  }}
                   className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm"
                   style={{
                     backgroundColor: "var(--bg-surface)",
@@ -404,7 +432,7 @@ export function PersonalDrawer({
                     placeholder="e.g. 10"
                     value={sizing.targetAllocationPct ?? ""}
                     onChange={(e) =>
-                      setSizing((prev) => ({
+                      updateSizing((prev) => ({
                         ...prev,
                         targetAllocationPct: parseNullablePctInput(
                           e.target.value,
@@ -437,7 +465,7 @@ export function PersonalDrawer({
                     placeholder="Optional"
                     value={sizing.currentAllocationPct ?? ""}
                     onChange={(e) =>
-                      setSizing((prev) => ({
+                      updateSizing((prev) => ({
                         ...prev,
                         currentAllocationPct: parseNullablePctInput(
                           e.target.value,
@@ -519,13 +547,33 @@ export function PersonalDrawer({
               >
                 {preview.dryPowderDeltaUsd < 0 ? (
                   <span>
-                    Draws{" "}
-                    <strong>
-                      {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
-                    </strong>{" "}
-                    from dry powder above your{" "}
-                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
-                    budget (target {formatUsd(preview.targetDeploymentUsd)}).
+                    {preview.effectiveDeploymentUsd <
+                    preview.targetDeploymentUsd ? (
+                      <>
+                        Capped by your{" "}
+                        <strong>{formatUsd(sizing.dryPowderUsd)}</strong>{" "}
+                        dry-powder reserve — draws{" "}
+                        <strong>
+                          {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
+                        </strong>{" "}
+                        above your {formatUsd(preview.baselineBudgetUsd)}/
+                        {periodNoun} base budget (full{" "}
+                        {preview.multiplier.toFixed(1)}× target:{" "}
+                        {formatUsd(preview.targetDeploymentUsd)}).
+                      </>
+                    ) : (
+                      <>
+                        Draws{" "}
+                        <strong>
+                          {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
+                        </strong>{" "}
+                        from your {formatUsd(sizing.dryPowderUsd)} dry-powder
+                        reserve above your{" "}
+                        {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                        budget (target {formatUsd(preview.targetDeploymentUsd)}
+                        ).
+                      </>
+                    )}
                   </span>
                 ) : preview.dryPowderDeltaUsd > 0 ? (
                   <span>
@@ -533,6 +581,17 @@ export function PersonalDrawer({
                     <strong>{formatUsd(preview.dryPowderDeltaUsd)}</strong>/
                     {periodNoun} into dry powder while deploying{" "}
                     {formatUsd(preview.effectiveDeploymentUsd)}.
+                  </span>
+                ) : preview.multiplier > 1 && sizing.dryPowderUsd === 0 ? (
+                  <span>
+                    No dry-powder cap entered — showing unconstrained{" "}
+                    {preview.multiplier.toFixed(1)}× target (
+                    {formatUsd(preview.targetDeploymentUsd)}, or{" "}
+                    {formatUsd(
+                      preview.targetDeploymentUsd - preview.baselineBudgetUsd,
+                    )}{" "}
+                    above your {formatUsd(preview.baselineBudgetUsd)}/
+                    {periodNoun} base budget).
                   </span>
                 ) : (
                   <span>

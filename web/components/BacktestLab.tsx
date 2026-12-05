@@ -277,11 +277,27 @@ export function BacktestLab({
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
   const rememberedWeightsRef = useRef<Partial<Record<SignalId, number>>>({});
 
+  const prevHistoryEndRef = useRef<ISODate>(history.endDate);
+
   const [windowId, setWindowId] = useState<BacktestWindowId>("2018");
   const [customStart, setCustomStart] = useState<ISODate>("2018-01-01");
   const [customEnd, setCustomEnd] = useState<ISODate>(history.endDate);
   const [weeklyUsd, setWeeklyUsd] = useState<number>(100);
+  const [weeklyUsdDraft, setWeeklyUsdDraft] = useState<string>("100");
   const [chartMode, setChartMode] = useState<BacktestChartMode>("btc");
+
+  useEffect(() => {
+    if (prevHistoryEndRef.current !== history.endDate) {
+      const prevEnd = prevHistoryEndRef.current;
+      prevHistoryEndRef.current = history.endDate;
+      setCustomEnd((cur) => (cur === prevEnd ? history.endDate : cur));
+    }
+  }, [history.endDate]);
+
+  const liveGoldDriven = useMemo(
+    () => Boolean(live.signals.find((s) => s.id === "btc-gold")?.goldDriven),
+    [live.signals],
+  );
 
   // Compute historical Gold-Move Guard flags once per history load so custom weights
   // reproduce the worker's exact 50% dampening behavior on gold-driven weeks.
@@ -404,7 +420,7 @@ export function BacktestLab({
   };
 
   const handleSlideWeight = (id: SignalId, pctValue: number) => {
-    const frac = roundTo(clamp(pctValue, 0, 50) / 100, 4);
+    const frac = roundTo(clamp(pctValue, 0, 100) / 100, 4);
     if (frac > 0) {
       rememberedWeightsRef.current[id] = frac;
     }
@@ -412,6 +428,7 @@ export function BacktestLab({
   };
 
   const { summary } = simulation;
+  const hasSimulationData = summary.weeks > 0;
   const alphaPositive = summary.btcAlphaPct >= 0;
   const costReductionPct =
     summary.steadyAvgCostUsd > 0
@@ -511,7 +528,7 @@ export function BacktestLab({
                 data-testid="bt-start-date"
                 type="date"
                 min={history.startDate}
-                max={history.endDate}
+                max={customEnd <= history.endDate ? customEnd : history.endDate}
                 value={customStart}
                 onChange={(e) => {
                   if (e.target.value) setCustomStart(e.target.value);
@@ -534,7 +551,7 @@ export function BacktestLab({
                 id="bt-end-date"
                 data-testid="bt-end-date"
                 type="date"
-                min={history.startDate}
+                min={customStart >= history.startDate ? customStart : history.startDate}
                 max={history.endDate}
                 value={customEnd}
                 onChange={(e) => {
@@ -565,12 +582,24 @@ export function BacktestLab({
               min={1}
               max={100000}
               step={25}
-              value={weeklyUsd}
+              value={weeklyUsdDraft}
               onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v > 0) {
+                const raw = e.target.value;
+                setWeeklyUsdDraft(raw);
+                if (raw.trim() === "") return;
+                const v = Number(raw);
+                if (Number.isFinite(v) && v >= 1) {
                   setWeeklyUsd(clamp(Math.round(v), 1, 100_000));
                 }
+              }}
+              onBlur={() => {
+                const v = Number(weeklyUsdDraft);
+                const resolved =
+                  weeklyUsdDraft.trim() !== "" && Number.isFinite(v) && v >= 1
+                    ? clamp(Math.round(v), 1, 100_000)
+                    : weeklyUsd;
+                setWeeklyUsd(resolved);
+                setWeeklyUsdDraft(String(resolved));
               }}
               className="font-mono-tabular w-24 rounded-lg border px-2.5 py-1 text-xs font-semibold"
               style={{
@@ -603,19 +632,25 @@ export function BacktestLab({
               <div
                 className="font-mono-tabular mt-1 text-xl font-bold tracking-tight"
                 style={{
-                  color: alphaPositive
-                    ? "var(--tone-emerald)"
-                    : "var(--tone-rose)",
+                  color: !hasSimulationData
+                    ? "var(--text-dim)"
+                    : alphaPositive
+                      ? "var(--tone-emerald)"
+                      : "var(--tone-rose)",
                 }}
                 data-testid="bt-kpi-alpha"
               >
-                {formatSignedPct(summary.btcAlphaPct, 2)}
+                {hasSimulationData
+                  ? formatSignedPct(summary.btcAlphaPct, 2)
+                  : "—"}
               </div>
               <p
                 className="font-mono-tabular mt-1 text-[10px]"
                 style={{ color: "var(--text-dim)" }}
               >
-                {summary.weeks} wks · {formatUsd(summary.totalInvestedUsd, { compact: true })} equal capital
+                {hasSimulationData
+                  ? `${summary.weeks} wks · ${formatUsd(summary.totalInvestedUsd, { compact: true })} equal capital`
+                  : "Select From ≤ To date range"}
               </p>
             </div>
 
@@ -629,17 +664,26 @@ export function BacktestLab({
               </div>
               <div
                 className="font-mono-tabular mt-1 text-lg font-bold tracking-tight"
-                style={{ color: "var(--text-primary)" }}
+                style={{
+                  color: hasSimulationData
+                    ? "var(--text-primary)"
+                    : "var(--text-dim)",
+                }}
                 data-testid="bt-kpi-dynamic-btc"
               >
-                {formatBtcAmount(summary.dynamicDcaBtc)}
+                {hasSimulationData
+                  ? formatBtcAmount(summary.dynamicDcaBtc)
+                  : "—"}
               </div>
               <p
                 className="font-mono-tabular mt-1 text-[10px]"
                 style={{ color: "var(--text-dim)" }}
                 data-testid="bt-kpi-steady-btc"
               >
-                Steady: {formatBtcAmount(summary.steadyDcaBtc)}
+                Steady:{" "}
+                {hasSimulationData
+                  ? formatBtcAmount(summary.steadyDcaBtc)
+                  : "—"}
               </p>
             </div>
 
@@ -653,17 +697,22 @@ export function BacktestLab({
               </div>
               <div
                 className="font-mono-tabular mt-1 text-lg font-bold tracking-tight"
-                style={{ color: "var(--text-primary)" }}
+                style={{
+                  color: hasSimulationData
+                    ? "var(--text-primary)"
+                    : "var(--text-dim)",
+                }}
                 data-testid="bt-kpi-avg-cost"
               >
-                {formatUsd(summary.dynamicAvgCostUsd)}
+                {hasSimulationData ? formatUsd(summary.dynamicAvgCostUsd) : "—"}
               </div>
               <p
                 className="font-mono-tabular mt-1 text-[10px]"
                 style={{ color: "var(--text-dim)" }}
               >
-                Steady: {formatUsd(summary.steadyAvgCostUsd)} (
-                {formatSignedPct(costReductionPct, 1)})
+                {hasSimulationData
+                  ? `Steady: ${formatUsd(summary.steadyAvgCostUsd)} (${formatSignedPct(costReductionPct, 1)})`
+                  : "Steady: —"}
               </p>
             </div>
 
@@ -677,16 +726,25 @@ export function BacktestLab({
               </div>
               <div
                 className="font-mono-tabular mt-1 text-lg font-bold tracking-tight"
-                style={{ color: "var(--tone-rose)" }}
+                style={{
+                  color: hasSimulationData
+                    ? "var(--tone-rose)"
+                    : "var(--text-dim)",
+                }}
                 data-testid="bt-kpi-max-dd"
               >
-                {formatSignedPct(simulation.dynamicMaxDrawdownPct, 1)}
+                {hasSimulationData
+                  ? formatSignedPct(simulation.dynamicMaxDrawdownPct, 1)
+                  : "—"}
               </div>
               <p
                 className="font-mono-tabular mt-1 text-[10px]"
                 style={{ color: "var(--text-dim)" }}
               >
-                Steady: {formatSignedPct(simulation.steadyMaxDrawdownPct, 1)}
+                Steady:{" "}
+                {hasSimulationData
+                  ? formatSignedPct(simulation.steadyMaxDrawdownPct, 1)
+                  : "—"}
               </p>
             </div>
           </div>
@@ -695,15 +753,28 @@ export function BacktestLab({
           <div className="btc-inset space-y-2 rounded-xl p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-mono-tabular text-xs" style={{ color: "var(--text-secondary)" }}>
-                Window: <strong>{summary.startDate}</strong> →{" "}
-                <strong>{summary.endDate}</strong> · Final Value:{" "}
-                <strong style={{ color: "var(--tone-emerald)" }}>
-                  {formatUsd(simulation.dynamicFinalValueUsd, { compact: true })}
-                </strong>{" "}
-                vs. Steady{" "}
-                <strong>
-                  {formatUsd(simulation.steadyFinalValueUsd, { compact: true })}
-                </strong>
+                {hasSimulationData ? (
+                  <>
+                    Window: <strong>{summary.startDate}</strong> →{" "}
+                    <strong>{summary.endDate}</strong> · Final Value:{" "}
+                    <strong style={{ color: "var(--tone-emerald)" }}>
+                      {formatUsd(simulation.dynamicFinalValueUsd, {
+                        compact: true,
+                      })}
+                    </strong>{" "}
+                    vs. Steady{" "}
+                    <strong>
+                      {formatUsd(simulation.steadyFinalValueUsd, {
+                        compact: true,
+                      })}
+                    </strong>
+                  </>
+                ) : (
+                  <span>
+                    Invalid window: <strong>{summary.startDate}</strong> →{" "}
+                    <strong>{summary.endDate}</strong> (set From ≤ To)
+                  </span>
+                )}
               </div>
 
               <div
@@ -885,22 +956,31 @@ export function BacktestLab({
                         data-testid={`weight-slider-${id}`}
                         type="range"
                         min={0}
-                        max={50}
+                        max={100}
                         step={1}
                         aria-label={`${SIGNAL_LABELS[id]} weight`}
                         value={sliderPct}
                         onChange={(e) =>
                           handleSlideWeight(id, Number(e.target.value))
                         }
-                        className="h-1.5 w-full cursor-pointer accent-amber-500"
+                        className="h-1.5 min-w-0 flex-1 cursor-pointer accent-amber-500"
                       />
                       <span
-                        className="font-mono-tabular w-16 text-right text-[10px]"
+                        className="font-mono-tabular shrink-0 whitespace-nowrap text-right text-[10px]"
                         style={{ color: "var(--text-dim)" }}
                       >
                         raw {sliderPct}% (def {defaultPct}%)
                       </span>
                     </div>
+                    {id === "btc-gold" && liveGoldDriven && enabled ? (
+                      <div
+                        className="font-mono-tabular text-[10px]"
+                        style={{ color: "var(--tone-amber)" }}
+                      >
+                        Gold-Move Guard active: live &amp; gold-driven weeks
+                        dampen weight 50%.
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}

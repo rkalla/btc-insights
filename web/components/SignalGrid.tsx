@@ -2,7 +2,10 @@ import { useMemo, useState } from "react";
 import { computeSignalDetailedBacktests } from "../../shared/backtest.ts";
 import { MODEL_METADATA, getCompositeZone } from "../../shared/composite.ts";
 import { clamp, roundTo } from "../../shared/math.ts";
-import { evaluateLinearChannel } from "../../shared/models/volatility.ts";
+import {
+  evaluateLinearChannel,
+  evaluateVolatilityDecayAtYear,
+} from "../../shared/models/volatility.ts";
 import type {
   AllModelId,
   BacktestHorizonStats,
@@ -176,7 +179,6 @@ interface LiveCardMetrics {
   levelValue: string;
   gapLabel: string;
   gapValue: string;
-  gapPositiveIsValue: boolean;
   gapNumeric: number | null;
   secondaryLine: string;
 }
@@ -197,7 +199,6 @@ function resolveCardMetrics(
       levelValue: formatUsd(reading.modelValue),
       gapLabel: "% Gap vs Spot",
       gapValue: formatSignedPct(reading.gapPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: `Full-history slope ${roundTo(models.powerLaw.fullHistory.slope, 2)} · R² ${(models.powerLaw.fullHistory.rSquared * 100).toFixed(2)}%`,
     };
@@ -209,7 +210,6 @@ function resolveCardMetrics(
       levelValue: formatUsd(reading.modelValue),
       gapLabel: "% Gap vs Spot",
       gapValue: formatSignedPct(reading.gapPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: `Block OLS slope ${roundTo(models.cycleLows.blockHeightOls.slope, 2)} · N=${models.cycleLows.anchors.length} bear lows`,
     };
@@ -222,7 +222,6 @@ function resolveCardMetrics(
       levelValue: formatUsd(reading.modelValue),
       gapLabel: "% Gap vs Peak",
       gapValue: formatSignedPct(reading.gapPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: `Slope ${roundTo(models.logLogPeaks.exponent, 2)} · Trough band ${formatUsd(trough)}`,
     };
@@ -238,7 +237,6 @@ function resolveCardMetrics(
       levelValue: `${formatRatio(liveMvrv, 2)} · ${formatUsd(reading.modelValue)}`,
       gapLabel: "% vs Realized",
       gapValue: formatSignedPct(reading.gapPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: reading.displayReading,
     };
@@ -250,7 +248,6 @@ function resolveCardMetrics(
       levelValue: formatUsd(reading.modelValue),
       gapLabel: "% vs 200W SMA",
       gapValue: formatSignedPct(reading.gapPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: reading.displayReading,
     };
@@ -267,7 +264,6 @@ function resolveCardMetrics(
         ratio !== null ? `${ratio.toFixed(2)} oz` : reading.displayReading,
       gapLabel: "52w Z-Score",
       gapValue: formatZScore(reading.gapPct, 2),
-      gapPositiveIsValue: false,
       gapNumeric: reading.gapPct,
       secondaryLine: `COMEX Gold ${formatUsd(live.gold.priceUsd)}/oz${reading.goldDriven ? " · Gold-Guard 50%" : ""}`,
     };
@@ -279,7 +275,6 @@ function resolveCardMetrics(
       levelValue: `Cycle ${live.cyclePhase.currentCycle} · Day ${live.cyclePhase.daysSinceHalving}`,
       gapLabel: "ATH Drawdown",
       gapValue: formatSignedPct(live.cyclePhase.drawdownFromAthPct, 1),
-      gapPositiveIsValue: false,
       gapNumeric: live.cyclePhase.drawdownFromAthPct,
       secondaryLine: `${live.cyclePhase.cowenCurrentPhase} · ${live.cyclePhase.daysUntilNextHalving}d to next halving`,
     };
@@ -296,7 +291,6 @@ function resolveCardMetrics(
       levelValue: `${formatUsd(ceiling, { compact: true })} / ${formatUsd(floor, { compact: true })}`,
       gapLabel: "% vs Ceiling",
       gapValue: formatSignedPct(gapToCeil, 1),
-      gapPositiveIsValue: false,
       gapNumeric: gapToCeil,
       secondaryLine: `Implied 2030s CAGR: ~${models.linearChannel.implied2030sCagrPct.toFixed(1)}%/yr`,
     };
@@ -308,6 +302,10 @@ function resolveCardMetrics(
   const proj2030 = models.projections2027To2040.find(
     (p) => p.date === "2030-07-01",
   );
+  const baseVol2040 =
+    models.volatilityDecay.find((d) => d.year === 2040)
+      ?.asymptoticGoldFloor ??
+    evaluateVolatilityDecayAtYear(2040).asymptoticGoldFloor;
   const gapTo2030Floor =
     proj2030 && proj2030.volCorridorLow > 0
       ? ((spot / proj2030.volCorridorLow) - 1) * 100
@@ -317,9 +315,8 @@ function resolveCardMetrics(
     levelValue: `${vol365 !== null ? `${vol365.toFixed(1)}%` : "—"} / ${vol90 !== null ? `${vol90.toFixed(1)}%` : "—"}`,
     gapLabel: "vs 2030 Floor",
     gapValue: formatSignedPct(gapTo2030Floor, 1),
-    gapPositiveIsValue: false,
     gapNumeric: gapTo2030Floor,
-    secondaryLine: `2030 Compressed Floor: ${formatUsd(proj2030?.volCorridorLow, { compact: true })} · 2040 Base Vol ~24.6%`,
+    secondaryLine: `2030 Compressed Floor: ${formatUsd(proj2030?.volCorridorLow, { compact: true })} · 2040 Base Vol ~${roundTo(baseVol2040, 1).toFixed(1)}%`,
   };
 }
 
@@ -570,7 +567,7 @@ function CalibrationDetails({
           className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
-          4 Historical Bear-Low Anchors (R²{" "}
+          {models.cycleLows.anchors.length} Historical Bear-Low Anchors (R²{" "}
           {(models.cycleLows.blockHeightOls.rSquared * 100).toFixed(2)}%)
         </p>
         <div className="grid grid-cols-2 gap-1.5">
@@ -824,7 +821,7 @@ export function SignalGrid({
                     data-testid={`signal-badge-${meta.id}`}
                   >
                     {isCore
-                      ? `Core Voting · ${effWeightPct}%${reading?.goldDriven ? ` (Base ${baseWeightPct}%)` : ""}`
+                      ? `Core Voting · ${effWeightPct}%${Math.abs(effWeightPct - baseWeightPct) >= 0.1 ? ` (Base ${baseWeightPct}%)` : ""}`
                       : "Non-Voting Context · 0%"}
                   </span>
 
