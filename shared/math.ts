@@ -34,6 +34,7 @@ export function decimalYear(date: ISODate): number {
 }
 
 export function clamp(value: number, min: number, max: number): number {
+  if (Number.isNaN(value)) return min;
   if (value <= min) return min;
   if (value >= max) return max;
   return value;
@@ -143,6 +144,45 @@ export class ExpandingOls {
 }
 
 /**
+ * Mid-rank percentile in [0, 100]: ((less + 0.5 * equal) / n) * 100.
+ */
+export function percentileFromSorted(
+  sorted: readonly number[],
+  value: number,
+): number {
+  const n = sorted.length;
+  if (n === 0 || Number.isNaN(value)) return 50;
+
+  // Lower bound (first index >= value)
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] < value) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const lessCount = lo;
+
+  // Upper bound (first index > value)
+  let uLo = lessCount;
+  let uHi = n;
+  while (uLo < uHi) {
+    const mid = (uLo + uHi) >>> 1;
+    if (sorted[mid] <= value) {
+      uLo = mid + 1;
+    } else {
+      uHi = mid;
+    }
+  }
+  const equalCount = uLo - lessCount;
+
+  return clamp(((lessCount + 0.5 * equalCount) / n) * 100, 0, 100);
+}
+
+/**
  * Sorted array supporting O(log N) walk-forward mid-rank percentile queries.
  */
 export class SortedSeries {
@@ -157,6 +197,7 @@ export class SortedSeries {
   }
 
   insert(value: number): void {
+    if (!Number.isFinite(value)) return;
     let lo = 0;
     let hi = this.items.length;
     while (lo < hi) {
@@ -174,36 +215,7 @@ export class SortedSeries {
    * Mid-rank percentile in [0, 100]: ((less + 0.5 * equal) / n) * 100.
    */
   percentileRank(value: number): number {
-    const n = this.items.length;
-    if (n === 0) return 50;
-
-    // Lower bound (first index >= value)
-    let lo = 0;
-    let hi = n;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (this.items[mid] < value) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    const lessCount = lo;
-
-    // Upper bound (first index > value)
-    let uLo = lessCount;
-    let uHi = n;
-    while (uLo < uHi) {
-      const mid = (uLo + uHi) >>> 1;
-      if (this.items[mid] <= value) {
-        uLo = mid + 1;
-      } else {
-        uHi = mid;
-      }
-    }
-    const equalCount = uLo - lessCount;
-
-    return ((lessCount + 0.5 * equalCount) / n) * 100;
+    return percentileFromSorted(this.items, value);
   }
 }
 

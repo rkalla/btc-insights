@@ -1,4 +1,4 @@
-import { SortedSeries, clamp } from "../math.ts";
+import { SortedSeries, clamp, percentileFromSorted } from "../math.ts";
 import type { BtcDailySeedRow } from "../types.ts";
 
 export const SMA_200D_WINDOW = 200;
@@ -16,28 +16,6 @@ export interface TechnicalSeriesOutput {
   points: TechnicalPointResult[];
   sortedMayerHistory: number[];
   sortedSma200wHistory: number[];
-}
-
-function percentileFromSorted(sorted: readonly number[], value: number): number {
-  const n = sorted.length;
-  if (n === 0) return 50;
-  let lo = 0;
-  let hi = n;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sorted[mid] < value) lo = mid + 1;
-    else hi = mid;
-  }
-  const less = lo;
-  let uLo = less;
-  let uHi = n;
-  while (uLo < uHi) {
-    const mid = (uLo + uHi) >>> 1;
-    if (sorted[mid] <= value) uLo = mid + 1;
-    else uHi = mid;
-  }
-  const equal = uLo - less;
-  return clamp(((less + 0.5 * equal) / n) * 100, 0, 100);
 }
 
 /**
@@ -114,20 +92,16 @@ export function scoreLiveTechnical(
   sortedMayerHistory: readonly number[],
   sortedSma200wHistory: readonly number[],
 ): TechnicalPointResult {
-  // Replace last close with live spot if full window provided, or compute over tail + liveSpot.
+  // Form rolling N-day windows by taking the most recent (N - 1) daily closes and appending liveSpot.
   const window200d =
-    tail200dPrices.length >= SMA_200D_WINDOW
+    tail200dPrices.length >= SMA_200D_WINDOW - 1
       ? [...tail200dPrices.slice(-(SMA_200D_WINDOW - 1)), liveSpot]
-      : tail200dPrices.length === SMA_200D_WINDOW - 1
-        ? [...tail200dPrices, liveSpot]
-        : null;
+      : null;
 
   const window200w =
-    tail200wPrices.length >= SMA_200W_WINDOW
+    tail200wPrices.length >= SMA_200W_WINDOW - 1
       ? [...tail200wPrices.slice(-(SMA_200W_WINDOW - 1)), liveSpot]
-      : tail200wPrices.length === SMA_200W_WINDOW - 1
-        ? [...tail200wPrices, liveSpot]
-        : null;
+      : null;
 
   const sma200d = window200d
     ? window200d.reduce((acc, p) => acc + p, 0) / SMA_200D_WINDOW

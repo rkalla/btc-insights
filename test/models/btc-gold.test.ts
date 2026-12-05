@@ -46,4 +46,25 @@ describe("BTC / Gold 52-Week Z-Score w/ Gold-Move Decomposition Guard", () => {
     assert.equal(liveGoldSpike.goldDriven, true);
     assert.ok(liveGoldSpike.goldShare > 0.8);
   });
+
+  test("rejects non-positive BTC or Gold prices", () => {
+    assert.throws(() =>
+      computeBtcGoldSeries(
+        [{ date: "2026-01-01", priceUsd: 50_000 }],
+        [{ date: "2026-01-01", closeUsd: 0 }],
+      ),
+    );
+    assert.throws(() =>
+      computeBtcGoldSeries(
+        [{ date: "2026-01-01", priceUsd: -1 }],
+        [{ date: "2026-01-01", closeUsd: 3_500 }],
+      ),
+    );
+    assert.throws(() =>
+      scoreLiveBtcGold(50_000, 0, series.tailRatios, null),
+    );
+    assert.throws(() =>
+      scoreLiveBtcGold(0, 3_500, series.tailRatios, null),
+    );
+  });
 });

@@ -55,7 +55,16 @@ export function evaluateGoldMoveGuard(
   btcLegPct: number;
   goldLegPct: number;
 } {
-  if (!crossAnchor || zScore > GOLD_CROSS_TOLERANCE_Z) {
+  if (
+    !crossAnchor ||
+    zScore > GOLD_CROSS_TOLERANCE_Z ||
+    !Number.isFinite(btcPrice) ||
+    btcPrice <= 0 ||
+    !Number.isFinite(goldPrice) ||
+    goldPrice <= 0 ||
+    crossAnchor.btcPrice <= 0 ||
+    crossAnchor.goldPrice <= 0
+  ) {
     return {
       goldDriven: false,
       goldShare: 0,
@@ -113,6 +122,13 @@ export function computeBtcGoldSeries(
     const gold = goldRows[i];
     if (btc.date !== gold.date) {
       throw new Error(`Date mismatch at index ${i}: ${btc.date} vs ${gold.date}`);
+    }
+
+    if (!Number.isFinite(btc.priceUsd) || btc.priceUsd <= 0) {
+      throw new Error(`Invalid BTC price at ${btc.date}: ${btc.priceUsd}`);
+    }
+    if (!Number.isFinite(gold.closeUsd) || gold.closeUsd <= 0) {
+      throw new Error(`Invalid Gold price at ${gold.date}: ${gold.closeUsd}`);
     }
 
     const ratio = btc.priceUsd / gold.closeUsd;
@@ -192,6 +208,12 @@ export function scoreLiveBtcGold(
   tailRatios: readonly number[],
   lastDownCrossAnchor: BtcGoldCrossAnchor | null,
 ): BtcGoldPointResult {
+  if (!Number.isFinite(liveBtcUsd) || liveBtcUsd <= 0) {
+    throw new Error(`Invalid live BTC price: ${liveBtcUsd}`);
+  }
+  if (!Number.isFinite(liveGoldUsd) || liveGoldUsd <= 0) {
+    throw new Error(`Invalid live Gold price: ${liveGoldUsd}`);
+  }
   const ratio = liveBtcUsd / liveGoldUsd;
   const window = [...tailRatios.slice(-(BTC_GOLD_Z_WINDOW - 1)), ratio];
   const n = window.length;

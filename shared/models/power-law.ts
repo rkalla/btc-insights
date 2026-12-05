@@ -4,6 +4,7 @@ import {
   clamp,
   daysSinceGenesis,
   fitOls,
+  percentileFromSorted,
 } from "../math.ts";
 import type {
   BtcDailySeedRow,
@@ -82,6 +83,9 @@ export function computePowerLawSeries(
 
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i];
+    if (!Number.isFinite(row.priceUsd) || row.priceUsd <= 0) {
+      throw new Error(`Invalid BTC price at ${row.date}: ${row.priceUsd}`);
+    }
     const x = Math.log10(daysSinceGenesis(row.date));
     const y = Math.log10(row.priceUsd);
     allX.push(x);
@@ -89,7 +93,6 @@ export function computePowerLawSeries(
     expanding.add(x, y);
 
     if (i < POWER_LAW_WARMUP_DAYS) {
-      residuals.insert(0);
       points.push({
         fairValue: row.priceUsd,
         gapPct: 0,
@@ -126,34 +129,15 @@ export function computePowerLawSeries(
   };
 }
 
-function percentileFromSorted(sorted: readonly number[], value: number): number {
-  const n = sorted.length;
-  if (n === 0) return 50;
-  let lo = 0;
-  let hi = n;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sorted[mid] < value) lo = mid + 1;
-    else hi = mid;
-  }
-  const less = lo;
-  let uLo = less;
-  let uHi = n;
-  while (uLo < uHi) {
-    const mid = (uLo + uHi) >>> 1;
-    if (sorted[mid] <= value) uLo = mid + 1;
-    else uHi = mid;
-  }
-  const equal = uLo - less;
-  return clamp(((less + 0.5 * equal) / n) * 100, 0, 100);
-}
-
 export function scoreLivePowerLaw(
   liveSpot: number,
   liveDate: ISODate,
   fit: OlsFitStats,
   sortedResiduals: readonly number[],
 ): PowerLawPointResult {
+  if (!Number.isFinite(liveSpot) || liveSpot <= 0) {
+    throw new Error(`Invalid live BTC spot price: ${liveSpot}`);
+  }
   const fairValue = evaluatePowerLaw(fit, liveDate);
   const logResidual = Math.log10(liveSpot / fairValue);
   const score = percentileFromSorted(sortedResiduals, logResidual);

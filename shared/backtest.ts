@@ -28,7 +28,7 @@ const DYNAMIC_DCA_MULTIPLIERS: Readonly<Record<CompositeZoneId, number>> = {
 
 function computeHorizonStats(
   rows: readonly HistoryDailyRow[],
-  predicate: (row: HistoryDailyRow) => boolean,
+  predicate: (row: HistoryDailyRow, index: number) => boolean,
   horizonYears: 1 | 2 | 4,
   horizonDays: number,
 ): BacktestHorizonStats {
@@ -39,7 +39,7 @@ function computeHorizonStats(
   for (let i = 0; i + horizonDays < rows.length; i += 1) {
     if (i < nextAllowedIndex) continue;
     const entry = rows[i];
-    if (!predicate(entry) || entry.price <= 0) continue;
+    if (!predicate(entry, i) || entry.price <= 0) continue;
 
     const exit = rows[i + horizonDays];
     const retPct = ((exit.price / entry.price) - 1) * 100;
@@ -83,19 +83,22 @@ export function computeZoneBacktests(
   rows: readonly HistoryDailyRow[],
 ): ZoneBacktestRow[] {
   const totalDays = Math.max(1, rows.length);
+  const rowZones: CompositeZoneId[] = new Array(rows.length);
+  const zoneCounts = new Map<CompositeZoneId, number>();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const zoneId = getCompositeZone(rows[i].compositeScore).id;
+    rowZones[i] = zoneId;
+    zoneCounts.set(zoneId, (zoneCounts.get(zoneId) ?? 0) + 1);
+  }
 
   return COMPOSITE_ZONES.map((zone) => {
-    let daysInZone = 0;
-    for (const row of rows) {
-      if (getCompositeZone(row.compositeScore).id === zone.id) {
-        daysInZone += 1;
-      }
-    }
+    const daysInZone = zoneCounts.get(zone.id) ?? 0;
 
     const horizons = HORIZONS.map(({ years, days }) =>
       computeHorizonStats(
         rows,
-        (row) => getCompositeZone(row.compositeScore).id === zone.id,
+        (_row, index) => rowZones[index] === zone.id,
         years,
         days,
       ),

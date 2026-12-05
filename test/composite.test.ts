@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 import {
   MODEL_METADATA,
+  buildLiveSignalReadings,
   computeCompositeScore,
+  formatGoldDrivenNote,
   getCompositeZone,
 } from "../shared/composite.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
@@ -101,5 +103,74 @@ describe("Composite Signal Spectrum & Consensus Engine", () => {
     assert.ok(live42_5k.live.composite.score < 15);
     assert.equal(live42_5k.live.composite.zoneId, "max-accumulation");
     assert.ok(live42_5k.live.composite.consensus.valueCount >= 5);
+  });
+
+  test("formats log-log-peaks without double negative and phrases goldShare > 1 cleanly", () => {
+    const scores = {
+      "power-law": 20,
+      "cycle-lows": 15,
+      "log-log-peaks": 12,
+      "onchain-mvrv": 18,
+      "technical-sma": 10,
+      "btc-gold": 35,
+    };
+    const comp = computeCompositeScore(scores, { goldDriven: true });
+
+    const readingsBelow = buildLiveSignalReadings({
+      scores,
+      effectiveWeights: comp.effectiveWeights,
+      powerLaw: { fairValue: 120_000, gapPct: -62.5 },
+      cycleLows: { floor: 65_000, gapPct: -30.8 },
+      logLogPeaks: { peak: 162_740, gapPct: -72.23 },
+      mvrv: { mvrv: 0.9, realizedPrice: 50_000 },
+      technical: { sma200w: 64_000, sma200wRatio: 0.703, mayerMultiple: 0.654 },
+      btcGold: {
+        goldPriceUsd: 3_783.3,
+        zScore: -0.45,
+        ratio: 22.1,
+        goldDriven: true,
+        goldShare: 44.13,
+        btcLegPct: 21.9,
+        goldLegPct: 22.4,
+      },
+    });
+
+    const llBelow = readingsBelow.find((s) => s.id === "log-log-peaks")!;
+    assert.equal(llBelow.displayReading, "72.2% below $162,740 peak curve");
+    assert.ok(!llBelow.displayReading.includes("-72.2% below"));
+
+    const bgOverOne = readingsBelow.find((s) => s.id === "btc-gold")!;
+    assert.equal(bgOverOne.goldDriven, true);
+    assert.equal(
+      bgOverOne.note,
+      "Gold outpaced BTC (+22.4% vs +21.9%); weight dampened 50%.",
+    );
+    assert.ok(!bgOverOne.note!.includes("4413%"));
+
+    const readingsAbove = buildLiveSignalReadings({
+      scores,
+      effectiveWeights: comp.effectiveWeights,
+      powerLaw: { fairValue: 120_000, gapPct: 10 },
+      cycleLows: { floor: 65_000, gapPct: 80 },
+      logLogPeaks: { peak: 162_740, gapPct: 5.42 },
+      mvrv: { mvrv: 2.0, realizedPrice: 50_000 },
+      technical: { sma200w: 64_000, sma200wRatio: 2.1, mayerMultiple: 1.5 },
+      btcGold: {
+        goldPriceUsd: 3_783.3,
+        zScore: -0.5,
+        ratio: 20,
+        goldDriven: true,
+        goldShare: 0.81,
+        btcLegPct: -5,
+        goldLegPct: 25,
+      },
+    });
+    const llAbove = readingsAbove.find((s) => s.id === "log-log-peaks")!;
+    assert.equal(llAbove.displayReading, "+5.4% above $162,740 peak curve");
+
+    assert.equal(
+      formatGoldDrivenNote(0.81, 25, -5),
+      "Gold rising accounted for 81% of BTC/XAU decline; weight dampened 50%.",
+    );
   });
 });

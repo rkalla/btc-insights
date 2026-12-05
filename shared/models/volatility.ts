@@ -173,8 +173,11 @@ export function buildProjections2027To2040(params: {
   for (let year = 2027; year <= 2040; year += 1) {
     for (let month = 1; month <= 12; month += 1) {
       const date: ISODate = `${year}-${String(month).padStart(2, "0")}-01`;
-      const daysAhead = Math.max(0, diffDays(date, params.latestDate));
-      const blockHeightEstimate = params.latestBlockHeight + daysAhead * 144;
+      const daysDelta = diffDays(date, params.latestDate);
+      const blockHeightEstimate = Math.max(
+        1,
+        params.latestBlockHeight + daysDelta * 144,
+      );
 
       const powerLawFair = evaluatePowerLaw(params.powerLawFit, date);
       const cycleLowsFloor = evaluateCycleLowsFloor(

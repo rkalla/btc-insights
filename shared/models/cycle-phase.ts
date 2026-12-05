@@ -1,9 +1,10 @@
 import { addDays, diffDays } from "../math.ts";
-import type {
-  BtcDailySeedRow,
-  CowenRoadmapPhase,
-  CyclePhaseState,
-  ISODate,
+import {
+  GENESIS_DATE,
+  type BtcDailySeedRow,
+  type CowenRoadmapPhase,
+  type CyclePhaseState,
+  type ISODate,
 } from "../types.ts";
 
 export interface HalvingMilestone {
@@ -19,8 +20,23 @@ export const HALVINGS: readonly HalvingMilestone[] = [
   { cycle: 4, date: "2024-04-20", blockHeight: 840_000 },
 ];
 
-export const NEXT_HALVING_BLOCK = 1_050_000;
+const GENESIS_CYCLE: HalvingMilestone = {
+  cycle: 0,
+  date: GENESIS_DATE,
+  blockHeight: 0,
+};
+
 export const BLOCKS_PER_DAY = 144;
+
+export function getLastHalvingForDate(date: ISODate): HalvingMilestone {
+  let lastHalving: HalvingMilestone = GENESIS_CYCLE;
+  for (const h of HALVINGS) {
+    if (h.date <= date) {
+      lastHalving = h;
+    }
+  }
+  return lastHalving;
+}
 
 /**
  * Benjamin Cowen's April 2020 multi-decade macro roadmap milestones.
@@ -174,12 +190,7 @@ export function computeCyclePhaseState(
   currentPrice: number,
   currentBlockHeight: number,
 ): CyclePhaseState {
-  let lastHalving = HALVINGS[HALVINGS.length - 1];
-  for (const h of HALVINGS) {
-    if (h.date <= currentDate) {
-      lastHalving = h;
-    }
-  }
+  const lastHalving = getLastHalvingForDate(currentDate);
 
   const daysSinceHalving = Math.max(0, diffDays(currentDate, lastHalving.date));
   const nextHalvingBlock =
