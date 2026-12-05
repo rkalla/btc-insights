@@ -309,7 +309,11 @@ export function buildLiveSignalReadings(
   inputs: LiveSignalFormatInputs,
 ): LiveSignalReading[] {
   return CORE_SIGNAL_IDS.map((id) => {
-    const rawScore = inputs.scores[id] ?? 50;
+    const candidateScore = inputs.scores[id];
+    const rawScore =
+      candidateScore !== null && Number.isFinite(candidateScore)
+        ? clamp(candidateScore, 0, 100)
+        : 50;
     const baseWeight = CORE_SIGNAL_WEIGHTS[id];
     const effectiveWeight = roundTo(inputs.effectiveWeights[id], 4);
     const common = {

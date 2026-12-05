@@ -476,6 +476,11 @@ export function mergeDailyRows(
   newGoldMap: ReadonlyMap<ISODate, number>,
   todayUtc?: ISODate,
 ): { merged: PersistedDailyRows; appendedCount: number } {
+  if (base.btc.length === 0 || base.btc.length !== base.gold.length) {
+    throw new Error(
+      `Invalid base daily rows: btc=${base.btc.length}, gold=${base.gold.length}`,
+    );
+  }
   const btc = [...base.btc];
   const gold = [...base.gold];
 
@@ -517,7 +522,7 @@ export function mergeDailyRows(
 
     const directGold = newGoldMap.get(cursorDate);
     let nextGold: GoldDailySeedRow;
-    if (directGold !== undefined && directGold > 0) {
+    if (directGold !== undefined && Number.isFinite(directGold) && directGold > 0) {
       nextGold = {
         date: cursorDate,
         closeUsd: directGold,

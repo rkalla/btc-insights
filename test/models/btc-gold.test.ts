@@ -3,7 +3,9 @@ import { describe, test } from "vitest";
 import {
   BTC_GOLD_Z_WINDOW,
   computeBtcGoldSeries,
+  evaluateGoldMoveGuard,
   scoreLiveBtcGold,
+  type BtcGoldCrossAnchor,
 } from "../../shared/models/btc-gold.ts";
 import { loadSeedDataset } from "../../worker/run.ts";
 
@@ -66,5 +68,12 @@ describe("BTC / Gold 52-Week Z-Score w/ Gold-Move Decomposition Guard", () => {
     assert.throws(() =>
       scoreLiveBtcGold(0, 3_500, series.tailRatios, null),
     );
+
+    const badAnchor = { date: "2026-11-01" } as unknown as BtcGoldCrossAnchor;
+    const guard = evaluateGoldMoveGuard(45_000, 3_800, -1.5, badAnchor);
+    assert.equal(guard.goldDriven, false);
+    assert.equal(guard.goldShare, 0);
+    assert.equal(guard.btcLegPct, 0);
+    assert.equal(guard.goldLegPct, 0);
   });
 });
