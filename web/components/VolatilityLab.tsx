@@ -61,24 +61,28 @@ const MARKET_ANALOGUES: ReadonlyArray<{
   volPct: number;
   colorDark: string;
   colorLight: string;
+  labelPosition: "insideEndTop" | "insideEndBottom";
 }> = [
   {
     label: "NVDA / TSLA (~50%)",
     volPct: 50,
     colorDark: "#fb923c",
     colorLight: "#c2410c",
+    labelPosition: "insideEndTop",
   },
   {
     label: "QQQ / Nasdaq 100 (~22%)",
     volPct: 22,
     colorDark: "#38bdf8",
     colorLight: "#0369a1",
+    labelPosition: "insideEndTop",
   },
   {
     label: "S&P 500 & Gold Floor (~15%)",
     volPct: 15,
     colorDark: "#fbbf24",
     colorLight: "#92400e",
+    labelPosition: "insideEndBottom",
   },
 ];
 
@@ -267,7 +271,7 @@ export function buildVolatilityExplorerOption(
           opacity: 0.75,
         },
         label: {
-          position: "insideEndTop",
+          position: a.labelPosition,
           formatter: a.label,
           color: isDark ? a.colorDark : a.colorLight,
           fontSize: 10,
@@ -348,6 +352,12 @@ export function buildVolatilityExplorerOption(
     });
   }
 
+  let maxVol = 180;
+  for (const [, v] of realizedData) {
+    if (v > maxVol) maxVol = v;
+  }
+  const yAxisMax = Math.max(200, Math.ceil((maxVol + 8) / 20) * 20);
+
   return {
     animation: false,
     backgroundColor: "transparent",
@@ -384,7 +394,7 @@ export function buildVolatilityExplorerOption(
     yAxis: {
       type: "value",
       min: 0,
-      max: 180,
+      max: yAxisMax,
       axisLabel: {
         color: textColor,
         fontSize: 11,

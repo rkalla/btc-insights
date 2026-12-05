@@ -433,6 +433,9 @@ export function MasterChart({
 
   const handleToggleOverlay = useCallback(
     (key: ChartOverlayKey) => {
+      if (spotlightOverlay === key && prefsRef.current.visibleOverlays[key]) {
+        setSpotlightOverlay(null);
+      }
       onChangePrefs((prev) => {
         recentToggleRef.current = {
           key,
@@ -442,7 +445,7 @@ export function MasterChart({
         return toggleOverlay(prev, key);
       });
     },
-    [onChangePrefs],
+    [onChangePrefs, setSpotlightOverlay, spotlightOverlay],
   );
 
   const handleSoloOverlay = useCallback(

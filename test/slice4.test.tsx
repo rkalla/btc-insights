@@ -22,6 +22,10 @@ import {
   computeLiveCustomComposite,
 } from "../web/components/BacktestLab.tsx";
 import {
+  buildMasterChartOption,
+  prepareChartDataset,
+} from "../web/lib/chartData.ts";
+import {
   PersonalDrawer,
   computeSizingPreview,
 } from "../web/components/PersonalDrawer.tsx";
@@ -348,12 +352,42 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
         powerLawDecay: true,
         analogues: true,
       });
-      const series = opt.series as Array<{ id?: string }>;
+      const series = opt.series as Array<{ id?: string; markLine?: { data?: Array<{ yAxis?: number; label?: { position?: string } }> } }>;
       assert.ok(series.some((s) => s.id === "realized-vol-365"));
       assert.ok(series.some((s) => s.id === "vol-asymptotic-gold"));
       assert.ok(series.some((s) => s.id === "vol-power-law"));
       assert.ok(series.some((s) => s.id === "vol-raw-exp"));
+
+      // Y-axis max must exceed the 187.3% 2011 realized vol peak so history is never clipped
+      const yAxis = opt.yAxis as { max?: number };
+      assert.ok((yAxis.max ?? 0) >= 200);
+
+      // 22% (QQQ) and 15% (S&P 500/Gold) markLine labels must not share identical position
+      const markData = series[0].markLine?.data ?? [];
+      const qqqLine = markData.find((m) => m.yAxis === 22);
+      const goldLine = markData.find((m) => m.yAxis === 15);
+      assert.equal(qqqLine?.label?.position, "insideEndTop");
+      assert.equal(goldLine?.label?.position, "insideEndBottom");
     }
+
+    // MasterChart ignores spotlightOverlay when the spotlit overlay is turned off
+    const dataset = prepareChartDataset(history, models, live);
+    const hiddenLinearPrefs = updatePrefs(DEFAULT_PREFS, {
+      visibleOverlays: {
+        ...DEFAULT_PREFS.visibleOverlays,
+        linearChannel: false,
+        powerLaw: true,
+      },
+    });
+    const chartOpt = buildMasterChartOption(
+      dataset,
+      hiddenLinearPrefs,
+      "linearChannel",
+    );
+    const plSeries = (
+      chartOpt.series as Array<{ id?: string; lineStyle?: { opacity?: number } }>
+    ).find((s) => s.id?.startsWith("powerLaw-") && s.id.endsWith("-hist"));
+    assert.ok(plSeries && (plSeries.lineStyle?.opacity ?? 0) > 0.5);
 
     const html = renderToStaticMarkup(
       <VolatilityLab history={history} models={models} theme="dark" />,

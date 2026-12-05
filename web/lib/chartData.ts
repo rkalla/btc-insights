@@ -937,14 +937,19 @@ export function buildMasterChartOption(
   const colorFor = (key: ChartOverlayKey) =>
     isDark ? OVERLAY_SPEC_MAP[key].colorDark : OVERLAY_SPEC_MAP[key].colorLight;
 
+  const activeSpotlight: ChartOverlayKey | null =
+    spotlightOverlay && prefs.visibleOverlays[spotlightOverlay]
+      ? spotlightOverlay
+      : null;
+
   const opacityFor = (key: ChartOverlayKey, base = 0.92) => {
-    if (!spotlightOverlay) return base;
-    return spotlightOverlay === key ? 1 : 0.14;
+    if (!activeSpotlight) return base;
+    return activeSpotlight === key ? 1 : 0.14;
   };
 
   const widthFor = (key: ChartOverlayKey, base = 1.6) => {
-    if (!spotlightOverlay) return base;
-    return spotlightOverlay === key ? base + 1.2 : Math.max(1, base - 0.3);
+    if (!activeSpotlight) return base;
+    return activeSpotlight === key ? base + 1.2 : Math.max(1, base - 0.3);
   };
 
   // Slice visible historical + optional future timeline
@@ -1113,7 +1118,7 @@ export function buildMasterChartOption(
         showSymbol: false,
         smooth: false,
         animation: false,
-        z: spotlightOverlay === key ? 18 : 6,
+        z: activeSpotlight === key ? 18 : 6,
         lineStyle: {
           color,
           width,
@@ -1143,7 +1148,7 @@ export function buildMasterChartOption(
           showSymbol: false,
           smooth: false,
           animation: false,
-          z: spotlightOverlay === key ? 18 : 6,
+          z: activeSpotlight === key ? 18 : 6,
           lineStyle: {
             color,
             width,

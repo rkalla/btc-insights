@@ -5,6 +5,7 @@ import {
   MAX_CHART_DATE,
   MIN_CHART_DATE,
   OVERLAY_SPECS,
+  OVERLAY_SPEC_MAP,
   SUB_PANEL_OPTIONS,
   TIME_RANGE_BUTTONS,
   isOverlaySoloed,
@@ -295,12 +296,33 @@ export function OverlayControls({
       {/* Row 3: Individual Overlay Toggle Pills (Hover spotlight · Alt/2x click solo) */}
       <div>
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-          <span
-            className="font-mono-tabular text-[11px] uppercase tracking-wider"
-            style={{ color: "var(--text-muted)" }}
-          >
-            Trend Lines &amp; Model Overlays
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="font-mono-tabular text-[11px] uppercase tracking-wider"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Trend Lines &amp; Model Overlays
+            </span>
+            {spotlightOverlay && prefs.visibleOverlays[spotlightOverlay] ? (
+              <button
+                type="button"
+                onClick={() => onSpotlightOverlay(null)}
+                data-testid="clear-spotlight-btn"
+                className="font-mono-tabular inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors"
+                style={{
+                  backgroundColor: "var(--accent-brand-soft)",
+                  borderColor: "var(--border-accent)",
+                  color: "var(--accent-brand)",
+                  cursor: "pointer",
+                }}
+              >
+                <span>
+                  Spotlight: {OVERLAY_SPEC_MAP[spotlightOverlay].shortLabel}
+                </span>
+                <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+          </div>
           <span
             className="font-mono-tabular text-[10px]"
             style={{ color: "var(--text-dim)" }}

@@ -70,6 +70,24 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       "aria-pressed",
       "true",
     );
+    await expect(page.getByTestId("clear-spotlight-btn")).toBeVisible();
+
+    // Toggling off the currently spotlit overlay clears spotlight instead of leaving other series dimmed
+    await page.getByTestId("overlay-pill-linearChannel").click();
+    await expect(page.getByTestId("master-chart-section")).toHaveAttribute(
+      "data-spotlight",
+      "",
+    );
+    await expect(page.getByTestId("clear-spotlight-btn")).toBeHidden();
+
+    // Re-spotlighting and clicking the explicit Clear Spotlight pill clears it cleanly (keyboard/mobile safe)
+    await page.getByTestId("spotlight-btn-linear-channel").click();
+    await expect(page.getByTestId("clear-spotlight-btn")).toBeVisible();
+    await page.getByTestId("clear-spotlight-btn").click();
+    await expect(page.getByTestId("master-chart-section")).toHaveAttribute(
+      "data-spotlight",
+      "",
+    );
 
     await page.getByTestId("spotlight-btn-btc-gold").click();
     await expect(page.getByTestId("subpanel-btc-gold")).toHaveAttribute(
@@ -120,10 +138,22 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await page.goto("/");
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
 
+    // Fresh page load must NOT write personal sizing to localStorage before user opts in
+    const initialSizingStorage = await page.evaluate(() =>
+      window.localStorage.getItem("btc-insights:sizing:v1"),
+    );
+    expect(initialSizingStorage).toBeNull();
+
     // Track ALL network requests after initial load -> must stay 0 during backtest & sizing edits
     const postLoadRequests: string[] = [];
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
     page.on("request", (req) => {
       postLoadRequests.push(req.url());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
     });
 
     // Verify Backtest ECharts canvas renders cleanly
@@ -153,25 +183,78 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       "true",
     );
 
-    // Customize signal weights: toggle off BTC/Gold and boost MVRV
+    // Typing a new weekly DCA budget after clearing completely works cleanly (no stuck "1" -> "1250")
+    const weeklyInput = page.getByTestId("bt-weekly-usd");
+    await weeklyInput.click();
+    await weeklyInput.fill("");
+    await weeklyInput.type("250");
+    await weeklyInput.blur();
+    await expect(weeklyInput).toHaveValue("250");
+
+    // Inverted custom date window shows clean em-dash placeholders, then recovers ECharts cleanly
+    await page.getByTestId("bt-window-custom").click();
+    await page.getByTestId("bt-start-date").fill("2026-01-01");
+    await page.getByTestId("bt-end-date").fill("2020-01-01");
+    await expect(page.getByTestId("bt-kpi-alpha")).toHaveText("—");
+    await expect(page.getByTestId("bt-kpi-avg-cost")).toHaveText("—");
+    await page.getByTestId("bt-start-date").fill("2020-01-01");
+    await page.getByTestId("bt-end-date").fill("2026-01-01");
+    await expect(page.getByTestId("bt-kpi-alpha")).not.toHaveText("—");
+    await page.getByTestId("bt-window-2021").click();
+
+    // Dragging all 6 sliders to 0% triggers Neutral 50.0 fallback banner with zero NaN/errors
+    const coreIds = [
+      "power-law",
+      "cycle-lows",
+      "log-log-peaks",
+      "onchain-mvrv",
+      "technical-sma",
+      "btc-gold",
+    ];
+    for (const id of coreIds) {
+      await page.getByTestId(`weight-slider-${id}`).fill("0");
+    }
+    await expect(
+      page.getByTestId("custom-weights-panel").getByRole("alert"),
+    ).toContainText("All signals disabled");
+    await expect(page.getByTestId("custom-composite-preview")).toContainText(
+      "50.0 / 100",
+    );
+    await page.getByTestId("reset-weights-btn").click();
+    await expect(page.getByTestId("reset-weights-btn")).toBeDisabled();
+
+    // Customize signal weights: toggle off BTC/Gold
     await page.getByTestId("weight-toggle-btc-gold").uncheck();
     await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
     await expect(page.getByTestId("reset-weights-btn")).toBeEnabled();
 
-    // Personal Drawer is collapsed by default, expands, and updates live deployment
+    // Personal Drawer is collapsed by default, expands, previews custom weights, and handles dry powder
     await expect(page.getByTestId("personal-drawer-content")).toBeHidden();
     await page.getByTestId("personal-drawer-toggle").click();
     await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
 
+    await page.getByTestId("sizing-use-custom-score").click();
+    await expect(page.getByTestId("sizing-use-custom-score")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
     await page.getByTestId("sizing-budget-input").fill("500");
+    await page.getByTestId("sizing-dry-powder-input").fill("100");
     await page.getByTestId("sizing-cadence-monthly").click();
     await expect(page.getByTestId("sizing-cadence-monthly")).toHaveAttribute(
       "aria-pressed",
       "true",
     );
+    await expect(page.getByTestId("sizing-suggested-usd")).not.toContainText("NaN");
 
-    // ZERO network requests occurred during any backtest or personal sizing interaction
+    await page.getByTestId("sizing-dry-powder-input").fill("10000000");
+    await expect(page.getByTestId("sizing-suggested-usd")).not.toContainText("NaN");
+
+    // ZERO network requests or errors occurred during any backtest or personal sizing interaction
     expect(postLoadRequests).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
 
     // Hard reload verifies persistence of BOTH custom weights (btc-insights:prefs:v1)
     // and local sizing (btc-insights:sizing:v1)
@@ -185,11 +268,15 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await expect(page.getByTestId("weight-toggle-btc-gold")).toBeChecked();
     await expect(page.getByTestId("reset-weights-btn")).toBeDisabled();
 
-    // Personal Drawer re-opens with persisted $500 monthly budget and clears cleanly
+    // Personal Drawer re-opens with persisted $500 monthly budget and truly clears localStorage
     await page.getByTestId("personal-drawer-toggle").click();
     await expect(page.getByTestId("sizing-budget-input")).toHaveValue("500");
     await page.getByTestId("clear-sizing-btn").click();
     await expect(page.getByTestId("sizing-budget-input")).toHaveValue("250");
+    const clearedStorage = await page.evaluate(() =>
+      window.localStorage.getItem("btc-insights:sizing:v1"),
+    );
+    expect(clearedStorage).toBeNull();
   });
 
   test("passes axe-core WCAG 2 AA accessibility checks across Layer 3 (dark & light) and fits mobile without overflow", async ({

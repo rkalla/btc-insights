@@ -114,6 +114,12 @@ export function App() {
     return () => window.removeEventListener("hashchange", handleHashChange);
   }, []);
 
+  useEffect(() => {
+    if (activeSpotlightModel === "btc-gold" && prefs.subPanel !== "btc-gold") {
+      setActiveSpotlightModel(null);
+    }
+  }, [activeSpotlightModel, prefs.subPanel]);
+
   const handleToggleTheme = useCallback(() => {
     setPrefs((prev) =>
       updatePrefs(prev, { theme: prev.theme === "dark" ? "light" : "dark" }),
@@ -217,6 +223,7 @@ export function App() {
             break;
           case "vol-corridor":
             nextOverlays.volCorridor = true;
+            patch.yAxis = "log";
             patch.futureHorizon = true;
             patch.subPanel = "volatility";
             if (prev.dateTo < "2038-12-31") {
