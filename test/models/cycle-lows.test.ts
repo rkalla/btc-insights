@@ -13,6 +13,10 @@ describe("Power Law of Cycle Lows (Krueger / PlanC)", () => {
 
   test("block-height OLS matches benchmark slope (~5.6) and R^2 (~99.95%+) on historical bear lows", () => {
     assert.equal(series.anchors.length, 4);
+    assert.equal(series.anchors[0].label, "Genesis Era Low (Nov 2011)");
+    assert.equal(series.anchors[1].label, "Cycle 1 Low (Jan 2015)");
+    assert.equal(series.anchors[2].label, "Cycle 2 Low (Dec 2018)");
+    assert.equal(series.anchors[3].label, "Cycle 3 Low (Nov 2022)");
     assert.ok(
       Math.abs(series.blockHeightOls.slope - 5.618) < 0.08,
       `Expected slope ~5.6, got ${series.blockHeightOls.slope}`,
@@ -44,7 +48,7 @@ describe("Power Law of Cycle Lows (Krueger / PlanC)", () => {
       includeCurrentCycleLow: true,
     });
     assert.equal(withCurrent.anchors.length, 5);
-    assert.equal(withCurrent.anchors[4].label, "Cycle 5 Developing Low");
+    assert.equal(withCurrent.anchors[4].label, "Cycle 4 Developing Low");
   });
 
   test("late-2026 spot (~$42k-$45k) sits below structural cycle-low floor and scores < 15", () => {

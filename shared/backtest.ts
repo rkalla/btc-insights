@@ -75,19 +75,37 @@ function computeHorizonStats(
   };
 }
 
+function countActiveSignals(row: HistoryDailyRow): number {
+  let count = 0;
+  for (const id of CORE_SIGNAL_IDS) {
+    const val = row.signalScores[id];
+    if (val !== null && Number.isFinite(val)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
  * Computes 1Y, 2Y, and 4Y non-overlapping independent forward episode statistics
  * and Wilson 90% confidence lower bounds across all 7 Composite zones.
+ * Excludes early warmup days with fewer than `minActiveSignals` (default 4)
+ * when mature rows exist so thin-history 2010 artifacts do not skew zone medians.
  */
 export function computeZoneBacktests(
   rows: readonly HistoryDailyRow[],
+  options: { minActiveSignals?: number } = {},
 ): ZoneBacktestRow[] {
-  const totalDays = Math.max(1, rows.length);
-  const rowZones: CompositeZoneId[] = new Array(rows.length);
+  const minActive = options.minActiveSignals ?? 4;
+  const matureRows = rows.filter((r) => countActiveSignals(r) >= minActive);
+  const targetRows = matureRows.length > 0 ? matureRows : rows;
+
+  const totalDays = Math.max(1, targetRows.length);
+  const rowZones: CompositeZoneId[] = new Array(targetRows.length);
   const zoneCounts = new Map<CompositeZoneId, number>();
 
-  for (let i = 0; i < rows.length; i += 1) {
-    const zoneId = getCompositeZone(rows[i].compositeScore).id;
+  for (let i = 0; i < targetRows.length; i += 1) {
+    const zoneId = getCompositeZone(targetRows[i].compositeScore).id;
     rowZones[i] = zoneId;
     zoneCounts.set(zoneId, (zoneCounts.get(zoneId) ?? 0) + 1);
   }
@@ -97,7 +115,7 @@ export function computeZoneBacktests(
 
     const horizons = HORIZONS.map(({ years, days }) =>
       computeHorizonStats(
-        rows,
+        targetRows,
         (_row, index) => rowZones[index] === zone.id,
         years,
         days,
@@ -140,8 +158,11 @@ export function computeSignalBacktests(
 }
 
 /**
- * Equal-capital comparison between Steady Weekly DCA ($weeklyUsd/week)
- * and Signal-Weighted Dynamic DCA normalized to identical total USD invested.
+ * Zero-look-ahead equal-capital comparison between Steady Weekly DCA ($weeklyUsd/week)
+ * and Causal Signal-Weighted Dry-Powder DCA.
+ * Each week $weeklyUsd accrues to a cash reserve and up to `weeklyUsd * multiplier`
+ * is deployed from available cash; any unspent cash at the end of the window is valued
+ * at the final price so total capital is 100% identical with zero future knowledge.
  */
 export function simulateDcaComparison(
   rows: readonly HistoryDailyRow[],
@@ -152,7 +173,7 @@ export function simulateDcaComparison(
   } = {},
 ): DcaComparisonSummary {
   const defaultStart =
-    rows.some((r) => r.date >= "2015-01-01") ? "2015-01-01" : rows[0]?.date ?? "";
+    rows.some((r) => r.date >= "2018-01-01") ? "2018-01-01" : rows[0]?.date ?? "";
   const startDate = options.startDate ?? defaultStart;
   const weeklyUsd = options.weeklyUsd ?? 100;
   const multipliers = options.multipliers ?? DYNAMIC_DCA_MULTIPLIERS;
@@ -181,29 +202,23 @@ export function simulateDcaComparison(
   const totalInvestedUsd = weeks * weeklyUsd;
 
   let steadyDcaBtc = 0;
-  let rawDynamicWeightSum = 0;
-  const rawDynamicWeights = new Array<number>(weeks);
+  let cashReserve = 0;
+  let dynamicAccumulatedBtc = 0;
 
   for (let i = 0; i < weeks; i += 1) {
     const row = weeklyRows[i];
     steadyDcaBtc += weeklyUsd / row.price;
 
     const zone = getCompositeZone(row.compositeScore);
-    const mult = multipliers[zone.id];
-    rawDynamicWeights[i] = mult;
-    rawDynamicWeightSum += mult;
+    const targetSpend = weeklyUsd * multipliers[zone.id];
+    cashReserve += weeklyUsd;
+    const actualSpend = Math.min(cashReserve, targetSpend);
+    cashReserve -= actualSpend;
+    dynamicAccumulatedBtc += actualSpend / row.price;
   }
 
-  let dynamicDcaBtc = 0;
-  if (rawDynamicWeightSum > 0) {
-    for (let i = 0; i < weeks; i += 1) {
-      const usdAllocation =
-        (rawDynamicWeights[i] / rawDynamicWeightSum) * totalInvestedUsd;
-      dynamicDcaBtc += usdAllocation / weeklyRows[i].price;
-    }
-  } else {
-    dynamicDcaBtc = steadyDcaBtc;
-  }
+  const finalPrice = weeklyRows[weeks - 1].price;
+  const dynamicDcaBtc = dynamicAccumulatedBtc + cashReserve / finalPrice;
 
   const btcAlphaPct =
     steadyDcaBtc > 0 ? ((dynamicDcaBtc / steadyDcaBtc) - 1) * 100 : 0;

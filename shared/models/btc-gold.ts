@@ -16,6 +16,14 @@ export interface BtcGoldCrossAnchor {
   ratio: number;
 }
 
+export interface BtcGoldPrevClose {
+  date: ISODate;
+  btcPrice: number;
+  goldPrice: number;
+  ratio: number;
+  zScore: number;
+}
+
 export interface BtcGoldPointResult {
   ratio: number;
   mean52w: number | null;
@@ -32,6 +40,7 @@ export interface BtcGoldPointResult {
 export interface BtcGoldSeriesOutput {
   points: BtcGoldPointResult[];
   lastDownCrossAnchor: BtcGoldCrossAnchor | null;
+  prevDayClose: BtcGoldPrevClose | null;
   tailRatios: number[];
 }
 
@@ -119,6 +128,7 @@ export function computeBtcGoldSeries(
   let sumSq = 0;
   let prevZ: number | null = null;
   let lastDownCross: BtcGoldCrossAnchor | null = null;
+  let prevDayClose: BtcGoldPrevClose | null = null;
 
   for (let i = 0; i < btcRows.length; i += 1) {
     const btc = btcRows[i];
@@ -166,12 +176,13 @@ export function computeBtcGoldSeries(
     const std52w = Math.sqrt(variance);
     const zScore = std52w > 0 ? (ratio - mean52w) / std52w : 0;
 
-    if (prevZ !== null && prevZ >= 0 && zScore < 0) {
+    if (i > 0 && prevZ !== null && prevZ >= 0 && zScore < 0) {
+      // Anchor on the pre-cross day (i - 1) so the crossing day's own BTC/Gold move is decomposed.
       lastDownCross = {
-        date: btc.date,
-        btcPrice: btc.priceUsd,
-        goldPrice: gold.closeUsd,
-        ratio,
+        date: btcRows[i - 1].date,
+        btcPrice: btcRows[i - 1].priceUsd,
+        goldPrice: goldRows[i - 1].closeUsd,
+        ratio: ratios[i - 1],
       };
     }
 
@@ -195,12 +206,20 @@ export function computeBtcGoldSeries(
       crossDate: lastDownCross ? lastDownCross.date : null,
     });
 
+    prevDayClose = {
+      date: btc.date,
+      btcPrice: btc.priceUsd,
+      goldPrice: gold.closeUsd,
+      ratio,
+      zScore,
+    };
     prevZ = zScore;
   }
 
   return {
     points,
     lastDownCrossAnchor: lastDownCross,
+    prevDayClose,
     tailRatios: ratios.slice(-(BTC_GOLD_Z_WINDOW - 1)),
   };
 }
@@ -210,6 +229,7 @@ export function scoreLiveBtcGold(
   liveGoldUsd: number,
   tailRatios: readonly number[],
   lastDownCrossAnchor: BtcGoldCrossAnchor | null,
+  prevDayClose: BtcGoldPrevClose | null = null,
 ): BtcGoldPointResult {
   if (!Number.isFinite(liveBtcUsd) || liveBtcUsd <= 0) {
     throw new Error(`Invalid live BTC price: ${liveBtcUsd}`);
@@ -228,11 +248,26 @@ export function scoreLiveBtcGold(
   }
   const std52w = Math.sqrt(sq / n);
   const zScore = std52w > 0 ? (ratio - mean52w) / std52w : 0;
+
+  // Detect live intraday downward zero-cross against yesterday's close.
+  const effectiveAnchor: BtcGoldCrossAnchor | null =
+    prevDayClose &&
+    Number.isFinite(prevDayClose.zScore) &&
+    prevDayClose.zScore >= 0 &&
+    zScore < 0
+      ? {
+          date: prevDayClose.date,
+          btcPrice: prevDayClose.btcPrice,
+          goldPrice: prevDayClose.goldPrice,
+          ratio: prevDayClose.ratio,
+        }
+      : lastDownCrossAnchor;
+
   const guard = evaluateGoldMoveGuard(
     liveBtcUsd,
     liveGoldUsd,
     zScore,
-    lastDownCrossAnchor,
+    effectiveAnchor,
   );
 
   return {
@@ -245,6 +280,6 @@ export function scoreLiveBtcGold(
     goldShare: guard.goldShare,
     btcLegPct: guard.btcLegPct,
     goldLegPct: guard.goldLegPct,
-    crossDate: lastDownCrossAnchor ? lastDownCrossAnchor.date : null,
+    crossDate: effectiveAnchor ? effectiveAnchor.date : null,
   };
 }

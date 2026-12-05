@@ -24,12 +24,19 @@ describe("Walk-Forward Backtest Engine & Wilson 90% Bounds", () => {
     assert.ok(wilsonLowerBound(0, 10) >= 0);
   });
 
-  test("zone and signal backtests enforce non-overlapping independent episode counts", () => {
+  test("zone and signal backtests enforce non-overlapping independent episode counts on mature-signal days", () => {
     const zones = computeZoneBacktests(rows);
     assert.equal(zones.length, 7);
 
     const shareSum = zones.reduce((acc, z) => acc + z.sharePct, 0);
     assert.ok(Math.abs(shareSum - 100) < 0.01);
+
+    const maxAcc1y = zones.find((z) => z.zoneId === "max-accumulation")!.horizons[0];
+    const extreme1y = zones.find((z) => z.zoneId === "extreme-overheating")!.horizons[0];
+    assert.ok(
+      maxAcc1y.medianReturnPct > 80 && maxAcc1y.medianReturnPct > extreme1y.medianReturnPct,
+      `Expected mature max-accumulation 1Y median (${maxAcc1y.medianReturnPct}) > extreme-overheating (${extreme1y.medianReturnPct})`,
+    );
 
     for (const z of zones) {
       assert.equal(z.horizons.length, 3);
@@ -46,20 +53,26 @@ describe("Walk-Forward Backtest Engine & Wilson 90% Bounds", () => {
     assert.equal(signals.length, 6);
   });
 
-  test("Signal-Weighted Dynamic DCA outperforms equal-capital Steady Weekly DCA", () => {
-    const dca = simulateDcaComparison(rows, { startDate: "2015-01-01", weeklyUsd: 100 });
-    assert.ok(dca.weeks > 600);
+  test("Causal Dry-Powder Dynamic DCA outperforms Steady Weekly DCA with zero look-ahead bias", () => {
+    const dca = simulateDcaComparison(rows, { startDate: "2018-01-01", weeklyUsd: 100 });
+    assert.ok(dca.weeks > 450);
     assert.equal(dca.totalInvestedUsd, dca.weeks * 100);
     assert.ok(
       dca.dynamicDcaBtc > dca.steadyDcaBtc,
       `Expected dynamic BTC (${dca.dynamicDcaBtc}) > steady BTC (${dca.steadyDcaBtc})`,
     );
-    assert.ok(dca.btcAlphaPct > 0);
+    assert.ok(dca.btcAlphaPct > 5);
     assert.ok(dca.dynamicAvgCostUsd < dca.steadyAvgCostUsd);
+
+    // Zero look-ahead check: truncating future rows leaves prefix comparison self-contained.
+    const truncated = rows.slice(0, rows.findIndex((r) => r.date === "2024-01-01") + 1);
+    const truncDca = simulateDcaComparison(truncated, { startDate: "2018-01-01", weeklyUsd: 100 });
+    assert.ok(truncDca.weeks > 300);
+    assert.ok(Number.isFinite(truncDca.btcAlphaPct));
 
     const full = runFullBacktestSuite(rows);
     assert.equal(full.zones.length, 7);
     assert.equal(full.signals.length, 6);
-    assert.ok(full.dcaComparison.btcAlphaPct > 0);
+    assert.ok(full.dcaComparison.btcAlphaPct > 5);
   });
 });

@@ -26,7 +26,16 @@ const GENESIS_CYCLE: HalvingMilestone = {
   blockHeight: 0,
 };
 
+export const BLOCKS_PER_HALVING_EPOCH = 210_000;
 export const BLOCKS_PER_DAY = 144;
+
+export interface HalvingCycleInfo {
+  currentCycle: number;
+  lastHalvingDate: ISODate;
+  nextHalvingEstimateDate: ISODate;
+  daysSinceHalving: number;
+  daysUntilNextHalving: number;
+}
 
 export function getLastHalvingForDate(date: ISODate): HalvingMilestone {
   let lastHalving: HalvingMilestone = GENESIS_CYCLE;
@@ -36,6 +45,53 @@ export function getLastHalvingForDate(date: ISODate): HalvingMilestone {
     }
   }
   return lastHalving;
+}
+
+/**
+ * Resolves Bitcoin halving cycle number, last halving date, and next halving estimate
+ * using canonical block-height epochs (Cycle 0 = Genesis < 210k, Cycle 1 = 210k..420k, ...,
+ * Cycle 4 = 840k..1,050k, Cycle 5+ dynamically above 1,050,000).
+ */
+export function resolveHalvingCycleInfo(
+  currentDate: ISODate,
+  currentBlockHeight: number,
+): HalvingCycleInfo {
+  const safeHeight = Math.max(0, Math.floor(currentBlockHeight));
+  const currentCycle =
+    safeHeight >= BLOCKS_PER_HALVING_EPOCH
+      ? Math.floor(safeHeight / BLOCKS_PER_HALVING_EPOCH)
+      : 0;
+
+  let lastHalvingDate: ISODate;
+  if (currentCycle === 0) {
+    lastHalvingDate = GENESIS_DATE;
+  } else {
+    const known = HALVINGS.find((h) => h.cycle === currentCycle);
+    if (known) {
+      lastHalvingDate = known.date;
+    } else {
+      const blocksSinceEpochStart =
+        safeHeight - currentCycle * BLOCKS_PER_HALVING_EPOCH;
+      const daysSinceEpochStart = Math.round(
+        blocksSinceEpochStart / BLOCKS_PER_DAY,
+      );
+      lastHalvingDate = addDays(currentDate, -daysSinceEpochStart);
+    }
+  }
+
+  const daysSinceHalving = Math.max(0, diffDays(currentDate, lastHalvingDate));
+  const nextHalvingBlock = (currentCycle + 1) * BLOCKS_PER_HALVING_EPOCH;
+  const remainingBlocks = Math.max(0, nextHalvingBlock - safeHeight);
+  const daysUntilNextHalving = Math.round(remainingBlocks / BLOCKS_PER_DAY);
+  const nextHalvingEstimateDate = addDays(currentDate, daysUntilNextHalving);
+
+  return {
+    currentCycle,
+    lastHalvingDate,
+    nextHalvingEstimateDate,
+    daysSinceHalving,
+    daysUntilNextHalving,
+  };
 }
 
 /**
@@ -190,14 +246,7 @@ export function computeCyclePhaseState(
   currentPrice: number,
   currentBlockHeight: number,
 ): CyclePhaseState {
-  const lastHalving = getLastHalvingForDate(currentDate);
-
-  const daysSinceHalving = Math.max(0, diffDays(currentDate, lastHalving.date));
-  const nextHalvingBlock =
-    Math.floor(currentBlockHeight / 210_000) * 210_000 + 210_000;
-  const remainingBlocks = Math.max(0, nextHalvingBlock - currentBlockHeight);
-  const daysUntilNextHalving = Math.round(remainingBlocks / BLOCKS_PER_DAY);
-  const nextHalvingEstimateDate = addDays(currentDate, daysUntilNextHalving);
+  const halving = resolveHalvingCycleInfo(currentDate, currentBlockHeight);
 
   // Find global ATH up to currentDate (and include live spot if higher).
   const firstEligible = rows[0] && rows[0].date <= currentDate ? rows[0] : null;
@@ -220,11 +269,11 @@ export function computeCyclePhaseState(
     athPrice > 0 ? Math.min(0, ((currentPrice / athPrice) - 1) * 100) : 0;
 
   return {
-    currentCycle: lastHalving.cycle,
-    lastHalvingDate: lastHalving.date,
-    nextHalvingEstimateDate,
-    daysSinceHalving,
-    daysUntilNextHalving,
+    currentCycle: halving.currentCycle,
+    lastHalvingDate: halving.lastHalvingDate,
+    nextHalvingEstimateDate: halving.nextHalvingEstimateDate,
+    daysSinceHalving: halving.daysSinceHalving,
+    daysUntilNextHalving: halving.daysUntilNextHalving,
     cycleAthDate: athDate,
     cycleAthPrice: athPrice,
     daysSinceAth,

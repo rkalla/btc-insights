@@ -4,16 +4,15 @@ import {
   buildLiveSignalReadings,
   computeCompositeScore,
 } from "../shared/composite.ts";
-import { addDays, diffDays, roundTo } from "../shared/math.ts";
+import { diffDays, roundTo } from "../shared/math.ts";
 import { scoreLiveBtcGold } from "../shared/models/btc-gold.ts";
 import {
   evaluateCycleLowsFloor,
   scoreCycleLows,
 } from "../shared/models/cycle-lows.ts";
 import {
-  BLOCKS_PER_DAY,
   getCowenPhaseForDate,
-  getLastHalvingForDate,
+  resolveHalvingCycleInfo,
 } from "../shared/models/cycle-phase.ts";
 import {
   evaluateLogLogPeak,
@@ -120,6 +119,7 @@ export function computeLiveDocuments(
     inputs.goldPriceUsd,
     snapshot.btcGoldTailRatios,
     snapshot.btcGoldLastDownCross,
+    snapshot.btcGoldPrevClose,
   );
 
   const signalScores = {
@@ -159,14 +159,7 @@ export function computeLiveDocuments(
   });
 
   // Cycle Phase state
-  const lastHalving = getLastHalvingForDate(liveDate);
-  const daysSinceHalving = Math.max(0, diffDays(liveDate, lastHalving.date));
-  const nextHalvingBlock =
-    Math.floor(inputs.blockHeight / 210_000) * 210_000 + 210_000;
-  const daysUntilNextHalving = Math.round(
-    Math.max(0, nextHalvingBlock - inputs.blockHeight) / BLOCKS_PER_DAY,
-  );
-  const nextHalvingEstimateDate = addDays(liveDate, daysUntilNextHalving);
+  const halving = resolveHalvingCycleInfo(liveDate, inputs.blockHeight);
 
   const cycleAthPrice = Math.max(snapshot.cycleAthPrice, inputs.spotPriceUsd);
   const cycleAthDate =
@@ -180,11 +173,11 @@ export function computeLiveDocuments(
       : 0;
 
   const cyclePhase: CyclePhaseState = {
-    currentCycle: lastHalving.cycle,
-    lastHalvingDate: lastHalving.date,
-    nextHalvingEstimateDate,
-    daysSinceHalving,
-    daysUntilNextHalving,
+    currentCycle: halving.currentCycle,
+    lastHalvingDate: halving.lastHalvingDate,
+    nextHalvingEstimateDate: halving.nextHalvingEstimateDate,
+    daysSinceHalving: halving.daysSinceHalving,
+    daysUntilNextHalving: halving.daysUntilNextHalving,
     cycleAthDate,
     cycleAthPrice: roundTo(cycleAthPrice, 2),
     daysSinceAth,
@@ -319,6 +312,13 @@ function isValidCrossAnchor(value: unknown): boolean {
   );
 }
 
+function isValidPrevClose(value: unknown): boolean {
+  if (value === null) return true;
+  if (!isValidCrossAnchor(value)) return false;
+  const p = value as Record<string, unknown>;
+  return typeof p.zScore === "number" && Number.isFinite(p.zScore);
+}
+
 export function isValidDailySnapshot(
   value: unknown,
 ): value is DailySnapshotState {
@@ -389,7 +389,8 @@ export function isValidDailySnapshot(
     !isFiniteNumberArray(s.sortedMayerHistory, { positiveOnly: true }) ||
     !isFiniteNumberArray(s.sortedSma200wHistory, { positiveOnly: true }) ||
     !isFiniteNumberArray(s.btcGoldTailRatios, { positiveOnly: true, nonEmpty: true }) ||
-    !isValidCrossAnchor(s.btcGoldLastDownCross)
+    !isValidCrossAnchor(s.btcGoldLastDownCross) ||
+    !isValidPrevClose(s.btcGoldPrevClose)
   ) {
     return false;
   }

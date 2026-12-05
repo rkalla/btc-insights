@@ -20,18 +20,21 @@ describe("Post-2017 Diminishing-Return Log-Log Model", () => {
     assert.ok(series.troughMultiplier > 0.18 && series.troughMultiplier < 0.25);
   });
 
-  test("forward peak projections align with Cycle 4/5/6 specifications", () => {
+  test("forward peak projections align with industry halving Cycles 5/6/7 (2029/2033/2037)", () => {
     assert.equal(series.cycleTargets.length, 3);
-    const [c4, c5, c6] = series.cycleTargets;
+    const [c5, c6, c7] = series.cycleTargets;
 
-    assert.equal(c4.year, 2029);
-    assert.ok(c4.midEstimate > 225_000 && c4.midEstimate < 265_000);
+    assert.equal(c5.cycle, 5);
+    assert.equal(c5.year, 2029);
+    assert.ok(c5.midEstimate > 225_000 && c5.midEstimate < 265_000);
 
-    assert.equal(c5.year, 2033);
-    assert.ok(c5.midEstimate > 390_000 && c5.midEstimate < 440_000);
+    assert.equal(c6.cycle, 6);
+    assert.equal(c6.year, 2033);
+    assert.ok(c6.midEstimate > 390_000 && c6.midEstimate < 440_000);
 
-    assert.equal(c6.year, 2037);
-    assert.ok(c6.midEstimate > 610_000 && c6.midEstimate < 680_000);
+    assert.equal(c7.cycle, 7);
+    assert.equal(c7.year, 2037);
+    assert.ok(c7.midEstimate > 610_000 && c7.midEstimate < 680_000);
 
     assert.ok(
       evaluateLogLogPeak(series.peakOls, "2033-10-15") >

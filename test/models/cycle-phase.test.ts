@@ -44,7 +44,7 @@ describe("4-Year Cycle Phase & Benjamin Cowen Macro Roadmap", () => {
     assert.ok(analogues.cycle2022.length > 500);
   });
 
-  test("handles pre-2012 dates as Cycle 0 anchored to Genesis instead of Cycle 4", () => {
+  test("handles pre-2012 dates as Cycle 0 and post-2028 blocks dynamically as Cycle 5+", () => {
     const preHalving = computeCyclePhaseState(btc, "2011-06-01", 10, 128_000);
     assert.equal(preHalving.currentCycle, 0);
     assert.equal(preHalving.lastHalvingDate, GENESIS_DATE);
@@ -54,5 +54,10 @@ describe("4-Year Cycle Phase & Benjamin Cowen Macro Roadmap", () => {
     assert.equal(onFirstHalving.currentCycle, 1);
     assert.equal(onFirstHalving.lastHalvingDate, "2012-11-28");
     assert.equal(onFirstHalving.daysSinceHalving, 0);
+
+    const post2028 = computeCyclePhaseState(btc, "2028-05-01", 150_000, 1_050_720);
+    assert.equal(post2028.currentCycle, 5);
+    assert.equal(post2028.daysSinceHalving, 5);
+    assert.ok(post2028.daysUntilNextHalving > 1_400);
   });
 });

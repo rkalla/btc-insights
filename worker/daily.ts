@@ -10,6 +10,7 @@ import { addDays, diffDays, roundTo } from "../shared/math.ts";
 import {
   computeBtcGoldSeries,
   type BtcGoldCrossAnchor,
+  type BtcGoldPrevClose,
 } from "../shared/models/btc-gold.ts";
 import { computeCycleLowsSeries } from "../shared/models/cycle-lows.ts";
 import {
@@ -53,7 +54,7 @@ import {
   type VendorEnvConfig,
 } from "./vendors.ts";
 
-export const DAILY_SNAPSHOT_VERSION = 2;
+export const DAILY_SNAPSHOT_VERSION = 3;
 
 export interface DailySnapshotState {
   version: number;
@@ -74,6 +75,7 @@ export interface DailySnapshotState {
   sortedSma200wHistory: number[];
   btcGoldTailRatios: number[];
   btcGoldLastDownCross: BtcGoldCrossAnchor | null;
+  btcGoldPrevClose: BtcGoldPrevClose | null;
   cycleAthDate: ISODate;
   cycleAthPrice: number;
 }
@@ -331,6 +333,7 @@ export function buildDailyArtifacts(
     sortedSma200wHistory: technical.sortedSma200wHistory,
     btcGoldTailRatios: btcGold.tailRatios,
     btcGoldLastDownCross: btcGold.lastDownCrossAnchor,
+    btcGoldPrevClose: btcGold.prevDayClose,
     cycleAthDate,
     cycleAthPrice,
   };
