@@ -97,6 +97,22 @@ test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
     true,
   );
   assert.equal(nginxConf.includes("Permissions-Policy"), true);
+  assert.equal(nginxConf.includes("absolute_redirect off;"), true);
+  assert.equal(nginxConf.includes("auth_basic"), false);
+  assert.equal(nginxConf.includes("htpasswd"), false);
+  assert.equal(nginxConf.includes("location = /visitors {"), true);
+  assert.equal(nginxConf.includes("location ^~ /visitors/ {"), true);
+  assert.equal(nginxConf.includes("return 301 /insights;"), true);
+  assert.equal(nginxConf.includes("location = /insights {"), true);
+  assert.equal(
+    nginxConf.includes("/data/traffic.json") &&
+      nginxConf.includes("public, max-age=60"),
+    true,
+  );
+  assert.equal(
+    nginxConf.includes("add_header Cache-Control $btc_cache_control always;"),
+    true,
+  );
 });
 
 test("apt unattended-upgrades templates configure daily patching and 02:00 auto-reboot", () => {

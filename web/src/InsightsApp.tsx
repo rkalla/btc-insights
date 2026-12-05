@@ -6,6 +6,7 @@ import {
   updatePrefs,
   type UserPrefs,
 } from "../lib/prefs.ts";
+import { InsightsPage } from "../pages/InsightsPage.tsx";
 
 export function InsightsApp() {
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefsFromStorage());
@@ -40,26 +41,52 @@ export function InsightsApp() {
         onToggleTheme={handleToggleTheme}
       />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-        <section className="btc-card rounded-2xl p-6">
-          <p
-            className="font-mono-tabular text-xs uppercase tracking-wider"
-            style={{ color: "var(--tone-emerald)" }}
-          >
-            Zero-PII Traffic Analytics
-          </p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight">
-            Public Traffic Insights (/insights)
-          </h1>
-          <p
-            className="mt-2 max-w-2xl text-sm"
-            style={{ color: "var(--text-muted)" }}
-          >
-            Scaffold route for zero-PII 5-minute nginx log analytics backed by
-            /data/traffic.json. Full visual analytics land in Slice 5.
-          </p>
-        </section>
-      </main>
+      <InsightsPage theme={prefs.theme} />
+
+      <footer
+        className="mt-8 border-t py-6"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div
+          className="font-mono-tabular mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 text-xs sm:px-6"
+          style={{ color: "var(--text-dim)" }}
+        >
+          <span>
+            BTC Insights · Zero-PII public traffic analytics · Updated every 5
+            min · Zero cookies
+          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <a
+              href="/"
+              className="no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Dashboard
+            </a>
+            <a
+              href="/data/traffic.json"
+              className="no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              traffic.json
+            </a>
+            <a
+              href="/data/summary.json"
+              className="no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              summary.json
+            </a>
+            <a
+              href="/llms.txt"
+              className="no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              llms.txt
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

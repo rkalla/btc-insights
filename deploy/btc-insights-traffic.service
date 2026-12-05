@@ -7,6 +7,7 @@ User=exedev
 WorkingDirectory=/home/exedev/btc-insights
 Environment=DATA_DIR=/var/www/html/data
 Environment=STATE_DIR=/home/exedev/btc-insights/state
+Environment=NGINX_LOG_DIR=/var/log/nginx
 UMask=0027
 ExecStart=/usr/bin/node /home/exedev/btc-insights/job/traffic.mjs
 Restart=on-failure
