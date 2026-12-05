@@ -1,0 +1,601 @@
+import { useEffect, useMemo, useState } from "react";
+import { DYNAMIC_DCA_MULTIPLIERS } from "../../shared/backtest.ts";
+import { getCompositeZone } from "../../shared/composite.ts";
+import { clamp, roundTo } from "../../shared/math.ts";
+import {
+  COMPOSITE_ZONES,
+  type LiveDocument,
+} from "../../shared/types.ts";
+import {
+  formatUsd,
+  getZoneColorVar,
+  getZoneSoftVar,
+} from "../lib/format.ts";
+import {
+  DEFAULT_LOCAL_SIZING,
+  clearLocalSizingStorage,
+  loadLocalSizingFromStorage,
+  saveLocalSizingToStorage,
+  type BudgetCadence,
+  type LocalSizingPrefs,
+} from "../lib/prefs.ts";
+
+export interface PersonalDrawerProps {
+  live: LiveDocument;
+  customCompositeScore?: number | null;
+  defaultOpen?: boolean;
+}
+
+export interface SizingPreview {
+  zoneId: LiveDocument["composite"]["zoneId"];
+  zoneLabel: string;
+  multiplier: number;
+  baselineBudgetUsd: number;
+  targetDeploymentUsd: number;
+  effectiveDeploymentUsd: number;
+  dryPowderDeltaUsd: number; // positive = banked to dry powder, negative = drawn from reserve
+  estimatedBtcPerPeriod: number;
+  allocationGapPct: number | null;
+  allocationGuidance: string;
+}
+
+export function computeSizingPreview(
+  sizing: LocalSizingPrefs,
+  score: number,
+  spotPriceUsd: number,
+  heldCoinsPosture: string,
+): SizingPreview {
+  const zone = getCompositeZone(score);
+  const multiplier = DYNAMIC_DCA_MULTIPLIERS[zone.id];
+  const baselineBudgetUsd = Math.max(0, sizing.budgetUsd);
+  const targetDeploymentUsd = baselineBudgetUsd * multiplier;
+
+  let effectiveDeploymentUsd = targetDeploymentUsd;
+  let dryPowderDeltaUsd = 0;
+
+  if (multiplier > 1) {
+    const extraWanted = targetDeploymentUsd - baselineBudgetUsd;
+    if (sizing.dryPowderUsd > 0) {
+      const drawn = Math.min(sizing.dryPowderUsd, extraWanted);
+      effectiveDeploymentUsd = baselineBudgetUsd + drawn;
+      dryPowderDeltaUsd = -drawn;
+    } else {
+      // No dry powder entered: show full accelerated target deployment
+      effectiveDeploymentUsd = targetDeploymentUsd;
+      dryPowderDeltaUsd = 0;
+    }
+  } else if (multiplier < 1) {
+    effectiveDeploymentUsd = targetDeploymentUsd;
+    dryPowderDeltaUsd = baselineBudgetUsd - targetDeploymentUsd;
+  }
+
+  const estimatedBtcPerPeriod =
+    spotPriceUsd > 0 ? effectiveDeploymentUsd / spotPriceUsd : 0;
+
+  let allocationGapPct: number | null = null;
+  let allocationGuidance = heldCoinsPosture;
+
+  if (
+    sizing.targetAllocationPct !== null &&
+    sizing.currentAllocationPct !== null
+  ) {
+    allocationGapPct = roundTo(
+      sizing.currentAllocationPct - sizing.targetAllocationPct,
+      1,
+    );
+    if (allocationGapPct < -0.5) {
+      allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${zone.newCashPosture}`;
+    } else if (allocationGapPct > 0.5) {
+      allocationGuidance =
+        score >= 75
+          ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${zone.heldCoinsPosture}`
+          : `Over target by +${allocationGapPct.toFixed(1)} pp, but macro zone is ${zone.label} — ${heldCoinsPosture}`;
+    } else {
+      allocationGuidance = `On target (${sizing.targetAllocationPct.toFixed(1)}%) — ${heldCoinsPosture}`;
+    }
+  } else if (sizing.targetAllocationPct !== null) {
+    allocationGuidance = `Target ${sizing.targetAllocationPct.toFixed(1)}% BTC weight — ${heldCoinsPosture}`;
+  }
+
+  return {
+    zoneId: zone.id,
+    zoneLabel: zone.label,
+    multiplier,
+    baselineBudgetUsd,
+    targetDeploymentUsd,
+    effectiveDeploymentUsd,
+    dryPowderDeltaUsd,
+    estimatedBtcPerPeriod,
+    allocationGapPct,
+    allocationGuidance,
+  };
+}
+
+function parseNonNegativeInput(raw: string, max: number): number {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return 0;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return 0;
+  return roundTo(clamp(num, 0, max), 2);
+}
+
+function parseNullablePctInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return roundTo(clamp(num, 0, 100), 1);
+}
+
+export function PersonalDrawer({
+  live,
+  customCompositeScore = null,
+  defaultOpen = false,
+}: PersonalDrawerProps) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [sizing, setSizing] = useState<LocalSizingPrefs>(() =>
+    loadLocalSizingFromStorage(),
+  );
+  const [useCustomScore, setUseCustomScore] = useState(false);
+
+  useEffect(() => {
+    saveLocalSizingToStorage(sizing);
+  }, [sizing]);
+
+  const effectiveScore =
+    useCustomScore &&
+    customCompositeScore !== null &&
+    Number.isFinite(customCompositeScore)
+      ? customCompositeScore
+      : live.composite.score;
+
+  const activeZone = useMemo(
+    () => getCompositeZone(effectiveScore),
+    [effectiveScore],
+  );
+  const toneVar = getZoneColorVar(activeZone.tone);
+  const toneSoftVar = getZoneSoftVar(activeZone.tone);
+
+  const preview = useMemo(
+    () =>
+      computeSizingPreview(
+        sizing,
+        effectiveScore,
+        live.spot.priceUsd,
+        activeZone.heldCoinsPosture,
+      ),
+    [sizing, effectiveScore, live.spot.priceUsd, activeZone.heldCoinsPosture],
+  );
+
+  const periodNoun = sizing.cadence === "monthly" ? "month" : "week";
+
+  const handleClear = () => {
+    clearLocalSizingStorage();
+    setSizing({ ...DEFAULT_LOCAL_SIZING });
+  };
+
+  return (
+    <section
+      aria-label="Local-Only Portfolio Sizing Drawer"
+      className="btc-card overflow-hidden rounded-2xl"
+      data-testid="personal-drawer"
+    >
+      {/* Collapsible Header Bar */}
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls="personal-sizing-panel"
+        onClick={() => setIsOpen((prev) => !prev)}
+        data-testid="personal-drawer-toggle"
+        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors sm:px-6"
+        style={{
+          backgroundColor: isOpen ? "var(--bg-inset)" : "transparent",
+          cursor: "pointer",
+        }}
+      >
+        <div className="space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="text-sm font-semibold tracking-tight"
+              style={{ color: "var(--text-primary)" }}
+            >
+              Local-Only Portfolio Sizing Preview
+            </span>
+            <span
+              className="font-mono-tabular rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+              style={{
+                backgroundColor: "var(--tone-emerald-soft)",
+                borderColor: "var(--tone-emerald)",
+                color: "var(--tone-emerald)",
+              }}
+            >
+              Browser-Local Only · Never Sent
+            </span>
+          </div>
+          <p
+            className="text-xs"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Optional calculator mapping a hypothetical weekly/monthly budget or
+            target BTC allocation to today&apos;s {activeZone.label} zone (
+            {preview.multiplier.toFixed(1)}×).
+          </p>
+        </div>
+
+        <span
+          className="font-mono-tabular shrink-0 rounded-lg border px-2.5 py-1 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--bg-surface)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          {isOpen ? "Collapse −" : "Open Drawer +"}
+        </span>
+      </button>
+
+      {/* Expanded Drawer Content */}
+      {isOpen ? (
+        <div
+          id="personal-sizing-panel"
+          className="space-y-5 border-t p-4 sm:p-6"
+          style={{ borderColor: "var(--border-subtle)" }}
+          data-testid="personal-drawer-content"
+        >
+          {/* Privacy Assurance & Optional Custom Score Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p
+              className="font-mono-tabular text-[11px]"
+              style={{ color: "var(--text-dim)" }}
+            >
+              Stored solely in localStorage (<code>btc-insights:sizing:v1</code>
+              ). Excluded from shareable URL hashes and zero network calls.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {customCompositeScore !== null ? (
+                <button
+                  type="button"
+                  aria-pressed={useCustomScore}
+                  onClick={() => setUseCustomScore((p) => !p)}
+                  data-testid="sizing-use-custom-score"
+                  className="btc-btn rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                >
+                  {useCustomScore
+                    ? `Using Custom Weights (${customCompositeScore.toFixed(1)})`
+                    : `Preview Custom Weights (${customCompositeScore.toFixed(1)})`}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleClear}
+                data-testid="clear-sizing-btn"
+                className="btc-btn rounded-lg px-2.5 py-1 text-[11px] font-medium"
+              >
+                Clear Local Sizing
+              </button>
+            </div>
+          </div>
+
+          {/* Inputs + Live Zone Output */}
+          <div className="grid gap-4 lg:grid-cols-12">
+            {/* Inputs */}
+            <div className="btc-inset min-w-0 space-y-3 rounded-xl p-4 lg:col-span-5">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="sizing-budget-usd"
+                    className="font-mono-tabular block text-[11px] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Hypothetical Budget (USD)
+                  </label>
+                  <input
+                    id="sizing-budget-usd"
+                    data-testid="sizing-budget-input"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    step={25}
+                    value={sizing.budgetUsd}
+                    onChange={(e) =>
+                      setSizing((prev) => ({
+                        ...prev,
+                        budgetUsd: parseNonNegativeInput(
+                          e.target.value,
+                          1_000_000,
+                        ),
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <span
+                    className="font-mono-tabular block text-[11px] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    DCA Cadence
+                  </span>
+                  <div
+                    className="mt-1 grid grid-cols-2 gap-1 rounded-lg border p-0.5"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                    role="group"
+                    aria-label="Budget cadence"
+                  >
+                    {(["weekly", "monthly"] as const).map(
+                      (cad: BudgetCadence) => (
+                        <button
+                          key={cad}
+                          type="button"
+                          aria-pressed={sizing.cadence === cad}
+                          onClick={() =>
+                            setSizing((prev) => ({ ...prev, cadence: cad }))
+                          }
+                          data-testid={`sizing-cadence-${cad}`}
+                          className="btc-btn rounded-md border-0 py-1 text-xs font-medium capitalize"
+                        >
+                          {cad}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="sizing-dry-powder"
+                  className="font-mono-tabular block text-[11px] font-medium"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Optional Dry-Powder Cash Reserve (USD)
+                </label>
+                <input
+                  id="sizing-dry-powder"
+                  data-testid="sizing-dry-powder-input"
+                  type="number"
+                  min={0}
+                  max={10000000}
+                  step={100}
+                  value={sizing.dryPowderUsd}
+                  onChange={(e) =>
+                    setSizing((prev) => ({
+                      ...prev,
+                      dryPowderUsd: parseNonNegativeInput(
+                        e.target.value,
+                        10_000_000,
+                      ),
+                    }))
+                  }
+                  className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="sizing-target-pct"
+                    className="font-mono-tabular block text-[11px] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Target BTC Allocation (%)
+                  </label>
+                  <input
+                    id="sizing-target-pct"
+                    data-testid="sizing-target-pct-input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    placeholder="e.g. 10"
+                    value={sizing.targetAllocationPct ?? ""}
+                    onChange={(e) =>
+                      setSizing((prev) => ({
+                        ...prev,
+                        targetAllocationPct: parseNullablePctInput(
+                          e.target.value,
+                        ),
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="sizing-current-pct"
+                    className="font-mono-tabular block text-[11px] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Current BTC Allocation (%)
+                  </label>
+                  <input
+                    id="sizing-current-pct"
+                    data-testid="sizing-current-pct-input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    placeholder="Optional"
+                    value={sizing.currentAllocationPct ?? ""}
+                    onChange={(e) =>
+                      setSizing((prev) => ({
+                        ...prev,
+                        currentAllocationPct: parseNullablePctInput(
+                          e.target.value,
+                        ),
+                      }))
+                    }
+                    className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Zone Mapping Readout */}
+            <div className="btc-inset flex min-w-0 flex-col justify-between gap-3 rounded-xl p-4 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p
+                    className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Current Live Zone Mapping
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <span
+                      className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+                      style={{
+                        backgroundColor: toneSoftVar,
+                        borderColor: toneVar,
+                        color: toneVar,
+                      }}
+                    >
+                      {preview.zoneLabel} ({roundTo(effectiveScore, 1)}/100)
+                    </span>
+                    <span
+                      className="font-mono-tabular text-xs font-bold"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {preview.multiplier.toFixed(1)}× Multiplier
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <div
+                    className="font-mono-tabular text-[10px] uppercase"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Suggested / {periodNoun}
+                  </div>
+                  <div
+                    className="font-mono-tabular text-xl font-bold"
+                    style={{ color: toneVar }}
+                    data-testid="sizing-suggested-usd"
+                  >
+                    {formatUsd(preview.effectiveDeploymentUsd)}
+                  </div>
+                  <div
+                    className="font-mono-tabular text-[11px]"
+                    style={{ color: "var(--text-dim)" }}
+                  >
+                    ≈ {preview.estimatedBtcPerPeriod.toFixed(6)} BTC @{" "}
+                    {formatUsd(live.spot.priceUsd)}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className="font-mono-tabular rounded-lg border p-2.5 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {preview.dryPowderDeltaUsd < 0 ? (
+                  <span>
+                    Draws{" "}
+                    <strong>
+                      {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
+                    </strong>{" "}
+                    from dry powder above your{" "}
+                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                    budget (target {formatUsd(preview.targetDeploymentUsd)}).
+                  </span>
+                ) : preview.dryPowderDeltaUsd > 0 ? (
+                  <span>
+                    Parks{" "}
+                    <strong>{formatUsd(preview.dryPowderDeltaUsd)}</strong>/
+                    {periodNoun} into dry powder while deploying{" "}
+                    {formatUsd(preview.effectiveDeploymentUsd)}.
+                  </span>
+                ) : (
+                  <span>
+                    Target deployment is {preview.multiplier.toFixed(1)}× your{" "}
+                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                    budget ({formatUsd(preview.targetDeploymentUsd)}).
+                  </span>
+                )}
+                <div
+                  className="mt-1.5 border-t pt-1.5"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  {preview.allocationGuidance}
+                </div>
+              </div>
+
+              {/* Full 7-Zone Schedule Preview */}
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-7">
+                {COMPOSITE_ZONES.map((z) => {
+                  const mult = DYNAMIC_DCA_MULTIPLIERS[z.id];
+                  const isCurrent = z.id === activeZone.id;
+                  const zColor = getZoneColorVar(z.tone);
+                  return (
+                    <div
+                      key={z.id}
+                      className="font-mono-tabular rounded-lg border px-2 py-1.5 text-center text-[10px]"
+                      style={{
+                        backgroundColor: isCurrent
+                          ? getZoneSoftVar(z.tone)
+                          : "var(--bg-surface)",
+                        borderColor: isCurrent
+                          ? zColor
+                          : "var(--border-subtle)",
+                      }}
+                    >
+                      <div
+                        className="truncate font-semibold"
+                        style={{
+                          color: isCurrent ? zColor : "var(--text-muted)",
+                        }}
+                        title={z.label}
+                      >
+                        {z.label.split(" ")[0]}
+                      </div>
+                      <div
+                        className="mt-0.5 font-bold"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {mult.toFixed(1)}×
+                      </div>
+                      <div style={{ color: "var(--text-dim)" }}>
+                        {formatUsd(sizing.budgetUsd * mult, {
+                          compact: sizing.budgetUsd * mult >= 1000,
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

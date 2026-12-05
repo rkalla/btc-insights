@@ -1,0 +1,458 @@
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeAll, describe, test } from "vitest";
+import {
+  computeSignalBacktests,
+  computeSignalDetailedBacktests,
+  simulateDcaComparison,
+  simulateDcaEquityCurve,
+} from "../shared/backtest.ts";
+import { CORE_SIGNAL_IDS } from "../shared/composite.ts";
+import {
+  CORE_SIGNAL_WEIGHTS,
+  type HistoryDocument,
+  type LiveDocument,
+  type ModelsDocument,
+} from "../shared/types.ts";
+import { buildDailyArtifacts } from "../worker/daily.ts";
+import { loadSeedDataset } from "../worker/run.ts";
+import {
+  BacktestLab,
+  buildBacktestChartOption,
+  computeLiveCustomComposite,
+} from "../web/components/BacktestLab.tsx";
+import {
+  PersonalDrawer,
+  computeSizingPreview,
+} from "../web/components/PersonalDrawer.tsx";
+import { SignalGrid } from "../web/components/SignalGrid.tsx";
+import {
+  VolatilityLab,
+  buildCycleRoadmapRows,
+  buildVolatilityExplorerOption,
+} from "../web/components/VolatilityLab.tsx";
+import {
+  DEFAULT_LOCAL_SIZING,
+  DEFAULT_PREFS,
+  DEFAULT_SIGNAL_WEIGHTS,
+  PREFS_STORAGE_KEY,
+  SIZING_STORAGE_KEY,
+  applyPreset,
+  clearLocalSizingStorage,
+  hasCustomSignalWeights,
+  loadLocalSizingFromStorage,
+  loadPrefsFromStorage,
+  sanitizeLocalSizing,
+  sanitizePrefs,
+  saveLocalSizingToStorage,
+  savePrefsToStorage,
+  serializePrefsToHash,
+  updatePrefs,
+  type SignalWeightsMap,
+  type StorageLike,
+} from "../web/lib/prefs.ts";
+
+function createMemoryStorage(
+  initial: Record<string, string> = {},
+): StorageLike {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+    removeItem: (k) => {
+      map.delete(k);
+    },
+  };
+}
+
+let history: HistoryDocument;
+let models: ModelsDocument;
+let live: LiveDocument;
+
+beforeAll(() => {
+  const seed = loadSeedDataset();
+  const built = buildDailyArtifacts(
+    seed.btc,
+    seed.gold,
+    "2026-12-05T13:00:00.000Z",
+  );
+  history = built.history;
+  models = built.models;
+  live = built.initialLive;
+});
+
+describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => {
+  test("simulateDcaEquityCurve under default weights matches worker models.backtest.dcaComparison 1:1", () => {
+    const workerDca = models.backtest.dcaComparison;
+    const directWorker = simulateDcaComparison(history.rows);
+    const clientSim = simulateDcaEquityCurve(history.rows);
+
+    assert.deepEqual(clientSim.summary, directWorker);
+    assert.deepEqual(clientSim.summary, workerDca);
+    assert.equal(clientSim.points.length, workerDca.weeks);
+
+    const lastPt = clientSim.points[clientSim.points.length - 1];
+    assert.ok(
+      Math.abs(lastPt.dynamicEffectiveBtc - workerDca.dynamicDcaBtc) < 1e-12,
+    );
+    assert.ok(Math.abs(lastPt.steadyBtc - workerDca.steadyDcaBtc) < 1e-12);
+    assert.ok(
+      Math.abs(
+        clientSim.dynamicFinalValueUsd - workerDca.dynamicDcaBtc * lastPt.price,
+      ) < 1e-6,
+    );
+    assert.ok(clientSim.steadyMaxDrawdownPct <= 0);
+    assert.ok(clientSim.steadyMaxDrawdownPct >= -100);
+    assert.ok(clientSim.dynamicMaxDrawdownPct <= 0);
+    assert.ok(clientSim.dynamicMaxDrawdownPct >= -100);
+  });
+
+  test("computeSignalDetailedBacktests full-history Value horizons match worker models.backtest.signals 1:1", () => {
+    const fullDetailed = computeSignalDetailedBacktests(history.rows, {
+      startDate: null,
+      valueThresholdScore: 30,
+      overheatedThresholdScore: 70,
+    });
+    const workerSignals = computeSignalBacktests(history.rows, 30);
+
+    assert.equal(fullDetailed.length, 6);
+    assert.equal(workerSignals.length, 6);
+
+    for (let i = 0; i < 6; i += 1) {
+      assert.equal(fullDetailed[i].signalId, workerSignals[i].signalId);
+      assert.deepEqual(
+        fullDetailed[i].valueHorizons,
+        models.backtest.signals[i].horizons,
+      );
+      assert.deepEqual(
+        fullDetailed[i].valueHorizons,
+        workerSignals[i].horizons,
+      );
+    }
+
+    // 2012–Present detailed backtest check (Value & Overheated)
+    const detailed2012 = computeSignalDetailedBacktests(history.rows, {
+      startDate: "2012-01-01",
+    });
+    for (const s of detailed2012) {
+      assert.equal(s.valueHorizons.length, 3);
+      assert.equal(s.overheatedHorizons.length, 3);
+      for (const h of [...s.valueHorizons, ...s.overheatedHorizons]) {
+        assert.ok(h.wilson90Lower <= h.winRate + 1e-12);
+        assert.ok(h.p25ReturnPct <= h.medianReturnPct + 1e-12);
+        assert.ok(h.medianReturnPct <= h.p75ReturnPct + 1e-12);
+      }
+    }
+  });
+
+  test("client-side custom-weight backtest runs in <20ms and handles edge cases cleanly", () => {
+    const customWeights: SignalWeightsMap = {
+      "power-law": 0.0,
+      "cycle-lows": 0.0,
+      "log-log-peaks": 0.5,
+      "onchain-mvrv": 0.5,
+      "technical-sma": 0.0,
+      "btc-gold": 0.0,
+    };
+
+    const t0 = performance.now();
+    const customSim = simulateDcaEquityCurve(history.rows, {
+      startDate: "2012-01-01",
+      weeklyUsd: 100,
+      weights: customWeights,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.ok(
+      elapsedMs < 20,
+      `Expected client-side backtest recompute < 20ms, took ${elapsedMs.toFixed(2)}ms`,
+    );
+    assert.ok(customSim.summary.weeks > 700);
+    assert.ok(Number.isFinite(customSim.summary.btcAlphaPct));
+
+    // All-zero weights edge case -> neutral 50 score -> behaves like 1.0x steady DCA
+    const zeroWeights: SignalWeightsMap = {
+      "power-law": 0,
+      "cycle-lows": 0,
+      "log-log-peaks": 0,
+      "onchain-mvrv": 0,
+      "technical-sma": 0,
+      "btc-gold": 0,
+    };
+    const zeroSim = simulateDcaEquityCurve(history.rows, {
+      startDate: "2018-01-01",
+      weeklyUsd: 100,
+      weights: zeroWeights,
+    });
+    assert.ok(Math.abs(zeroSim.summary.btcAlphaPct) < 1e-9);
+    assert.ok(
+      Math.abs(zeroSim.summary.dynamicDcaBtc - zeroSim.summary.steadyDcaBtc) <
+        1e-12,
+    );
+
+    const zeroComposite = computeLiveCustomComposite(live, zeroWeights);
+    assert.equal(zeroComposite.score, 50);
+
+    // Inverted / empty window edge case -> zeroed clean output, no NaN
+    const emptySim = simulateDcaEquityCurve(history.rows, {
+      startDate: "2026-01-01",
+      endDate: "2020-01-01",
+      weeklyUsd: 100,
+    });
+    assert.equal(emptySim.summary.weeks, 0);
+    assert.equal(emptySim.points.length, 0);
+    assert.equal(emptySim.summary.btcAlphaPct, 0);
+    assert.equal(emptySim.dynamicMaxDrawdownPct, 0);
+  });
+});
+
+describe("Slice 4: Custom weights & local-only sizing persistence", () => {
+  test("customSignalWeights persists under btc-insights:prefs:v1, survives applyPreset, and sanitizes bad input", () => {
+    const storage = createMemoryStorage();
+    const customWeights: SignalWeightsMap = {
+      ...DEFAULT_SIGNAL_WEIGHTS,
+      "onchain-mvrv": 0.4,
+      "btc-gold": 0,
+    };
+    assert.equal(hasCustomSignalWeights(DEFAULT_SIGNAL_WEIGHTS), false);
+    assert.equal(hasCustomSignalWeights(customWeights), true);
+
+    const updated = updatePrefs(DEFAULT_PREFS, { customSignalWeights: customWeights });
+    savePrefsToStorage(updated, storage);
+    assert.ok(storage.getItem(PREFS_STORAGE_KEY)?.includes("onchain-mvrv"));
+
+    const loaded = loadPrefsFromStorage(storage);
+    assert.deepEqual(loaded.customSignalWeights, customWeights);
+
+    // Switching chart preset must preserve user's custom signal weights
+    const withPreset = applyPreset(loaded, "projections-vol");
+    assert.deepEqual(withPreset.customSignalWeights, customWeights);
+
+    // Corrupt weight values sanitize cleanly
+    const recovered = sanitizePrefs({
+      customSignalWeights: {
+        "power-law": -5,
+        "cycle-lows": 999,
+        "onchain-mvrv": Number.NaN,
+        "btc-gold": "bad",
+      },
+    });
+    assert.equal(recovered.customSignalWeights["power-law"], 0);
+    assert.equal(recovered.customSignalWeights["cycle-lows"], 1);
+    assert.equal(
+      recovered.customSignalWeights["onchain-mvrv"],
+      CORE_SIGNAL_WEIGHTS["onchain-mvrv"],
+    );
+    assert.equal(
+      recovered.customSignalWeights["btc-gold"],
+      CORE_SIGNAL_WEIGHTS["btc-gold"],
+    );
+  });
+
+  test("local sizing persists only in btc-insights:sizing:v1 and never appears in shareable URL hashes", () => {
+    const storage = createMemoryStorage();
+    const customSizing = {
+      budgetUsd: 500,
+      cadence: "monthly" as const,
+      dryPowderUsd: 2500,
+      targetAllocationPct: 15,
+      currentAllocationPct: 8.5,
+    };
+    saveLocalSizingToStorage(customSizing, storage);
+    assert.ok(storage.getItem(SIZING_STORAGE_KEY)?.includes("2500"));
+    assert.deepEqual(loadLocalSizingFromStorage(storage), customSizing);
+
+    // Shareable URL hash contains zero personal sizing info
+    const hash = serializePrefsToHash(DEFAULT_PREFS);
+    assert.equal(hash.includes("budget"), false);
+    assert.equal(hash.includes("dryPowder"), false);
+    assert.equal(hash.includes("2500"), false);
+
+    // Sanitizer clamps out-of-range values
+    const sanitized = sanitizeLocalSizing({
+      budgetUsd: -100,
+      cadence: "yearly",
+      dryPowderUsd: 99_999_999,
+      targetAllocationPct: 150,
+      currentAllocationPct: null,
+    });
+    assert.equal(sanitized.budgetUsd, 0);
+    assert.equal(sanitized.cadence, DEFAULT_LOCAL_SIZING.cadence);
+    assert.equal(sanitized.dryPowderUsd, 10_000_000);
+    assert.equal(sanitized.targetAllocationPct, 100);
+    assert.equal(sanitized.currentAllocationPct, null);
+
+    clearLocalSizingStorage(storage);
+    assert.deepEqual(loadLocalSizingFromStorage(storage), DEFAULT_LOCAL_SIZING);
+  });
+});
+
+describe("Slice 4: Component rendering & Volatility/Backtest option builders", () => {
+  test("SignalGrid renders all 9 model cards (6 core + 3 overlays), Wilson 90% floors, N, and 'Where This Model Breaks'", () => {
+    const html = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={live}
+        onSpotlightModel={() => {}}
+      />,
+    );
+
+    const allIds = [
+      ...CORE_SIGNAL_IDS,
+      "cycle-phase",
+      "linear-channel",
+      "vol-corridor",
+    ];
+    for (const id of allIds) {
+      assert.ok(
+        html.includes(`data-testid="signal-card-${id}"`),
+        `Expected card for ${id}`,
+      );
+      assert.ok(
+        html.includes(`data-testid="breaks-box-${id}"`),
+        `Expected 'Where This Model Breaks' box for ${id}`,
+      );
+      assert.ok(
+        html.includes(`data-testid="spotlight-btn-${id}"`),
+        `Expected Spotlight on Chart button for ${id}`,
+      );
+    }
+
+    assert.ok(html.includes("Where This Model Breaks"));
+    assert.ok(html.includes("W90"));
+    assert.ok(html.includes("Non-Voting Context"));
+    assert.ok(html.includes("Core Voting"));
+  });
+
+  test("VolatilityLab roadmap & explorer render all 3 decay curves and accurate 2030s compressed bear floors", () => {
+    const roadmap = buildCycleRoadmapRows(models);
+    assert.equal(roadmap.length, 3);
+
+    // 2030 floor ~$100k–$125k, 2034 ~$190k–$245k, 2038 ~$335k–$430k
+    const r2030 = roadmap[0];
+    const r2034 = roadmap[1];
+    const r2038 = roadmap[2];
+    assert.equal(r2030.bearYear, 2030);
+    assert.ok(r2030.compressedFloorMid >= 95_000 && r2030.compressedFloorMid <= 135_000);
+    assert.ok(r2034.compressedFloorMid >= 185_000 && r2034.compressedFloorMid <= 260_000);
+    assert.ok(r2038.compressedFloorMid >= 325_000 && r2038.compressedFloorMid <= 450_000);
+    assert.ok(r2030.compressedFloorMid > r2030.staticBearFloor);
+
+    for (const theme of ["dark", "light"] as const) {
+      const opt = buildVolatilityExplorerOption(history, theme, {
+        rawExponential: true,
+        asymptoticGoldFloor: true,
+        powerLawDecay: true,
+        analogues: true,
+      });
+      const series = opt.series as Array<{ id?: string }>;
+      assert.ok(series.some((s) => s.id === "realized-vol-365"));
+      assert.ok(series.some((s) => s.id === "vol-asymptotic-gold"));
+      assert.ok(series.some((s) => s.id === "vol-power-law"));
+      assert.ok(series.some((s) => s.id === "vol-raw-exp"));
+    }
+
+    const html = renderToStaticMarkup(
+      <VolatilityLab history={history} models={models} theme="dark" />,
+    );
+    assert.ok(html.includes('data-testid="volatility-lab"'));
+    assert.ok(html.includes('data-testid="cycle-roadmap-table"'));
+    assert.ok(html.includes('data-testid="volatility-explorer"'));
+    assert.ok(html.includes('data-testid="volatility-symmetry-box"'));
+    assert.ok(html.includes("-94%"));
+    assert.ok(html.includes("-50%"));
+  });
+
+  test("BacktestLab renders controls, custom weights, KPIs, and valid ECharts options in BTC and USD modes", () => {
+    const sim = simulateDcaEquityCurve(history.rows, { startDate: "2018-01-01" });
+    for (const mode of ["btc", "usd"] as const) {
+      for (const theme of ["dark", "light"] as const) {
+        const opt = buildBacktestChartOption(sim, mode, theme);
+        const series = opt.series as Array<{ id?: string }>;
+        assert.ok(series.some((s) => s.id === "bt-dynamic"));
+        assert.ok(series.some((s) => s.id === "bt-steady"));
+        assert.equal(
+          series.some((s) => s.id === "bt-invested"),
+          mode === "usd",
+        );
+      }
+    }
+
+    const html = renderToStaticMarkup(
+      <BacktestLab
+        history={history}
+        live={live}
+        theme="dark"
+        customWeights={{ ...DEFAULT_SIGNAL_WEIGHTS }}
+        onChangeCustomWeights={() => {}}
+        onResetCustomWeights={() => {}}
+      />,
+    );
+    assert.ok(html.includes('data-testid="backtest-lab"'));
+    assert.ok(html.includes('data-testid="bt-window-2012"'));
+    assert.ok(html.includes('data-testid="bt-window-2015"'));
+    assert.ok(html.includes('data-testid="bt-window-2017"'));
+    assert.ok(html.includes('data-testid="bt-window-2021"'));
+    assert.ok(html.includes('data-testid="bt-window-custom"'));
+    for (const id of CORE_SIGNAL_IDS) {
+      assert.ok(html.includes(`data-testid="weight-slider-${id}"`));
+      assert.ok(html.includes(`data-testid="weight-toggle-${id}"`));
+    }
+    assert.ok(html.includes('data-testid="reset-weights-btn"'));
+  });
+
+  test("PersonalDrawer is collapsed by default and computes accurate sizing across extreme zones", () => {
+    const collapsedHtml = renderToStaticMarkup(<PersonalDrawer live={live} />);
+    assert.ok(collapsedHtml.includes('data-testid="personal-drawer-toggle"'));
+    assert.equal(
+      collapsedHtml.includes('data-testid="personal-drawer-content"'),
+      false,
+    );
+
+    const openHtml = renderToStaticMarkup(
+      <PersonalDrawer live={live} defaultOpen={true} />,
+    );
+    assert.ok(openHtml.includes('data-testid="personal-drawer-content"'));
+    assert.ok(openHtml.includes("Browser-Local Only"));
+
+    // Deep value zone (score 5 -> 2.5x) with $200 dry powder reserve above $250 budget
+    const deepVal = computeSizingPreview(
+      {
+        budgetUsd: 250,
+        cadence: "weekly",
+        dryPowderUsd: 200,
+        targetAllocationPct: 10,
+        currentAllocationPct: 6,
+      },
+      5,
+      50_000,
+      "Hold",
+    );
+    assert.equal(deepVal.multiplier, 2.5);
+    assert.equal(deepVal.targetDeploymentUsd, 625);
+    assert.equal(deepVal.effectiveDeploymentUsd, 450); // $250 + $200 dry powder
+    assert.equal(deepVal.dryPowderDeltaUsd, -200);
+    assert.ok(deepVal.allocationGuidance.includes("Under target"));
+
+    // Extreme overheating zone (score 95 -> 0.0x) parks 100% into dry powder
+    const overheated = computeSizingPreview(
+      {
+        budgetUsd: 250,
+        cadence: "weekly",
+        dryPowderUsd: 0,
+        targetAllocationPct: 10,
+        currentAllocationPct: 18,
+      },
+      95,
+      150_000,
+      "Active Distribution",
+    );
+    assert.equal(overheated.multiplier, 0);
+    assert.equal(overheated.effectiveDeploymentUsd, 0);
+    assert.equal(overheated.dryPowderDeltaUsd, 250);
+    assert.ok(overheated.allocationGuidance.includes("Over target"));
+  });
+});

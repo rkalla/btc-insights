@@ -1,14 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { AllModelId } from "../../shared/types.ts";
+import {
+  BacktestLab,
+  computeLiveCustomComposite,
+} from "../components/BacktestLab.tsx";
 import { Header } from "../components/Header.tsx";
 import { HeroSpectrum } from "../components/HeroSpectrum.tsx";
 import { MasterChart } from "../components/MasterChart.tsx";
+import { PersonalDrawer } from "../components/PersonalDrawer.tsx";
+import { SignalGrid } from "../components/SignalGrid.tsx";
+import { VolatilityLab } from "../components/VolatilityLab.tsx";
 import {
   DEFAULT_PREFS,
+  DEFAULT_SIGNAL_WEIGHTS,
+  applyPreset,
   clonePrefs,
+  hasCustomSignalWeights,
   parsePrefsFromHash,
   resolveInitialPrefs,
   savePrefsToStorage,
   updatePrefs,
+  type ChartOverlayKey,
+  type SignalWeightsMap,
   type ThemeMode,
   type UserPrefs,
 } from "../lib/prefs.ts";
@@ -70,6 +83,10 @@ export function App() {
     const hash = typeof window !== "undefined" ? window.location.hash : "";
     return resolveInitialPrefs(hash).prefs;
   });
+  const [spotlightOverlay, setSpotlightOverlay] =
+    useState<ChartOverlayKey | null>(null);
+  const [activeSpotlightModel, setActiveSpotlightModel] =
+    useState<AllModelId | null>(null);
 
   const { history, models, live, loading, error, pollError, isRefreshing, refresh } =
     useMarketData();
@@ -113,11 +130,136 @@ export function App() {
 
   const handleResetPrefs = useCallback(() => {
     clearLocationHash();
+    setSpotlightOverlay(null);
+    setActiveSpotlightModel(null);
     setPrefs((prev) => ({
       ...clonePrefs(DEFAULT_PREFS),
       theme: prev.theme,
+      customSignalWeights: { ...prev.customSignalWeights },
     }));
   }, []);
+
+  const scrollToMasterChart = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const el = document.getElementById("master-chart");
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({
+      behavior: reduced ? "auto" : "smooth",
+      block: "start",
+    });
+  }, []);
+
+  const handleSpotlightOverlayChange = useCallback(
+    (key: ChartOverlayKey | null) => {
+      setSpotlightOverlay(key);
+      if (key === null) {
+        setActiveSpotlightModel(null);
+      }
+    },
+    [],
+  );
+
+  const handleSpotlightModel = useCallback(
+    (modelId: AllModelId) => {
+      clearLocationHash();
+      setActiveSpotlightModel(modelId);
+
+      const overlayByModel: Readonly<Record<AllModelId, ChartOverlayKey | null>> =
+        {
+          "power-law": "powerLaw",
+          "cycle-lows": "cycleLows",
+          "log-log-peaks": "logLogPeaks",
+          "onchain-mvrv": "realizedPrice",
+          "technical-sma": "sma200w",
+          "btc-gold": null,
+          "cycle-phase": "cowenMilestones",
+          "linear-channel": "linearChannel",
+          "vol-corridor": "volCorridor",
+        };
+      const targetOverlay = overlayByModel[modelId];
+
+      setPrefs((prev) => {
+        const nextOverlays = { ...prev.visibleOverlays };
+        const patch: Partial<Omit<UserPrefs, "version" | "preset">> = {
+          visibleOverlays: nextOverlays,
+        };
+
+        switch (modelId) {
+          case "power-law":
+            nextOverlays.powerLaw = true;
+            break;
+          case "cycle-lows":
+            nextOverlays.cycleLows = true;
+            break;
+          case "log-log-peaks":
+            nextOverlays.logLogPeaks = true;
+            break;
+          case "onchain-mvrv":
+            nextOverlays.realizedPrice = true;
+            patch.subPanel = "mvrv";
+            break;
+          case "technical-sma":
+            nextOverlays.sma200w = true;
+            nextOverlays.sma200d = true;
+            break;
+          case "btc-gold":
+            patch.subPanel = "btc-gold";
+            break;
+          case "cycle-phase":
+            nextOverlays.cowenMilestones = true;
+            patch.cyclePhaseShading = true;
+            break;
+          case "linear-channel":
+            nextOverlays.linearChannel = true;
+            break;
+          case "vol-corridor":
+            nextOverlays.volCorridor = true;
+            patch.futureHorizon = true;
+            patch.subPanel = "volatility";
+            if (prev.dateTo < "2038-12-31") {
+              patch.dateTo = "2040-12-31";
+              patch.timeRangePreset = "custom";
+            }
+            break;
+        }
+        return updatePrefs(prev, patch);
+      });
+
+      setSpotlightOverlay(targetOverlay);
+      scrollToMasterChart();
+    },
+    [scrollToMasterChart],
+  );
+
+  const handleOpenProjectionsPreset = useCallback(() => {
+    clearLocationHash();
+    setSpotlightOverlay(null);
+    setActiveSpotlightModel(null);
+    setPrefs((prev) => applyPreset(prev, "projections-vol"));
+    scrollToMasterChart();
+  }, [scrollToMasterChart]);
+
+  const handleChangeCustomWeights = useCallback((next: SignalWeightsMap) => {
+    setPrefs((prev) => updatePrefs(prev, { customSignalWeights: next }));
+  }, []);
+
+  const handleResetCustomWeights = useCallback(() => {
+    setPrefs((prev) =>
+      updatePrefs(prev, {
+        customSignalWeights: { ...DEFAULT_SIGNAL_WEIGHTS },
+      }),
+    );
+  }, []);
+
+  const customCompositeScore = useMemo(() => {
+    if (!live || !hasCustomSignalWeights(prefs.customSignalWeights)) {
+      return null;
+    }
+    return computeLiveCustomComposite(live, prefs.customSignalWeights).score;
+  }, [live, prefs.customSignalWeights]);
 
   return (
     <div
@@ -201,6 +343,33 @@ export function App() {
               prefs={prefs}
               onChangePrefs={handleChangePrefs}
               onResetPrefs={handleResetPrefs}
+              spotlightOverlay={spotlightOverlay}
+              onSpotlightOverlayChange={handleSpotlightOverlayChange}
+            />
+            <SignalGrid
+              history={history}
+              models={models}
+              live={live}
+              activeSpotlightModel={activeSpotlightModel}
+              onSpotlightModel={handleSpotlightModel}
+            />
+            <VolatilityLab
+              history={history}
+              models={models}
+              theme={prefs.theme}
+              onOpenProjectionsPreset={handleOpenProjectionsPreset}
+            />
+            <BacktestLab
+              history={history}
+              live={live}
+              theme={prefs.theme}
+              customWeights={prefs.customSignalWeights}
+              onChangeCustomWeights={handleChangeCustomWeights}
+              onResetCustomWeights={handleResetCustomWeights}
+            />
+            <PersonalDrawer
+              live={live}
+              customCompositeScore={customCompositeScore}
             />
           </>
         ) : null}

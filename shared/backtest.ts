@@ -1,12 +1,19 @@
-import { CORE_SIGNAL_IDS, getCompositeZone } from "./composite.ts";
+import {
+  CORE_SIGNAL_IDS,
+  computeCompositeScore,
+  getCompositeZone,
+} from "./composite.ts";
 import { quantile, wilsonLowerBound } from "./math.ts";
 import {
   COMPOSITE_ZONES,
+  CORE_SIGNAL_WEIGHTS,
   type BacktestHorizonStats,
   type CompositeZoneId,
   type DcaComparisonSummary,
   type HistoryDailyRow,
+  type ISODate,
   type SignalBacktestSummary,
+  type SignalId,
   type ZoneBacktestRow,
 } from "./types.ts";
 
@@ -16,7 +23,7 @@ const HORIZONS: ReadonlyArray<{ years: 1 | 2 | 4; days: number }> = [
   { years: 4, days: 1461 },
 ];
 
-const DYNAMIC_DCA_MULTIPLIERS: Readonly<Record<CompositeZoneId, number>> = {
+export const DYNAMIC_DCA_MULTIPLIERS: Readonly<Record<CompositeZoneId, number>> = {
   "max-accumulation": 2.5,
   "strong-accumulate": 1.8,
   accumulate: 1.3,
@@ -249,5 +256,278 @@ export function runFullBacktestSuite(rows: readonly HistoryDailyRow[]): {
     zones: computeZoneBacktests(rows),
     signals: computeSignalBacktests(rows),
     dcaComparison: simulateDcaComparison(rows),
+  };
+}
+
+export interface SignalDetailedBacktest {
+  signalId: SignalId;
+  startDate: ISODate;
+  valueThresholdScore: number;
+  overheatedThresholdScore: number;
+  valueHorizons: BacktestHorizonStats[];
+  overheatedHorizons: BacktestHorizonStats[];
+}
+
+/**
+ * Computes non-overlapping 1Y / 2Y / 4Y forward return statistics with Wilson 90%
+ * lower bounds when each core signal signals Value (<= valueThresholdScore) vs.
+ * Overheated (>= overheatedThresholdScore). Defaults to 2012-01-01–Present to
+ * avoid illiquid 2010–2011 penny-BTC artifacts; pass `startDate: null` for full history.
+ */
+export function computeSignalDetailedBacktests(
+  rows: readonly HistoryDailyRow[],
+  options: {
+    startDate?: ISODate | null;
+    valueThresholdScore?: number;
+    overheatedThresholdScore?: number;
+  } = {},
+): SignalDetailedBacktest[] {
+  const startDate =
+    options.startDate === undefined ? "2012-01-01" : options.startDate;
+  const valueThresholdScore = options.valueThresholdScore ?? 30;
+  const overheatedThresholdScore = options.overheatedThresholdScore ?? 70;
+  const targetRows =
+    startDate && startDate.length > 0
+      ? rows.filter((r) => r.date >= startDate)
+      : rows;
+  const resolvedStart = targetRows[0]?.date ?? startDate ?? "";
+
+  return CORE_SIGNAL_IDS.map((signalId) => ({
+    signalId,
+    startDate: resolvedStart,
+    valueThresholdScore,
+    overheatedThresholdScore,
+    valueHorizons: HORIZONS.map(({ years, days }) =>
+      computeHorizonStats(
+        targetRows,
+        (row) => {
+          const s = row.signalScores[signalId];
+          return s !== null && s <= valueThresholdScore;
+        },
+        years,
+        days,
+      ),
+    ),
+    overheatedHorizons: HORIZONS.map(({ years, days }) =>
+      computeHorizonStats(
+        targetRows,
+        (row) => {
+          const s = row.signalScores[signalId];
+          return s !== null && s >= overheatedThresholdScore;
+        },
+        years,
+        days,
+      ),
+    ),
+  }));
+}
+
+export interface DcaEquityPoint {
+  date: ISODate;
+  price: number;
+  compositeScore: number;
+  zoneId: CompositeZoneId;
+  totalInvestedUsd: number;
+  steadyBtc: number;
+  dynamicBtc: number;
+  dynamicEffectiveBtc: number;
+  steadyValueUsd: number;
+  dynamicValueUsd: number;
+  cashReserveUsd: number;
+  steadyDrawdownPct: number;
+  dynamicDrawdownPct: number;
+}
+
+export interface DcaSimulationResult {
+  summary: DcaComparisonSummary;
+  steadyFinalValueUsd: number;
+  dynamicFinalValueUsd: number;
+  steadyMaxDrawdownPct: number;
+  dynamicMaxDrawdownPct: number;
+  unspentCashUsd: number;
+  points: DcaEquityPoint[];
+}
+
+export function areDefaultSignalWeights(
+  weights: Readonly<Record<SignalId, number>> | null | undefined,
+): boolean {
+  if (!weights) return true;
+  for (const id of CORE_SIGNAL_IDS) {
+    const val = weights[id];
+    if (!Number.isFinite(val)) return false;
+    if (Math.abs(val - CORE_SIGNAL_WEIGHTS[id]) > 1e-9) return false;
+  }
+  return true;
+}
+
+/**
+ * Full client- & worker-identical causal zero-look-ahead weekly DCA simulation
+ * returning both the summary (1:1 identical to `simulateDcaComparison` under default
+ * weights) and the full weekly equity/drawdown curve for interactive charting.
+ */
+export function simulateDcaEquityCurve(
+  rows: readonly HistoryDailyRow[],
+  options: {
+    startDate?: ISODate;
+    endDate?: ISODate;
+    weeklyUsd?: number;
+    multipliers?: Readonly<Record<CompositeZoneId, number>>;
+    weights?: Readonly<Record<SignalId, number>>;
+    goldDrivenByDate?: ReadonlyMap<ISODate, boolean>;
+  } = {},
+): DcaSimulationResult {
+  const defaultStart =
+    rows.some((r) => r.date >= "2018-01-01") ? "2018-01-01" : rows[0]?.date ?? "";
+  const startDate = options.startDate ?? defaultStart;
+  const endDate = options.endDate;
+  const weeklyUsd =
+    options.weeklyUsd !== undefined &&
+    Number.isFinite(options.weeklyUsd) &&
+    options.weeklyUsd > 0
+      ? options.weeklyUsd
+      : 100;
+  const multipliers = options.multipliers ?? DYNAMIC_DCA_MULTIPLIERS;
+  const useCustomWeights =
+    options.weights !== undefined && !areDefaultSignalWeights(options.weights);
+
+  const eligible = rows.filter(
+    (r) =>
+      r.date >= startDate &&
+      (!endDate || r.date <= endDate) &&
+      r.price > 0,
+  );
+  const weeklyRows: HistoryDailyRow[] = [];
+  for (let i = 0; i < eligible.length; i += 7) {
+    weeklyRows.push(eligible[i]);
+  }
+
+  if (weeklyRows.length === 0) {
+    return {
+      summary: {
+        startDate,
+        endDate: endDate ?? startDate,
+        weeks: 0,
+        totalInvestedUsd: 0,
+        steadyDcaBtc: 0,
+        dynamicDcaBtc: 0,
+        btcAlphaPct: 0,
+        steadyAvgCostUsd: 0,
+        dynamicAvgCostUsd: 0,
+      },
+      steadyFinalValueUsd: 0,
+      dynamicFinalValueUsd: 0,
+      steadyMaxDrawdownPct: 0,
+      dynamicMaxDrawdownPct: 0,
+      unspentCashUsd: 0,
+      points: [],
+    };
+  }
+
+  const weeks = weeklyRows.length;
+  const totalInvestedUsd = weeks * weeklyUsd;
+
+  let steadyDcaBtc = 0;
+  let cashReserve = 0;
+  let dynamicAccumulatedBtc = 0;
+  let steadyPeakValueUsd = 0;
+  let dynamicPeakValueUsd = 0;
+  let steadyMaxDrawdownPct = 0;
+  let dynamicMaxDrawdownPct = 0;
+
+  const points: DcaEquityPoint[] = new Array(weeks);
+
+  for (let i = 0; i < weeks; i += 1) {
+    const row = weeklyRows[i];
+    const investedSoFar = (i + 1) * weeklyUsd;
+
+    steadyDcaBtc += weeklyUsd / row.price;
+
+    const score = useCustomWeights
+      ? computeCompositeScore(row.signalScores, {
+          weights: options.weights,
+          goldDriven: options.goldDrivenByDate?.get(row.date) ?? false,
+        }).score
+      : row.compositeScore;
+    const zone = getCompositeZone(score);
+    const targetSpend = weeklyUsd * multipliers[zone.id];
+    cashReserve += weeklyUsd;
+    const actualSpend = Math.min(cashReserve, targetSpend);
+    cashReserve -= actualSpend;
+    dynamicAccumulatedBtc += actualSpend / row.price;
+
+    const steadyValueUsd = steadyDcaBtc * row.price;
+    const dynamicValueUsd = dynamicAccumulatedBtc * row.price + cashReserve;
+    const dynamicEffectiveBtc = dynamicAccumulatedBtc + cashReserve / row.price;
+
+    if (steadyValueUsd > steadyPeakValueUsd) {
+      steadyPeakValueUsd = steadyValueUsd;
+    }
+    if (dynamicValueUsd > dynamicPeakValueUsd) {
+      dynamicPeakValueUsd = dynamicValueUsd;
+    }
+
+    const steadyDrawdownPct =
+      steadyPeakValueUsd > 0
+        ? ((steadyValueUsd / steadyPeakValueUsd) - 1) * 100
+        : 0;
+    const dynamicDrawdownPct =
+      dynamicPeakValueUsd > 0
+        ? ((dynamicValueUsd / dynamicPeakValueUsd) - 1) * 100
+        : 0;
+
+    if (steadyDrawdownPct < steadyMaxDrawdownPct) {
+      steadyMaxDrawdownPct = steadyDrawdownPct;
+    }
+    if (dynamicDrawdownPct < dynamicMaxDrawdownPct) {
+      dynamicMaxDrawdownPct = dynamicDrawdownPct;
+    }
+
+    points[i] = {
+      date: row.date,
+      price: row.price,
+      compositeScore: score,
+      zoneId: zone.id,
+      totalInvestedUsd: investedSoFar,
+      steadyBtc: steadyDcaBtc,
+      dynamicBtc: dynamicAccumulatedBtc,
+      dynamicEffectiveBtc,
+      steadyValueUsd,
+      dynamicValueUsd,
+      cashReserveUsd: cashReserve,
+      steadyDrawdownPct,
+      dynamicDrawdownPct,
+    };
+  }
+
+  const finalPrice = weeklyRows[weeks - 1].price;
+  const dynamicDcaBtc = dynamicAccumulatedBtc + cashReserve / finalPrice;
+  const steadyFinalValueUsd = steadyDcaBtc * finalPrice;
+  const dynamicFinalValueUsd = dynamicDcaBtc * finalPrice;
+
+  const btcAlphaPct =
+    steadyDcaBtc > 0 ? ((dynamicDcaBtc / steadyDcaBtc) - 1) * 100 : 0;
+  const steadyAvgCostUsd =
+    steadyDcaBtc > 0 ? totalInvestedUsd / steadyDcaBtc : 0;
+  const dynamicAvgCostUsd =
+    dynamicDcaBtc > 0 ? totalInvestedUsd / dynamicDcaBtc : 0;
+
+  return {
+    summary: {
+      startDate: weeklyRows[0].date,
+      endDate: weeklyRows[weeklyRows.length - 1].date,
+      weeks,
+      totalInvestedUsd,
+      steadyDcaBtc,
+      dynamicDcaBtc,
+      btcAlphaPct,
+      steadyAvgCostUsd,
+      dynamicAvgCostUsd,
+    },
+    steadyFinalValueUsd,
+    dynamicFinalValueUsd,
+    steadyMaxDrawdownPct,
+    dynamicMaxDrawdownPct,
+    unspentCashUsd: cashReserve,
+    points,
   };
 }

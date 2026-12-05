@@ -85,6 +85,9 @@ export interface MasterChartProps {
   prefs: UserPrefs;
   onChangePrefs: (next: UserPrefs | ((prev: UserPrefs) => UserPrefs)) => void;
   onResetPrefs: () => void;
+  sectionId?: string;
+  spotlightOverlay?: ChartOverlayKey | null;
+  onSpotlightOverlayChange?: (key: ChartOverlayKey | null) => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -345,6 +348,9 @@ export function MasterChart({
   prefs,
   onChangePrefs,
   onResetPrefs,
+  sectionId = "master-chart",
+  spotlightOverlay: controlledSpotlight,
+  onSpotlightOverlayChange,
 }: MasterChartProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
@@ -371,8 +377,20 @@ export function MasterChart({
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
-  const [spotlightOverlay, setSpotlightOverlay] =
+  const [internalSpotlight, setInternalSpotlight] =
     useState<ChartOverlayKey | null>(null);
+  const spotlightOverlay =
+    controlledSpotlight !== undefined ? controlledSpotlight : internalSpotlight;
+  const setSpotlightOverlay = useCallback(
+    (key: ChartOverlayKey | null) => {
+      if (onSpotlightOverlayChange) {
+        onSpotlightOverlayChange(key);
+      } else {
+        setInternalSpotlight(key);
+      }
+    },
+    [onSpotlightOverlayChange],
+  );
   const [hoveredX, setHoveredX] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -410,7 +428,7 @@ export function MasterChart({
       setSpotlightOverlay(null);
       onChangePrefs((prev) => applyPreset(prev, presetId));
     },
-    [onChangePrefs],
+    [onChangePrefs, setSpotlightOverlay],
   );
 
   const handleToggleOverlay = useCallback(
@@ -562,7 +580,7 @@ export function MasterChart({
     setSpotlightOverlay(null);
     setHoveredX(null);
     onResetPrefs();
-  }, [onResetPrefs]);
+  }, [onResetPrefs, setSpotlightOverlay]);
 
   const handleCopyShareLink = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -841,10 +859,12 @@ export function MasterChart({
 
   return (
     <section
+      id={sectionId}
       aria-label="Interactive Multi-Trend Chart"
       className={containerClass}
       data-testid="master-chart-section"
       data-fullscreen={isFullscreen ? "true" : "false"}
+      data-spotlight={spotlightOverlay ?? ""}
     >
       <div
         className={
