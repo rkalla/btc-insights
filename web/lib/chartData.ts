@@ -130,6 +130,7 @@ export interface HudModelReading {
   secondaryValue?: number | null;
   gapPct: number | null;
   secondaryLabel?: string;
+  textValue?: string;
 }
 
 export interface HudSnapshot {
@@ -292,6 +293,11 @@ export function prepareChartDataset(
   const liveHeight = Math.max(lastHist.blockHeight, live.blockHeight.height);
   const liveComposite = live.composite.score;
 
+  const liveMvrv =
+    lastHist.realizedPrice !== null && lastHist.realizedPrice > 0
+      ? livePrice / lastHist.realizedPrice
+      : lastHist.mvrv;
+
   let todayPoint: ChartTimelinePoint;
   if (/^\d{4}-\d{2}-\d{2}$/.test(liveDate) && liveDate > lastHist.date) {
     todayPoint = {
@@ -300,6 +306,7 @@ export function prepareChartDataset(
       ts: parseUtcDateMs(liveDate),
       blockHeight: liveHeight,
       price: livePrice,
+      mvrv: liveMvrv,
       compositeScore: liveComposite,
       isFuture: false,
     };
@@ -307,6 +314,7 @@ export function prepareChartDataset(
   } else {
     lastHist.price = livePrice;
     lastHist.blockHeight = liveHeight;
+    lastHist.mvrv = liveMvrv;
     lastHist.compositeScore = liveComposite;
     todayPoint = lastHist;
   }
@@ -391,27 +399,33 @@ export function prepareChartDataset(
   const bearAnalogue2018 = mapAnalogue(bearAnalogues.cycle2018);
   const bearAnalogue2022 = mapAnalogue(bearAnalogues.cycle2022);
 
-  // Cowen April 2020 Milestone target markers
+  // Cowen April 2020 Milestone target markers (use exact historical block height when in history)
+  const blockHeightForDate = (date: ISODate): number => {
+    const exact = history.rows.find((r) => r.date === date);
+    if (exact) return exact.blockHeight;
+    return estimateBlockHeight(date, todayPoint.date, todayPoint.blockHeight);
+  };
+
   const cowenTargets: CowenTargetMarker[] = [
     {
       label: "Cowen '23–24 Target ($100k)",
       date: "2024-06-01",
       ts: parseUtcDateMs("2024-06-01"),
-      blockHeight: estimateBlockHeight("2024-06-01", todayPoint.date, todayPoint.blockHeight),
+      blockHeight: blockHeightForDate("2024-06-01"),
       price: 100_000,
     },
     {
       label: "Cowen '31–32 Target ($300k–$500k)",
       date: "2032-01-01",
       ts: parseUtcDateMs("2032-01-01"),
-      blockHeight: estimateBlockHeight("2032-01-01", todayPoint.date, todayPoint.blockHeight),
+      blockHeight: blockHeightForDate("2032-01-01"),
       price: 400_000,
     },
     {
       label: "Cowen '40–42 Target ($1M)",
       date: "2041-01-01",
       ts: parseUtcDateMs("2041-01-01"),
-      blockHeight: estimateBlockHeight("2041-01-01", todayPoint.date, todayPoint.blockHeight),
+      blockHeight: blockHeightForDate("2041-01-01"),
       price: 1_000_000,
     },
   ];
@@ -625,7 +639,7 @@ export function buildHudSnapshotFromPoint(
           color,
           primaryValue: null,
           gapPct: null,
-          secondaryLabel: phase?.label,
+          textValue: phase?.label,
         });
         break;
       }
@@ -671,6 +685,67 @@ export function lookupHudSnapshot(
       prefs.theme,
     );
   }
+
+  // Handle dates/blocks beyond 2040-12-01 (e.g. 2041–2045 in Volatility Decay or Cowen Roadmap)
+  const lastTimeline = dataset.timeline[dataset.timeline.length - 1];
+  const lastX =
+    prefs.xAxis === "log-block-height" ? lastTimeline.blockHeight : lastTimeline.ts;
+  if (xValue > lastX) {
+    const maxHorizonMs = parseUtcDateMs("2045-12-31");
+    let targetMs: number;
+    let blockHeight: number;
+    if (prefs.xAxis === "log-block-height") {
+      const daysBeyondToday = Math.round((xValue - dataset.todayBlockHeight) / 144);
+      targetMs = Math.min(maxHorizonMs, dataset.todayTs + daysBeyondToday * 86_400_000);
+      blockHeight = Math.max(lastTimeline.blockHeight, Math.round(xValue));
+    } else {
+      targetMs = Math.min(maxHorizonMs, xValue);
+      const iso = new Date(targetMs).toISOString().slice(0, 10);
+      blockHeight = estimateBlockHeight(iso, dataset.todayDate, dataset.todayBlockHeight);
+    }
+    const isoDate = new Date(targetMs).toISOString().slice(0, 10);
+    const yearFrac =
+      Number(isoDate.slice(0, 4)) + (Number(isoDate.slice(5, 7)) - 1) / 12;
+    const decay = evaluateVolatilityDecayAtYear(yearFrac);
+    const extendedPoint: ChartTimelinePoint = {
+      date: isoDate,
+      ts: targetMs,
+      blockHeight,
+      isFuture: true,
+      price: null,
+      compositeScore: null,
+      powerLawFair: null,
+      cycleLowsFloor: null,
+      logLogPeak: null,
+      logLogTrough: null,
+      realizedPrice: null,
+      deepCapitulation: null,
+      sma200w: null,
+      sma200d: null,
+      linearCeiling: null,
+      linearFloor: null,
+      semiLogCagr: null,
+      volCorridorHigh: null,
+      volCorridorLow: null,
+      mvrv: null,
+      vol90: null,
+      vol365: null,
+      volDecayBase: roundTo(decay.asymptoticGoldFloor, 2),
+      volDecayUpper: roundTo(decay.powerLawDecay, 2),
+      volDecayRaw: roundTo(decay.rawExponential, 2),
+      btcGoldZ: null,
+      btcLegPct: null,
+      goldLegPct: null,
+      goldDriven: false,
+    };
+    return buildHudSnapshotFromPoint(
+      extendedPoint,
+      dataset,
+      prefs.visibleOverlays,
+      prefs.theme,
+    );
+  }
+
   const idx = findNearestTimelineIndex(dataset.timeline, xValue, prefs.xAxis);
   const point = idx >= 0 ? dataset.timeline[idx] : dataset.todayPoint;
   return buildHudSnapshotFromPoint(
@@ -782,6 +857,28 @@ function getXForDate(
     return estimateBlockHeight(date, dataset.todayDate, dataset.todayBlockHeight);
   }
   return dataset.timeline[Math.max(0, idx)].blockHeight;
+}
+
+export function getDateForXValue(
+  dataset: PreparedChartDataset,
+  xValue: number,
+  xAxis: XAxisMode,
+): ISODate | null {
+  if (!Number.isFinite(xValue)) return null;
+  if (xAxis === "time") {
+    const iso = new Date(xValue).toISOString().slice(0, 10);
+    if (iso < dataset.minDate) return dataset.minDate;
+    if (iso > "2045-12-31") return "2045-12-31";
+    return iso;
+  }
+  const lastTimeline = dataset.timeline[dataset.timeline.length - 1];
+  if (xValue > lastTimeline.blockHeight) {
+    const daysBeyondToday = Math.round((xValue - dataset.todayBlockHeight) / 144);
+    const iso = addDays(dataset.todayDate, daysBeyondToday);
+    return iso > "2045-12-31" ? "2045-12-31" : iso;
+  }
+  const idx = findNearestTimelineIndex(dataset.timeline, xValue, "log-block-height");
+  return idx >= 0 ? dataset.timeline[idx].date : null;
 }
 
 export function buildMasterChartOption(
@@ -927,25 +1024,30 @@ export function buildMasterChartOption(
       };
 
   const phaseMarkAreas = prefs.cyclePhaseShading
-    ? dataset.cowenRoadmap.map((phase) => {
-        const startX = getXForDate(dataset, phase.startDate, prefs.xAxis);
-        const endX = getXForDate(dataset, phase.endDate, prefs.xAxis);
+    ? dataset.cowenRoadmap.flatMap((phase) => {
+        const rawStartX = getXForDate(dataset, phase.startDate, prefs.xAxis);
+        const rawEndX = getXForDate(dataset, phase.endDate, prefs.xAxis);
+        const startX = Math.max(xMinBound, rawStartX);
+        const endX = Math.min(xMaxBound, rawEndX);
+        if (startX >= endX) return [];
         return [
-          {
-            name: phase.label,
-            xAxis: startX,
-            itemStyle: { color: phaseColors[phase.phase] },
-            label: {
-              show: true,
-              position: "insideTop",
-              distance: 6,
-              color: labelColor,
-              fontSize: 10,
-              fontFamily: "Geist Mono, monospace",
-              formatter: phase.period,
+          [
+            {
+              name: phase.label,
+              xAxis: startX,
+              itemStyle: { color: phaseColors[phase.phase] },
+              label: {
+                show: true,
+                position: "insideTop",
+                distance: 6,
+                color: labelColor,
+                fontSize: 10,
+                fontFamily: "Geist Mono, monospace",
+                formatter: phase.period,
+              },
             },
-          },
-          { xAxis: endX },
+            { xAxis: endX },
+          ],
         ];
       })
     : [];
@@ -1288,7 +1390,11 @@ export function buildMasterChartOption(
       data: dataset.bearAnalogue2022.map((p) => [xOf(p), p.price]),
     });
 
-    if (prefs.futureHorizon) {
+    const visibleCowenTargets = prefs.futureHorizon
+      ? dataset.cowenTargets
+      : dataset.cowenTargets.filter((t) => t.date <= dataset.todayDate);
+
+    if (visibleCowenTargets.length > 0) {
       series.push({
         id: "cowen-targets",
         name: "Cowen Apr 2020 Milestones",
@@ -1315,7 +1421,7 @@ export function buildMasterChartOption(
           formatter: (params: { data: { label?: string } }) =>
             params.data.label ?? "",
         },
-        data: dataset.cowenTargets.map((t) => ({
+        data: visibleCowenTargets.map((t) => ({
           value: [isLogX ? t.blockHeight : t.ts, t.price],
           label: t.label,
         })),
@@ -1480,6 +1586,9 @@ export function buildMasterChartOption(
     max: xMaxBound,
     axisLine: { lineStyle: { color: axisLineColor } },
     splitLine: { show: true, lineStyle: { color: splitLineColor } },
+    minorSplitLine: isLogX
+      ? { show: true, lineStyle: { color: splitLineColor } }
+      : undefined,
     axisTick: { show: false },
     axisLabel: {
       color: labelColor,
@@ -1926,6 +2035,8 @@ export function buildMasterChartOption(
         type: "slider",
         xAxisIndex: xAxisIndices,
         filterMode: "none",
+        left: 68,
+        right: gridRight,
         startValue: zoomStartVal,
         endValue: zoomEndVal,
         bottom: 8,

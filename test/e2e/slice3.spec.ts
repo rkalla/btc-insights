@@ -45,9 +45,12 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     expect(box!.width).toBeGreaterThan(300);
     expect(box!.height).toBeGreaterThan(300);
 
-    // Crosshair HUD reads out BTC price & date
+    // Crosshair HUD reads out BTC price & date, and shows — (not "Low") for future-only overlays on TODAY
     await expect(page.getByTestId("crosshair-hud")).toBeVisible();
     await expect(page.getByTestId("hud-btc-price")).toContainText("$");
+    await expect(page.getByTestId("crosshair-hud")).not.toContainText(
+      /2030s Vol Corridor\s+Low/,
+    );
 
     // Sweep pointer across chart canvas to verify interactive crosshair HUD
     await page.mouse.move(box!.x + box!.width * 0.35, box!.y + box!.height * 0.3);
@@ -298,5 +301,180 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     expect(overflow).toBeLessThanOrEqual(1);
+  });
+
+  test("handles Copy Link -> edit -> reload, Future Horizon toggling, smooth drag-pan, 2044 HUD, and Log-Block-Height zoom", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+
+    // 1. Copy View Link -> subsequent preset edit -> hard reload must keep the latest edit (not revert to stale hash)
+    await page.getByTestId("preset-cowen-roadmap").click();
+    await page.getByTestId("copy-share-link").click();
+    expect(page.url()).toContain("#v=1");
+    await page.getByTestId("preset-bear-floor-hunter").click();
+    expect(page.url()).not.toContain("#v=1");
+    await page.reload();
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("preset-bear-floor-hunter")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // 2. Future Horizon toggle ON from 1Y extends dateTo to 2040; toggle OFF from 2030–2040 clamps cleanly
+    await page.getByTestId("range-1Y").click();
+    const todayDate = await page.getByTestId("date-to-input").inputValue();
+    await page.getByTestId("toggle-future-horizon").click();
+    await expect(page.getByTestId("date-to-input")).toHaveValue("2040-12-31");
+
+    await page.getByTestId("date-from-input").fill("2030-01-01");
+    await page.getByTestId("toggle-future-horizon").click();
+    await expect(page.getByTestId("toggle-future-horizon")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    const clampedTo = await page.getByTestId("date-to-input").inputValue();
+    const clampedFrom = await page.getByTestId("date-from-input").inputValue();
+    expect(clampedTo).toBe(todayDate);
+    expect(clampedFrom < clampedTo).toBe(true);
+
+    // 3. Continuous canvas drag-pan with mid-drag pause (>350ms) does not drop the gesture
+    await page.getByTestId("reset-defaults-btn").click();
+    await page.getByTestId("range-2017-2035").click();
+    const wrapper = page.getByTestId("master-chart-canvas-wrapper");
+    await wrapper.scrollIntoViewIfNeeded();
+    const canvas = wrapper.locator("canvas").first();
+    const box = (await canvas.boundingBox())!;
+
+    await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.3, {
+      steps: 5,
+    });
+    await page.waitForTimeout(350);
+    // Mid-drag: state hasn't torn down the chart yet
+    await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.3, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const draggedFrom = await page.getByTestId("date-from-input").inputValue();
+    // Moving 30% of plot width from 2017-2035 (18yr span) shifts start back >4 years (earlier than 2014)
+    expect(draggedFrom < "2014-01-01").toBe(true);
+
+    // 4. Hovering 2044 in Volatility sub-panel reads out 2044 decay figures (not frozen at 2040)
+    await page.getByTestId("preset-projections-vol").click();
+    await page.getByTestId("date-to-input").fill("2045-01-01");
+    await wrapper.scrollIntoViewIfNeeded();
+    const boxVol = (await canvas.boundingBox())!;
+    await page.mouse.move(
+      boxVol.x + boxVol.width - 40,
+      boxVol.y + boxVol.height * 0.78,
+    );
+    await page.waitForTimeout(150);
+    await expect(page.getByTestId("hud-date")).toContainText(/204[345]/);
+    await expect(page.getByTestId("hud-subpanel-readout")).toContainText(
+      "Decay Base:",
+    );
+
+    // 5. Log Block Height wheel-zoom persists across overlay pill hover (no snap-back)
+    await page.getByTestId("preset-cycle-lows-log-log").click();
+    await wrapper.scrollIntoViewIfNeeded();
+    const boxLog = (await canvas.boundingBox())!;
+    const fromBeforeLogZoom = await page
+      .getByTestId("date-from-input")
+      .inputValue();
+    await page.mouse.move(
+      boxLog.x + boxLog.width * 0.5,
+      boxLog.y + boxLog.height * 0.3,
+    );
+    await page.mouse.wheel(0, -600);
+    await page.waitForTimeout(350);
+    const fromAfterLogZoom = await page
+      .getByTestId("date-from-input")
+      .inputValue();
+    expect(fromAfterLogZoom > fromBeforeLogZoom).toBe(true);
+    await page.getByTestId("overlay-pill-powerLaw").hover();
+    await page.waitForTimeout(150);
+    expect(await page.getByTestId("date-from-input").inputValue()).toBe(
+      fromAfterLogZoom,
+    );
+  });
+
+  test("visibility-aware 60s live.json polling pauses when hidden and refreshes daily feeds on UTC rollover", async ({
+    page,
+  }) => {
+    await page.clock.install();
+
+    let liveFetches = 0;
+    let historyFetches = 0;
+    let modelsFetches = 0;
+    let bumpDailyOnNextLive = false;
+
+    await page.route("**/data/history.json", async (route) => {
+      historyFetches += 1;
+      await route.continue();
+    });
+    await page.route("**/data/models.json", async (route) => {
+      modelsFetches += 1;
+      await route.continue();
+    });
+    await page.route("**/data/live.json", async (route) => {
+      liveFetches += 1;
+      const response = await route.fetch();
+      const json = (await response.json()) as {
+        asOf: { btcSpot: string; onchainDaily: string };
+        spot: { priceUsd: number };
+      };
+      if (bumpDailyOnNextLive) {
+        json.spot.priceUsd = 49_876;
+        json.asOf.onchainDaily = "2099-01-02T00:15:00.000Z";
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(json),
+      });
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    expect(liveFetches).toBe(1);
+    const initialHistoryFetches = historyFetches;
+    const initialModelsFetches = modelsFetches;
+
+    // Advance 61s while visible -> polls live.json once
+    await page.clock.runFor(61_000);
+    await expect.poll(() => liveFetches).toBe(2);
+
+    // Hide the tab and advance 3 minutes -> ZERO additional live.json polls
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.runFor(180_000);
+    expect(liveFetches).toBe(2);
+
+    // Make tab visible again with newer onchainDaily -> immediate live poll + automatic daily feed refresh
+    bumpDailyOnNextLive = true;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await expect.poll(() => liveFetches).toBe(3);
+    await expect(page.getByTestId("telemetry-spot-price")).toContainText(
+      "$49,876",
+    );
+    await expect.poll(() => historyFetches).toBeGreaterThan(initialHistoryFetches);
+    await expect.poll(() => modelsFetches).toBeGreaterThan(initialModelsFetches);
   });
 });

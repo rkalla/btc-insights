@@ -17,6 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { addDays } from "../../shared/math.ts";
 import type {
   ChartPresetId,
   HistoryDocument,
@@ -26,6 +27,7 @@ import type {
 } from "../../shared/types.ts";
 import {
   buildMasterChartOption,
+  getDateForXValue,
   lookupHudSnapshot,
   prepareChartDataset,
   type HudSnapshot,
@@ -39,8 +41,8 @@ import {
   formatZScore,
 } from "../lib/format.ts";
 import {
+  DEFAULT_FUTURE_END_DATE,
   DEFAULT_PREFS,
-  MAX_CHART_DATE,
   MIN_CHART_DATE,
   SUB_PANEL_OPTIONS,
   applyPreset,
@@ -92,12 +94,21 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-function msToClampedIsoDate(ms: number): ISODate | null {
-  if (!Number.isFinite(ms)) return null;
-  const iso = new Date(ms).toISOString().slice(0, 10);
-  if (iso < MIN_CHART_DATE) return MIN_CHART_DATE;
-  if (iso > MAX_CHART_DATE) return MAX_CHART_DATE;
-  return iso;
+function getStructuralChartSignature(
+  prefs: UserPrefs,
+  spotlightOverlay: ChartOverlayKey | null,
+): string {
+  return JSON.stringify([
+    prefs.theme,
+    prefs.yAxis,
+    prefs.xAxis,
+    prefs.futureHorizon,
+    prefs.cyclePhaseShading,
+    prefs.extremeMarkers,
+    prefs.subPanel,
+    prefs.visibleOverlays,
+    spotlightOverlay,
+  ]);
 }
 
 function CrosshairHud({
@@ -291,12 +302,12 @@ function CrosshairHud({
                 >
                   {formatUsd(m.primaryValue, { compact: m.primaryValue >= 1000 })}
                 </span>
-              ) : m.secondaryLabel ? (
+              ) : m.textValue ? (
                 <span
                   className="font-medium"
                   style={{ color: "var(--text-primary)" }}
                 >
-                  {m.secondaryLabel}
+                  {m.textValue}
                 </span>
               ) : (
                 <span style={{ color: "var(--text-dim)" }}>—</span>
@@ -344,8 +355,19 @@ export function MasterChart({
     ts: number;
   } | null>(null);
   const isProgrammaticOptionRef = useRef(false);
+  const isPointerDownRef = useRef(false);
+  const pendingZoomFlushRef = useRef(false);
   const zoomDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverRafRef = useRef<number | null>(null);
+  const lastAppliedSignatureRef = useRef<{
+    structural: string;
+    dataset: ReturnType<typeof prepareChartDataset>;
+  } | null>(null);
+  const zoomOriginatedWindowRef = useRef<{
+    dateFrom: ISODate;
+    dateTo: ISODate;
+  } | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
 
@@ -359,6 +381,8 @@ export function MasterChart({
     () => prepareChartDataset(history, models, live),
     [history, models, live],
   );
+  const datasetRef = useRef(dataset);
+  datasetRef.current = dataset;
 
   const chartOption = useMemo(
     () => buildMasterChartOption(dataset, prefs, spotlightOverlay),
@@ -429,7 +453,7 @@ export function MasterChart({
 
   const handleChangeYAxis = useCallback(
     (yAxis: YAxisScale) => {
-      onChangePrefs(updatePrefs(prefsRef.current, { yAxis }));
+      onChangePrefs((prev) => updatePrefs(prev, { yAxis }));
     },
     [onChangePrefs],
   );
@@ -437,39 +461,58 @@ export function MasterChart({
   const handleChangeXAxis = useCallback(
     (xAxis: XAxisMode) => {
       setHoveredX(null);
-      onChangePrefs(updatePrefs(prefsRef.current, { xAxis }));
+      onChangePrefs((prev) => updatePrefs(prev, { xAxis }));
     },
     [onChangePrefs],
   );
 
   const handleToggleFutureHorizon = useCallback(() => {
-    const current = prefsRef.current;
-    onChangePrefs(
-      updatePrefs(current, { futureHorizon: !current.futureHorizon }),
-    );
+    const today = datasetRef.current.todayDate;
+    onChangePrefs((prev) => {
+      const nextFuture = !prev.futureHorizon;
+      if (nextFuture) {
+        const nextDateTo =
+          prev.dateTo <= today ? DEFAULT_FUTURE_END_DATE : prev.dateTo;
+        return updatePrefs(prev, {
+          futureHorizon: true,
+          timeRangePreset: "custom",
+          dateTo: nextDateTo,
+        });
+      }
+      const nextDateTo = prev.dateTo > today ? today : prev.dateTo;
+      let nextDateFrom = prev.dateFrom;
+      if (nextDateFrom >= nextDateTo) {
+        const shifted = addDays(nextDateTo, -365);
+        nextDateFrom = shifted < MIN_CHART_DATE ? MIN_CHART_DATE : shifted;
+      }
+      return updatePrefs(prev, {
+        futureHorizon: false,
+        timeRangePreset: "custom",
+        dateFrom: nextDateFrom,
+        dateTo: nextDateTo,
+      });
+    });
   }, [onChangePrefs]);
 
   const handleToggleCyclePhaseShading = useCallback(() => {
-    const current = prefsRef.current;
-    onChangePrefs(
-      updatePrefs(current, {
-        cyclePhaseShading: !current.cyclePhaseShading,
+    onChangePrefs((prev) =>
+      updatePrefs(prev, {
+        cyclePhaseShading: !prev.cyclePhaseShading,
       }),
     );
   }, [onChangePrefs]);
 
   const handleToggleExtremeMarkers = useCallback(() => {
-    const current = prefsRef.current;
-    onChangePrefs(
-      updatePrefs(current, { extremeMarkers: !current.extremeMarkers }),
+    onChangePrefs((prev) =>
+      updatePrefs(prev, { extremeMarkers: !prev.extremeMarkers }),
     );
   }, [onChangePrefs]);
 
   const handleSelectTimeRange = useCallback(
     (rangeId: Exclude<TimeRangePresetId, "custom">) => {
       const resolved = resolveTimeRangeDates(rangeId, dataset.todayDate);
-      onChangePrefs(
-        updatePrefs(prefsRef.current, {
+      onChangePrefs((prev) =>
+        updatePrefs(prev, {
           timeRangePreset: rangeId,
           dateFrom: resolved.dateFrom,
           dateTo: resolved.dateTo,
@@ -484,8 +527,8 @@ export function MasterChart({
 
   const handleChangeDateFrom = useCallback(
     (dateFrom: ISODate) => {
-      onChangePrefs(
-        updatePrefs(prefsRef.current, {
+      onChangePrefs((prev) =>
+        updatePrefs(prev, {
           timeRangePreset: "custom",
           dateFrom,
         }),
@@ -496,8 +539,8 @@ export function MasterChart({
 
   const handleChangeDateTo = useCallback(
     (dateTo: ISODate) => {
-      onChangePrefs(
-        updatePrefs(prefsRef.current, {
+      onChangePrefs((prev) =>
+        updatePrefs(prev, {
           timeRangePreset: "custom",
           dateTo,
           ...(dateTo > dataset.todayDate ? { futureHorizon: true } : {}),
@@ -509,7 +552,7 @@ export function MasterChart({
 
   const handleChangeSubPanel = useCallback(
     (subPanel: SubPanelChoice) => {
-      onChangePrefs(updatePrefs(prefsRef.current, { subPanel }));
+      onChangePrefs((prev) => updatePrefs(prev, { subPanel }));
     },
     [onChangePrefs],
   );
@@ -532,8 +575,14 @@ export function MasterChart({
     }
 
     const markCopied = () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2200);
+      copiedTimerRef.current = setTimeout(() => {
+        setCopiedLink(false);
+        copiedTimerRef.current = null;
+      }, 2200);
     };
 
     if (navigator.clipboard?.writeText) {
@@ -544,6 +593,14 @@ export function MasterChart({
     } else {
       markCopied();
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
   }, []);
 
   // Keyboard shortcuts: F (Fullscreen Focus Mode), R (Reset to Defaults), Esc (Exit Fullscreen)
@@ -614,41 +671,82 @@ export function MasterChart({
       setHoveredX(null);
     };
 
+    const commitCurrentZoom = () => {
+      const opt = chart.getOption() as {
+        dataZoom?: Array<{ startValue?: number; endValue?: number }>;
+      };
+      const dz = opt.dataZoom?.[0];
+      if (
+        !dz ||
+        typeof dz.startValue !== "number" ||
+        typeof dz.endValue !== "number"
+      ) {
+        return;
+      }
+      const cur = prefsRef.current;
+      const nextFrom = getDateForXValue(
+        datasetRef.current,
+        dz.startValue,
+        cur.xAxis,
+      );
+      const nextTo = getDateForXValue(
+        datasetRef.current,
+        dz.endValue,
+        cur.xAxis,
+      );
+      if (!nextFrom || !nextTo || nextFrom >= nextTo) return;
+
+      if (cur.dateFrom !== nextFrom || cur.dateTo !== nextTo) {
+        zoomOriginatedWindowRef.current = {
+          dateFrom: nextFrom,
+          dateTo: nextTo,
+        };
+        onChangePrefs((prev) =>
+          updatePrefs(prev, {
+            timeRangePreset: "custom",
+            dateFrom: nextFrom,
+            dateTo: nextTo,
+          }),
+        );
+      }
+    };
+
     const handleDataZoom = () => {
       if (isProgrammaticOptionRef.current) return;
-      if (prefsRef.current.xAxis !== "time") return;
 
       if (zoomDebounceRef.current !== null) {
         clearTimeout(zoomDebounceRef.current);
+        zoomDebounceRef.current = null;
       }
-      zoomDebounceRef.current = setTimeout(() => {
-        const opt = chart.getOption() as {
-          dataZoom?: Array<{ startValue?: number; endValue?: number }>;
-        };
-        const dz = opt.dataZoom?.[0];
-        if (
-          !dz ||
-          typeof dz.startValue !== "number" ||
-          typeof dz.endValue !== "number"
-        ) {
-          return;
-        }
-        const nextFrom = msToClampedIsoDate(dz.startValue);
-        const nextTo = msToClampedIsoDate(dz.endValue);
-        if (!nextFrom || !nextTo || nextFrom >= nextTo) return;
 
-        const cur = prefsRef.current;
-        if (cur.dateFrom !== nextFrom || cur.dateTo !== nextTo) {
-          onChangePrefs(
-            updatePrefs(cur, {
-              timeRangePreset: "custom",
-              dateFrom: nextFrom,
-              dateTo: nextTo,
-            }),
-          );
-        }
-      }, 240);
+      // Never commit React state while a drag gesture is actively held down
+      if (isPointerDownRef.current) {
+        pendingZoomFlushRef.current = true;
+        return;
+      }
+
+      zoomDebounceRef.current = setTimeout(() => {
+        zoomDebounceRef.current = null;
+        commitCurrentZoom();
+      }, 180);
     };
+
+    const handlePointerDown = () => {
+      isPointerDownRef.current = true;
+    };
+
+    const handlePointerRelease = () => {
+      if (!isPointerDownRef.current) return;
+      isPointerDownRef.current = false;
+      if (pendingZoomFlushRef.current) {
+        pendingZoomFlushRef.current = false;
+        commitCurrentZoom();
+      }
+    };
+
+    el.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerup", handlePointerRelease);
+    window.addEventListener("pointercancel", handlePointerRelease);
 
     chart.on("updateAxisPointer", handleAxisPointer);
     chart.on("globalout", handleGlobalOut);
@@ -672,10 +770,14 @@ export function MasterChart({
       if (hoverRafRef.current !== null) {
         cancelAnimationFrame(hoverRafRef.current);
       }
+      el.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", handlePointerRelease);
+      window.removeEventListener("pointercancel", handlePointerRelease);
       window.removeEventListener("resize", handleWindowResize);
       resizeObserver?.disconnect();
       chart.dispose();
       chartInstanceRef.current = null;
+      lastAppliedSignatureRef.current = null;
     };
   }, [onChangePrefs]);
 
@@ -683,13 +785,41 @@ export function MasterChart({
   useEffect(() => {
     const chart = chartInstanceRef.current;
     if (!chart) return;
+
+    const structural = getStructuralChartSignature(prefs, spotlightOverlay);
+    const prevSig = lastAppliedSignatureRef.current;
+    const zoomOrigin = zoomOriginatedWindowRef.current;
+    const isZoomOnlyRescale =
+      prevSig !== null &&
+      prevSig.dataset === dataset &&
+      prevSig.structural === structural &&
+      zoomOrigin !== null &&
+      zoomOrigin.dateFrom === prefs.dateFrom &&
+      zoomOrigin.dateTo === prefs.dateTo;
+
+    zoomOriginatedWindowRef.current = null;
+
+    if (isZoomOnlyRescale) {
+      const nextYAxes = chartOption.yAxis as
+        | Array<{ min?: number; max?: number }>
+        | undefined;
+      if (nextYAxes?.[0]) {
+        chart.setOption(
+          { yAxis: [{ min: nextYAxes[0].min, max: nextYAxes[0].max }] },
+          { notMerge: false, lazyUpdate: true },
+        );
+      }
+      return;
+    }
+
+    lastAppliedSignatureRef.current = { structural, dataset };
     isProgrammaticOptionRef.current = true;
     chart.setOption(chartOption, { notMerge: true, lazyUpdate: false });
     const releaseId = requestAnimationFrame(() => {
       isProgrammaticOptionRef.current = false;
     });
     return () => cancelAnimationFrame(releaseId);
-  }, [chartOption]);
+  }, [chartOption, dataset, prefs, spotlightOverlay]);
 
   // Resize canvas smoothly when fullscreen toggles
   useEffect(() => {
