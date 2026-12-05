@@ -90,3 +90,21 @@ The site file is `/etc/nginx/sites-available/default`. The extra file is `/etc/n
 The six units are `deploy/btc-insights-live.service`, `deploy/btc-insights-live.timer`, `deploy/btc-insights-friday.service`, `deploy/btc-insights-friday.timer`, `deploy/btc-insights-visitors.service`, and `deploy/btc-insights-visitors.timer`. The services run as `exedev` with `Restart=on-failure`. The live timer is `OnActiveSec=1min` and then `OnUnitActiveSec=10min`. The Friday timer is `OnCalendar=Sat *-*-* 00:05:00 UTC`. The visitors timer is `OnActiveSec=30s` and then `OnUnitActiveSec=1min`. It reads the nginx access log and writes `/var/www/html/data/visitors.json`. It does not load `.env`. These files have no `WantedBy`. On the VM, each timer is enabled by `/etc/systemd/system/<timer>.d/enable.conf` with `WantedBy=timers.target`.
 
 The job umask is 027. Docker stays stopped.
+
+## v2 Pre-Stage Host Baseline (Slice 0)
+
+The v2 production Ubuntu VM for `btcinsights.app` is provisioned and hardened from the checked-in templates under `deploy/` (with no hostnames, IPs, or secrets in git):
+
+- **Checked-in templates:**
+  - `deploy/nginx/log-format.conf` → `/etc/nginx/conf.d/btc-insights-log.conf` (defines the `btc_insights` access log format before site configs load).
+  - `deploy/nginx/btc-insights.conf` → `/etc/nginx/sites-available/btc-insights.conf` (symlinked in `/etc/nginx/sites-enabled/btc-insights.conf`, replacing `default`). Serves `/var/www/html` on port `8000` with `sendfile on`, `tcp_nopush on`, `open_file_cache max=2000 inactive=60s`, `gzip_static on`, `server_tokens off`, `autoindex off`, dotfile denial (`location ~ /\. { deny all; }`), origin rate/connection limits (`limit_req_zone` / `limit_conn_zone` keyed on forwarded client hop), and strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`).
+  - `deploy/apt/20auto-upgrades` → `/etc/apt/apt.conf.d/20auto-upgrades` (enables daily package list updates, unattended upgrades, and 7-day autoclean; remove any `/etc/apt/apt.conf.d/docker-disable-periodic-update` override).
+  - `deploy/apt/50unattended-upgrades` → `/etc/apt/apt.conf.d/50unattended-upgrades` (enables Ubuntu release/security/updates + NodeSource `node_24.x` `nodistro` patches, unused dependency removal, and automatic reboot at `02:00` local time).
+  - `deploy/systemd/apt-daily.timer.d-override.conf` → `/etc/systemd/system/apt-daily.timer.d/override.conf` (`01:30` + `10m` randomized delay).
+  - `deploy/systemd/apt-daily-upgrade.timer.d-override.conf` → `/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf` (`01:45` + `5m` randomized delay).
+- **Timezone & Patching Window:** System timezone is Mountain Time (`America/Phoenix`, fixed UTC-7 MST year-round). Both `apt-daily.timer` and `apt-daily-upgrade.timer` are unmasked and enabled so OS/Node 24 updates apply between `01:30` and `01:55` local time ahead of the `02:00` unattended reboot window. `nginx` and scheduled `btc-insights-*.timer` units are enabled for hands-free boot recovery.
+- **Zero-Bloat Package Policy:** Node.js 24 LTS is installed from NodeSource `node_24.x` with `/etc/apt/preferences.d/nodejs` pinning `Pin-Priority: 600`. Required host packages are `nginx`, `rsync`, `curl`, `ca-certificates`, `unattended-upgrades`, and `update-notifier-common`. Compiler toolchains (`build-essential`, `gcc`, `g++`, `make`) are purged, and `docker.socket`, `docker.service`, and `containerd.service` remain stopped, disabled, and masked.
+- **Privilege-Separated Filesystem & Secrets Layout:**
+  - `/var/www/html` and `/var/www/html/data`: owner `<deploy-user>`, group `www-data`, directories `2750`, files `640`.
+  - `/home/<deploy-user>/btc-insights/{job,state}`: mode `700`, owner `<deploy-user>:<deploy-user>`.
+  - `/home/<deploy-user>/btc-insights/.env`: mode `600`, strictly outside `/var/www` and out of git.

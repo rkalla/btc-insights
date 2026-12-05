@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+function read(path: string): string {
+  return readFileSync(new URL(path, import.meta.url), "utf8");
+}
+
+const nginxConf = read("../deploy/nginx/btc-insights.conf");
+const logFormatConf = read("../deploy/nginx/log-format.conf");
+const autoUpgrades = read("../deploy/apt/20auto-upgrades");
+const unattendedUpgrades = read("../deploy/apt/50unattended-upgrades");
+const aptDailyOverride = read("../deploy/systemd/apt-daily.timer.d-override.conf");
+const aptDailyUpgradeOverride = read("../deploy/systemd/apt-daily-upgrade.timer.d-override.conf");
+const deployDoc = read("../docs/deploy.md");
+
+const templates = [
+  nginxConf,
+  logFormatConf,
+  autoUpgrades,
+  unattendedUpgrades,
+  aptDailyOverride,
+  aptDailyUpgradeOverride,
+];
+
+test("Slice 0 deploy templates contain no hostnames, IPs, or secrets", () => {
+  for (const source of templates) {
+    assert.equal(/\.exe\.xyz\b/i.test(source), false);
+    assert.equal(/\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(source), false);
+    assert.equal(/\$apr1\$|[A-Za-z0-9+/]{16,}==/.test(source), false);
+    assert.equal(/(API_KEY|SECRET|PASSWORD|TOKEN)\s*=/.test(source), false);
+  }
+});
+
+test("Slice 0 test does not invoke ssh or child_process", () => {
+  const source = read("./deploy-v2.test.ts");
+  assert.equal(source.includes("node:" + "child_process"), false);
+  assert.equal(/\b(exec|execSync|spawn|spawnSync|execFile|execFileSync)\(/.test(source), false);
+});
+
+test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
+  assert.equal(nginxConf.includes("listen 8000 default_server;"), true);
+  assert.equal(nginxConf.includes("listen [::]:8000 default_server;"), true);
+  assert.equal(nginxConf.includes("root /var/www/html;"), true);
+  assert.equal(nginxConf.includes("sendfile on;"), true);
+  assert.equal(nginxConf.includes("tcp_nopush on;"), true);
+  assert.equal(nginxConf.includes("open_file_cache max=2000 inactive=60s;"), true);
+  assert.equal(nginxConf.includes("gzip_static on;"), true);
+  assert.equal(nginxConf.includes("limit_req_zone"), true);
+  assert.equal(nginxConf.includes("limit_conn_zone"), true);
+  assert.equal(nginxConf.includes("server_tokens off;"), true);
+  assert.equal(nginxConf.includes("autoindex off;"), true);
+  assert.equal(nginxConf.includes("location ~ /\\. {"), true);
+  assert.equal(nginxConf.includes("deny all;"), true);
+  assert.equal(nginxConf.includes("access_log /var/log/nginx/access.log btc_insights;"), true);
+  assert.equal(
+    nginxConf.includes(
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+    ),
+    true,
+  );
+  assert.equal(nginxConf.includes('X-Content-Type-Options "nosniff"'), true);
+  assert.equal(nginxConf.includes('X-Frame-Options "DENY"'), true);
+  assert.equal(nginxConf.includes('Referrer-Policy "strict-origin-when-cross-origin"'), true);
+  assert.equal(nginxConf.includes("Permissions-Policy"), true);
+});
+
+test("apt unattended-upgrades templates configure daily patching and 02:00 auto-reboot", () => {
+  assert.equal(autoUpgrades.includes('APT::Periodic::Enable "1";'), true);
+  assert.equal(autoUpgrades.includes('APT::Periodic::Update-Package-Lists "1";'), true);
+  assert.equal(autoUpgrades.includes('APT::Periodic::Unattended-Upgrade "1";'), true);
+  assert.equal(autoUpgrades.includes('APT::Periodic::AutocleanInterval "7";'), true);
+
+  assert.equal(unattendedUpgrades.includes('"${distro_id}:${distro_codename}";'), true);
+  assert.equal(unattendedUpgrades.includes('"${distro_id}:${distro_codename}-security";'), true);
+  assert.equal(unattendedUpgrades.includes('"${distro_id}:${distro_codename}-updates";'), true);
+  assert.equal(unattendedUpgrades.includes("deb.nodesource.com"), true);
+  assert.equal(unattendedUpgrades.includes("nodistro"), true);
+  assert.equal(unattendedUpgrades.includes('Unattended-Upgrade::Remove-Unused-Dependencies "true";'), true);
+  assert.equal(unattendedUpgrades.includes('Unattended-Upgrade::Automatic-Reboot "true";'), true);
+  assert.equal(unattendedUpgrades.includes('Unattended-Upgrade::Automatic-Reboot-WithUsers "true";'), true);
+  assert.equal(unattendedUpgrades.includes('Unattended-Upgrade::Automatic-Reboot-Time "02:00";'), true);
+});
+
+test("systemd apt timer overrides schedule 01:30 and 01:45 before the 02:00 reboot window", () => {
+  assert.equal(/^OnCalendar=$/m.test(aptDailyOverride), true);
+  assert.equal(aptDailyOverride.includes("OnCalendar=*-*-* 01:30:00"), true);
+  assert.equal(aptDailyOverride.includes("RandomizedDelaySec=10m"), true);
+
+  assert.equal(/^OnCalendar=$/m.test(aptDailyUpgradeOverride), true);
+  assert.equal(aptDailyUpgradeOverride.includes("OnCalendar=*-*-* 01:45:00"), true);
+  assert.equal(aptDailyUpgradeOverride.includes("RandomizedDelaySec=5m"), true);
+});
+
+test("docs/deploy.md documents the Slice 0 v2 host baseline", () => {
+  assert.equal(deployDoc.includes("## v2 Pre-Stage Host Baseline (Slice 0)"), true);
+  assert.equal(deployDoc.includes("deploy/nginx/btc-insights.conf"), true);
+  assert.equal(deployDoc.includes("deploy/apt/20auto-upgrades"), true);
+  assert.equal(deployDoc.includes("deploy/apt/50unattended-upgrades"), true);
+  assert.equal(deployDoc.includes("deploy/systemd/apt-daily.timer.d-override.conf"), true);
+  assert.equal(deployDoc.includes("deploy/systemd/apt-daily-upgrade.timer.d-override.conf"), true);
+});
