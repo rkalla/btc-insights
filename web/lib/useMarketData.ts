@@ -49,6 +49,27 @@ export function isValidLiveDocument(doc: unknown): doc is LiveDocument {
 }
 
 /**
+ * Checks whether a polled live.json matches the currently held snapshot so
+ * unchanged 60s polls skip redundant React/ECharts re-renders.
+ */
+export function isSameLiveSnapshot(
+  a: LiveDocument | null,
+  b: LiveDocument,
+): boolean {
+  return (
+    a !== null &&
+    a.generatedAt === b.generatedAt &&
+    a.spot.priceUsd === b.spot.priceUsd &&
+    a.spot.stale === b.spot.stale &&
+    a.blockHeight.height === b.blockHeight.height &&
+    a.gold.priceUsd === b.gold.priceUsd &&
+    a.composite.score === b.composite.score &&
+    a.asOf.btcSpot === b.asOf.btcSpot &&
+    a.asOf.onchainDaily === b.asOf.onchainDaily
+  );
+}
+
+/**
  * Determines whether a newer live.json poll indicates that daily feeds
  * (history.json and models.json) should be refreshed.
  */
@@ -179,7 +200,7 @@ export function useMarketData(
           );
 
         lastPollAtRef.current = Date.now();
-        setLive(nextLive);
+        setLive((prev) => (isSameLiveSnapshot(prev, nextLive) ? prev : nextLive));
         setLastPollAt(lastPollAtRef.current);
         setPollError(null);
 

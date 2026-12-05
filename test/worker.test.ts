@@ -903,4 +903,56 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(liveOnOutage.blockHeight.height, seedBlockHeight + 6);
     assert.equal(liveOnOutage.blockHeight.stale, false);
   });
+
+  test("fetchCoinMetricsDailySince rejects cross-origin next_page_url and bounds pagination", async () => {
+    const crossOriginFetch: typeof fetch = async () =>
+      jsonResponse({
+        data: [
+          {
+            time: "2026-12-01T00:00:00.000000000Z",
+            PriceUSD: "45000",
+            CapMVRVCur: "0.9",
+            BlkCnt: "144",
+          },
+        ],
+        next_page_url: "https://evil.example/v4/timeseries?next=1",
+      });
+
+    await assert.rejects(
+      () =>
+        fetchCoinMetricsDailySince(
+          "2026-12-01",
+          {},
+          { fetchImpl: crossOriginFetch, sleepImpl: noSleep, maxRetries: 0 },
+        ),
+      /cross-origin Coin Metrics next_page_url/,
+    );
+
+    let callCount = 0;
+    const endlessPaginationFetch: typeof fetch = async () => {
+      callCount += 1;
+      return jsonResponse({
+        data: [
+          {
+            time: "2026-12-01T00:00:00.000000000Z",
+            PriceUSD: "45000",
+            CapMVRVCur: "0.9",
+            BlkCnt: "144",
+          },
+        ],
+        next_page_url: `https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?page=${callCount + 1}`,
+      });
+    };
+
+    await assert.rejects(
+      () =>
+        fetchCoinMetricsDailySince(
+          "2026-12-01",
+          {},
+          { fetchImpl: endlessPaginationFetch, sleepImpl: noSleep, maxRetries: 0 },
+        ),
+      /pagination exceeded 50 pages/,
+    );
+    assert.equal(callCount, 50);
+  });
 });

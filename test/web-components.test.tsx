@@ -10,6 +10,7 @@ import {
 } from "../shared/types.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
 import { loadSeedDataset } from "../worker/run.ts";
+import { createEmptyTrafficDocument } from "../worker/traffic.ts";
 import { Header } from "../web/components/Header.tsx";
 import { HeroSpectrum } from "../web/components/HeroSpectrum.tsx";
 import { OverlayControls } from "../web/components/OverlayControls.tsx";
@@ -29,6 +30,8 @@ import {
   soloOverlay,
   updatePrefs,
 } from "../web/lib/prefs.ts";
+import { isSameLiveSnapshot } from "../web/lib/useMarketData.ts";
+import { isSameTrafficSnapshot } from "../web/lib/useTrafficData.ts";
 
 let history: HistoryDocument;
 let models: ModelsDocument;
@@ -353,5 +356,50 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     assert.ok(Math.abs(blockHud.blockHeight - 630_000) < 500);
     assert.ok(blockHud.btcPrice !== null && blockHud.btcPrice > 0);
     assert.equal(getDateForXValue(dataset, 630_000, "log-block-height"), blockHud.date);
+  });
+
+  test("isSameLiveSnapshot and isSameTrafficSnapshot skip identical 60s polls and detect changes", () => {
+    const clonedLive = structuredClone(live);
+    assert.equal(isSameLiveSnapshot(null, live), false);
+    assert.equal(isSameLiveSnapshot(live, clonedLive), true);
+
+    assert.equal(
+      isSameLiveSnapshot(live, { ...clonedLive, generatedAt: "2026-12-05T13:03:00.000Z" }),
+      false,
+    );
+    assert.equal(
+      isSameLiveSnapshot(live, {
+        ...clonedLive,
+        spot: { ...clonedLive.spot, priceUsd: clonedLive.spot.priceUsd + 1 },
+      }),
+      false,
+    );
+    assert.equal(
+      isSameLiveSnapshot(live, {
+        ...clonedLive,
+        asOf: { ...clonedLive.asOf, onchainDaily: "2026-12-05T23:59:59.000Z" },
+      }),
+      false,
+    );
+
+    const traffic = createEmptyTrafficDocument("2026-12-05T13:00:00.000Z");
+    const clonedTraffic = structuredClone(traffic);
+    assert.equal(isSameTrafficSnapshot(null, traffic), false);
+    assert.equal(isSameTrafficSnapshot(traffic, clonedTraffic), true);
+
+    assert.equal(
+      isSameTrafficSnapshot(traffic, {
+        ...clonedTraffic,
+        generatedAt: "2026-12-05T13:05:00.000Z",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameTrafficSnapshot(traffic, {
+        ...clonedTraffic,
+        totals24h: { ...clonedTraffic.totals24h, humans: 1 },
+      }),
+      false,
+    );
   });
 });

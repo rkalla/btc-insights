@@ -77,6 +77,24 @@ export function isValidTrafficDocument(doc: unknown): doc is TrafficDocument {
   );
 }
 
+/**
+ * Checks whether a polled traffic.json matches the currently held snapshot so
+ * unchanged 60s polls skip redundant React/ECharts re-renders.
+ */
+export function isSameTrafficSnapshot(
+  a: TrafficDocument | null,
+  b: TrafficDocument,
+): boolean {
+  return (
+    a !== null &&
+    a.generatedAt === b.generatedAt &&
+    a.totals24h.humans === b.totals24h.humans &&
+    a.totals24h.uniqueVisitors === b.totals24h.uniqueVisitors &&
+    a.totals24h.feedHits === b.totals24h.feedHits &&
+    a.totals24h.blockedScanners === b.totals24h.blockedScanners
+  );
+}
+
 async function fetchTrafficJson(
   url: string,
   options: { signal?: AbortSignal; noCache?: boolean } = {},
@@ -140,7 +158,7 @@ export function useTrafficData(
         if (!mountedRef.current) return;
         hasLoadedRef.current = true;
         lastFetchedAtRef.current = Date.now();
-        setData(doc);
+        setData((prev) => (isSameTrafficSnapshot(prev, doc) ? prev : doc));
         setError(null);
         setPollError(null);
       } catch (err) {
