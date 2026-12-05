@@ -515,8 +515,8 @@ function RankedTableCard({
         <div
           className="mt-4 overflow-x-auto"
           tabIndex={0}
-          role="region"
-          aria-label={title}
+          role="group"
+          aria-label={`${title} table`}
         >
           <table className="w-full border-collapse text-left text-xs">
             <thead>

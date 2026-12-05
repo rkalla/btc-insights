@@ -110,8 +110,12 @@ test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
     true,
   );
   assert.equal(
-    nginxConf.includes("add_header Cache-Control $btc_cache_control always;"),
+    nginxConf.includes("add_header Cache-Control $btc_cache_control;"),
     true,
+  );
+  assert.equal(
+    nginxConf.includes("add_header Cache-Control $btc_cache_control always;"),
+    false,
   );
 });
 
@@ -212,8 +216,10 @@ test("docs/deploy.md documents the Slice 0 v2 host baseline", () => {
 
 test("deploy and host verification scripts enforce read-only permissions, timers, caching, and dotfile denial", () => {
   assert.equal(deploySiteSh.includes("--exclude data/"), true);
+  assert.equal(deploySiteSh.includes("--chmod=D2750,F640"), true);
   assert.equal(deploySiteSh.includes("chmod 2750"), true);
   assert.equal(deploySiteSh.includes("chmod 640"), true);
+  assert.equal(deploySiteSh.includes("systemctl reload nginx"), true);
   assert.equal(deploySiteSh.includes("echo locked"), true);
 
   assert.equal(deployJobSh.includes("--exclude .env"), true);
@@ -231,4 +237,5 @@ test("deploy and host verification scripts enforce read-only permissions, timers
     true,
   );
   assert.equal(verifyHostSh.includes("/.env /.git"), true);
+  assert.equal(verifyHostSh.includes("Cache-Control:.*public"), true);
 });

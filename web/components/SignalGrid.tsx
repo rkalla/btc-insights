@@ -1040,9 +1040,10 @@ export function SignalGrid({
                       >
                         Formula
                       </p>
-                      <code
-                        className="font-mono-tabular mt-1 block overflow-x-auto rounded-lg border px-2.5 py-1.5 text-[11px]"
+                      <div
+                        className="mt-1 overflow-x-auto rounded-lg border px-2.5 py-1.5"
                         tabIndex={0}
+                        role="group"
                         aria-label={`${meta.name} formula`}
                         style={{
                           backgroundColor: "var(--bg-surface)",
@@ -1050,8 +1051,10 @@ export function SignalGrid({
                           color: "var(--accent-brand)",
                         }}
                       >
-                        {meta.formula}
-                      </code>
+                        <code className="font-mono-tabular block text-[11px]">
+                          {meta.formula}
+                        </code>
+                      </div>
                     </div>
 
                     <CalibrationDetails modelId={meta.id} models={models} />
