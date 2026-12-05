@@ -621,6 +621,8 @@ export async function fetchCoinMetricsDailySince(
   const base = (
     env.coinMetricsBaseUrl || "https://community-api.coinmetrics.io"
   ).replace(/\/+$/, "");
+  const expectedOrigin = new URL(base).origin;
+  const MAX_COINMETRICS_PAGES = 50;
   const sleepImpl = deps.sleepImpl ?? defaultSleep;
 
   const params = new URLSearchParams({
@@ -645,8 +647,25 @@ export async function fetchCoinMetricsDailySince(
       throw new Error("Unexpected Coin Metrics response shape");
     }
     rawRows.push(...payload.data);
-    nextUrl = payload.next_page_url ?? null;
     page += 1;
+
+    const rawNext = payload.next_page_url ?? null;
+    if (rawNext) {
+      if (page >= MAX_COINMETRICS_PAGES) {
+        throw new Error(
+          `Coin Metrics pagination exceeded ${MAX_COINMETRICS_PAGES} pages`,
+        );
+      }
+      const parsedNext = new URL(rawNext, base);
+      if (parsedNext.origin !== expectedOrigin) {
+        throw new Error(
+          `Refusing cross-origin Coin Metrics next_page_url: ${parsedNext.origin}`,
+        );
+      }
+      nextUrl = parsedNext.toString();
+    } else {
+      nextUrl = null;
+    }
   }
 
   const out: CoinMetricsDailyBar[] = [];

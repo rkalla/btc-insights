@@ -9,6 +9,7 @@ import type {
 } from "../shared/types.ts";
 import { runDailyWorker } from "./daily.ts";
 import { runLiveWorker } from "./live.ts";
+import { LockContentionError } from "./vendors.ts";
 
 export interface SeedDataset {
   btc: BtcDailySeedRow[];
@@ -90,6 +91,10 @@ const isDirectRun =
 
 if (isDirectRun) {
   main().catch((err) => {
+    if (err instanceof LockContentionError) {
+      console.warn(`btc-insights worker: ${err.message}`);
+      process.exit(0);
+    }
     console.error(err);
     process.exit(1);
   });
