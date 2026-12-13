@@ -775,6 +775,100 @@ describe("runTrafficJob filesystem & atomic .json/.gz pipeline", () => {
       const dec3 = doc2.daily.find((d) => d.bucket === "2026-12-03");
       assert.ok(dec3);
       assert.equal(dec3.feedHits, 1);
+      // Breakdowns & statusCodesAll must preserve rotated-out Dec 3 feed hit & 2xx count!
+      assert.ok(
+        doc2.feedBreakdown.some(
+          (f) => f.key === "/data/live.json" && f.count === 1,
+        ),
+      );
+      assert.equal(doc2.statusCodesAll.s2xx, 3);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("persists 30d topPages, topReferrers, feedBreakdown, and all-time statusCodesAll across 14d+ nginx logrotate", async () => {
+    const base = mkdtempSync(join(tmpdir(), "btc-traffic-retention-"));
+    const logDir = join(base, "nginx");
+    const dataDir = join(base, "data");
+    const stateDir = join(base, "state");
+
+    try {
+      const fs = await import("node:fs");
+      fs.mkdirSync(logDir, { recursive: true });
+
+      // Day 1 (Nov 15): traffic that will later be rotated out (>14d old, still within 30d of Dec 5).
+      writeFileSync(
+        join(logDir, "access.log"),
+        [
+          makeLogLine({
+            stamp: "15/Nov/2026:10:00:00 +0000",
+            path: "/insights",
+            referer: "https://news.ycombinator.com/item?id=12345",
+            xff: "203.0.113.55",
+          }),
+          makeLogLine({
+            stamp: "15/Nov/2026:10:05:00 +0000",
+            path: "/llms.txt",
+            ua: "ClaudeBot/1.0",
+            xff: "198.51.100.77",
+          }),
+          makeLogLine({
+            stamp: "15/Nov/2026:10:06:00 +0000",
+            path: "/.env",
+            status: 403,
+            ua: "curl/8.5.0",
+            xff: "192.0.2.99",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      await runTrafficJob({
+        dataDir,
+        stateDir,
+        logDir,
+        now: new Date("2026-11-15T12:00:00Z"),
+      });
+
+      // 20 days later (Dec 5): Nov 15 log was rotated out by nginx (14d retention); only Dec 5 log remains.
+      writeFileSync(
+        join(logDir, "access.log"),
+        [
+          makeLogLine({
+            stamp: "05/Dec/2026:11:00:00 +0000",
+            path: "/",
+            referer: "https://github.com/rkalla/btc-insights",
+            xff: "203.0.113.88",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const docAfterRotation = await runTrafficJob({
+        dataDir,
+        stateDir,
+        logDir,
+        now: new Date("2026-12-05T12:00:00Z"),
+      });
+
+      // All 30d breakdowns must include BOTH rotated-out Nov 15 AND active Dec 5.
+      const pages = Object.fromEntries(docAfterRotation.topPages.map((p) => [p.key, p.count]));
+      const refs = Object.fromEntries(docAfterRotation.topReferrers.map((r) => [r.key, r.count]));
+      const feeds = Object.fromEntries(docAfterRotation.feedBreakdown.map((f) => [f.key, f.count]));
+
+      assert.equal(pages["/insights"], 1);
+      assert.equal(pages["/llms.txt"], 1);
+      assert.equal(pages["/"], 1);
+      assert.equal(refs["news.ycombinator.com"], 1);
+      assert.equal(refs["github.com"], 1);
+      assert.equal(feeds["/llms.txt"], 1);
+      assert.equal(docAfterRotation.statusCodesAll.s2xx, 3);
+      assert.equal(docAfterRotation.statusCodesAll.s4xx, 1);
+
+      // Zero-PII invariant must hold on traffic-history.json too.
+      const historyRaw = readFileSync(join(stateDir, "traffic-history.json"), "utf8");
+      assert.equal(/\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(historyRaw), false);
+      assert.equal(historyRaw.includes("item?id=12345"), false);
+      assert.equal(historyRaw.includes("ClaudeBot"), false);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

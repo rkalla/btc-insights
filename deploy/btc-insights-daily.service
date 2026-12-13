@@ -2,6 +2,8 @@
 Description=Update BTC Insights daily history, models, and backtests
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=180
+StartLimitBurst=2
 
 [Service]
 Type=oneshot

@@ -27,11 +27,17 @@ import {
   type ISODate,
   type ISOTimestamp,
   type LiveDocument,
+  type ModelsDocument,
   type SummaryDocument,
 } from "../shared/types.ts";
 import {
+  COMEX_GOLD_SETTLEMENT_UTC_SUFFIX,
   DAILY_SNAPSHOT_VERSION,
   buildDailyArtifacts,
+  formatLlmsTxt,
+  isUsableLiveDocument,
+  isUsableModelsDocument,
+  isValidPersistedDailyRows,
   type DailySnapshotState,
 } from "./daily.ts";
 import { loadSeedDataset, type WorkerRunOptions } from "./run.ts";
@@ -408,20 +414,15 @@ function parseTimestampMs(ts: string | undefined): number {
   return Date.parse(ts);
 }
 
-function isUsableLiveDocument(value: unknown): value is LiveDocument {
-  if (!value || typeof value !== "object") return false;
-  const d = value as Record<string, unknown>;
-  const spot = d.spot as Record<string, unknown> | undefined;
-  const blockHeight = d.blockHeight as Record<string, unknown> | undefined;
-  const gold = d.gold as Record<string, unknown> | undefined;
-  const asOf = d.asOf as Record<string, unknown> | undefined;
-  return (
-    d.schemaVersion === 2 &&
-    Boolean(spot && typeof spot.priceUsd === "number" && Number.isFinite(spot.priceUsd) && spot.priceUsd > 0) &&
-    Boolean(blockHeight && typeof blockHeight.height === "number" && Number.isFinite(blockHeight.height) && blockHeight.height > 0) &&
-    Boolean(gold && typeof gold.priceUsd === "number" && Number.isFinite(gold.priceUsd) && gold.priceUsd > 0 && typeof gold.sourceDate === "string") &&
-    Boolean(asOf && typeof asOf.btcSpot === "string" && typeof asOf.blockHeight === "string" && typeof asOf.gold === "string")
-  );
+const SUSTAINED_LIVE_OUTAGE_THRESHOLD = 3;
+const SUSTAINED_LIVE_OUTAGE_MS = 15 * 60_000;
+
+export interface LiveHealthState {
+  consecutiveOutages: number;
+  firstOutageAt: ISOTimestamp | null;
+  lastFailureAt: ISOTimestamp | null;
+  lastSuccessAt: ISOTimestamp | null;
+  lastError: string | null;
 }
 
 export async function runLiveWorker(
@@ -430,10 +431,11 @@ export async function runLiveWorker(
     vendorDeps?: VendorDeps;
     env?: VendorEnvConfig;
     seedDir?: string;
+    siteDir?: string;
     nowIso?: string;
   } = {},
 ): Promise<{
-  status: "updated" | "preserved-on-outage";
+  status: "updated" | "preserved-on-outage" | "sustained-outage";
   spotPriceUsd: number;
   spotSource: string;
   compositeScore: number;
@@ -443,25 +445,52 @@ export async function runLiveWorker(
     const generatedAt = deps.nowIso ?? new Date().toISOString();
     const liveDate: ISODate = generatedAt.slice(0, 10);
     const snapshotPath = resolve(options.stateDir, "daily-snapshot.json");
+    const rowsCachePath = resolve(options.stateDir, "daily-rows.json");
+    const healthPath = resolve(options.stateDir, "live-health.json");
     const rawSnapshot = readJsonIfExists<unknown>(snapshotPath);
 
     let snapshot: DailySnapshotState;
+    let rebuiltModels: ModelsDocument | null = null;
     if (isValidDailySnapshot(rawSnapshot)) {
       snapshot = rawSnapshot;
     } else {
-      if (rawSnapshot !== null) {
-        console.warn(
-          "[live] daily-snapshot.json version mismatch or malformed; rebuilding from seed dataset.",
-        );
-      }
       const seed = loadSeedDataset(deps.seedDir);
-      const built = buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
-      snapshot = built.snapshot;
+      const cachedRows = options.seedOnly
+        ? null
+        : readJsonIfExists<unknown>(rowsCachePath);
+      if (isValidPersistedDailyRows(cachedRows, seed)) {
+        if (rawSnapshot !== null) {
+          console.warn(
+            "[live] daily-snapshot.json version mismatch or malformed; rebuilding from state/daily-rows.json.",
+          );
+        }
+        const built = buildDailyArtifacts(
+          cachedRows.btc,
+          cachedRows.gold,
+          generatedAt,
+        );
+        snapshot = built.snapshot;
+        rebuiltModels = built.models;
+      } else {
+        if (rawSnapshot !== null) {
+          console.warn(
+            "[live] daily-snapshot.json version mismatch or malformed; rebuilding from seed dataset.",
+          );
+        }
+        const built = buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
+        snapshot = built.snapshot;
+        rebuiltModels = built.models;
+      }
       writeAtomicJson(snapshotPath, snapshot);
     }
 
     const livePath = resolve(options.dataDir, "live.json");
     const summaryPath = resolve(options.dataDir, "summary.json");
+    const modelsPath = resolve(options.dataDir, "models.json");
+    const siteDir =
+      deps.siteDir ?? process.env.SITE_DIR ?? resolve(options.dataDir, "..");
+    const llmsPath = resolve(siteDir, "llms.txt");
+
     const rawExistingLive = options.seedOnly
       ? null
       : readJsonIfExists<unknown>(livePath);
@@ -491,28 +520,29 @@ export async function runLiveWorker(
     let spotFailed = false;
     let blockFailed = false;
     let goldFailed = false;
+    const failureReasons: string[] = [];
 
     if (!options.seedOnly) {
       const [s, b, g] = await Promise.all([
         fetchLiveBtcSpot(env, vendorDeps).catch((err) => {
           spotFailed = true;
-          console.warn(
-            `[live] BTC spot failover exhausted: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          const msg = err instanceof Error ? err.message : String(err);
+          failureReasons.push(`spot: ${msg}`);
+          console.warn(`[live] BTC spot failover exhausted: ${msg}`);
           return null;
         }),
         fetchMempoolBlockHeight(vendorDeps).catch((err) => {
           blockFailed = true;
-          console.warn(
-            `[live] mempool.space height failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          const msg = err instanceof Error ? err.message : String(err);
+          failureReasons.push(`blockHeight: ${msg}`);
+          console.warn(`[live] mempool.space height failed: ${msg}`);
           return null;
         }),
         fetchLiveGoldQuote(env, vendorDeps).catch((err) => {
           goldFailed = true;
-          console.warn(
-            `[live] GOLD_QUOTE_URL failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          const msg = err instanceof Error ? err.message : String(err);
+          failureReasons.push(`gold: ${msg}`);
+          console.warn(`[live] GOLD_QUOTE_URL failed: ${msg}`);
           return null;
         }),
       ]);
@@ -520,21 +550,104 @@ export async function runLiveWorker(
       blockRes = b;
       goldRes = g;
 
-      // Full vendor outage guard: preserve existing valid live.json/summary.json untouched.
+      // Full vendor outage guard: preserve existing valid live.json/summary.json on brief blips,
+      // but explicitly mark stale=true and report sustained-outage once outages persist.
       const goldAttempted = hasGoldQuoteUrl;
       const allAttemptedFailed =
         spotFailed && blockFailed && (!goldAttempted || goldFailed);
       if (allAttemptedFailed && existingLive && existsSync(summaryPath)) {
-        console.warn(
-          "[live] All live vendors failed; preserving existing live.json and summary.json untouched.",
+        const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
+        const consecutiveOutages = (priorHealth?.consecutiveOutages ?? 0) + 1;
+        const firstOutageAt = priorHealth?.firstOutageAt ?? generatedAt;
+        const firstOutageMs = parseTimestampMs(firstOutageAt);
+        const nowMs = parseTimestampMs(generatedAt);
+        const outageDurationMs =
+          Number.isFinite(firstOutageMs) && Number.isFinite(nowMs)
+            ? nowMs - firstOutageMs
+            : 0;
+        const isSustained =
+          consecutiveOutages >= SUSTAINED_LIVE_OUTAGE_THRESHOLD ||
+          outageDurationMs >= SUSTAINED_LIVE_OUTAGE_MS;
+
+        writeAtomicJson(healthPath, {
+          consecutiveOutages,
+          firstOutageAt,
+          lastFailureAt: generatedAt,
+          lastSuccessAt: priorHealth?.lastSuccessAt ?? null,
+          lastError: failureReasons.join("; ") || "All live vendors failed",
+        } satisfies LiveHealthState);
+
+        if (!isSustained) {
+          console.warn(
+            "[live] All live vendors failed; preserving existing live.json and summary.json untouched.",
+          );
+          return {
+            status: "preserved-on-outage",
+            spotPriceUsd: existingLive.spot.priceUsd,
+            spotSource: existingLive.spot.source,
+            compositeScore: existingLive.composite.score,
+            zoneLabel: existingLive.composite.zoneLabel,
+          };
+        }
+
+        const staleLive: LiveDocument = {
+          ...existingLive,
+          generatedAt,
+          spot: {
+            ...existingLive.spot,
+            stale: true,
+          },
+          blockHeight: {
+            ...existingLive.blockHeight,
+            stale: true,
+          },
+          gold: {
+            ...existingLive.gold,
+            filled: existingLive.gold.sourceDate !== liveDate,
+            stale:
+              hasGoldQuoteUrl ||
+              diffDays(liveDate, existingLive.gold.sourceDate) > 10,
+          },
+        };
+        writeAtomicFileWithGzip(livePath, JSON.stringify(staleLive));
+        console.error(
+          JSON.stringify({
+            level: "error",
+            worker: "live",
+            event: "sustained-vendor-outage",
+            consecutiveOutages,
+            firstOutageAt,
+            generatedAt,
+            errors: failureReasons,
+          }),
         );
         return {
-          status: "preserved-on-outage",
-          spotPriceUsd: existingLive.spot.priceUsd,
-          spotSource: existingLive.spot.source,
-          compositeScore: existingLive.composite.score,
-          zoneLabel: existingLive.composite.zoneLabel,
+          status: "sustained-outage",
+          spotPriceUsd: staleLive.spot.priceUsd,
+          spotSource: staleLive.spot.source,
+          compositeScore: staleLive.composite.score,
+          zoneLabel: staleLive.composite.zoneLabel,
         };
+      }
+
+      // Reset consecutive outage counter when at least one vendor succeeded.
+      const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
+      if (priorHealth && priorHealth.consecutiveOutages > 0) {
+        writeAtomicJson(healthPath, {
+          consecutiveOutages: 0,
+          firstOutageAt: null,
+          lastFailureAt: priorHealth.lastFailureAt,
+          lastSuccessAt: generatedAt,
+          lastError: null,
+        } satisfies LiveHealthState);
+      } else if (!priorHealth) {
+        writeAtomicJson(healthPath, {
+          consecutiveOutages: 0,
+          firstOutageAt: null,
+          lastFailureAt: null,
+          lastSuccessAt: generatedAt,
+          lastError: null,
+        } satisfies LiveHealthState);
       }
     }
 
@@ -598,15 +711,15 @@ export async function runLiveWorker(
         : snapshot.onchainDailyAsOf;
 
     // Gold fallback: prefer newer sourceDate (never freeze on an older gold date),
-    // keeping price, filled, sourceDate, source, and asOf coupled to the winning source.
-    const snapshotGoldAsOf = `${snapshot.latestGold.sourceDate}T21:00:00.000Z`;
+    // keeping price, sourceDate, source, and asOf coupled to the winning source.
+    // Daily COMEX closes use the canonical 21:00 UTC settlement suffix.
+    const snapshotGoldAsOf = `${snapshot.latestGold.sourceDate}${COMEX_GOLD_SETTLEMENT_UTC_SUFFIX}`;
     const snapshotGoldMs = parseTimestampMs(snapshotGoldAsOf);
     const existingGoldMs = parseTimestampMs(existingLive?.asOf.gold);
     const useExistingGold =
       existingLive !== null &&
       (existingLive.gold.sourceDate > snapshot.latestGold.sourceDate ||
         (existingLive.gold.sourceDate === snapshot.latestGold.sourceDate &&
-          !(existingLive.gold.filled && !snapshot.latestGold.filled) &&
           Number.isFinite(existingGoldMs) &&
           (!Number.isFinite(snapshotGoldMs) || existingGoldMs > snapshotGoldMs)));
 
@@ -615,16 +728,14 @@ export async function runLiveWorker(
       : useExistingGold
         ? existingLive.gold.priceUsd
         : snapshot.latestGold.closeUsd;
-    const goldFilled = goldRes
-      ? false
-      : useExistingGold
-        ? existingLive.gold.filled
-        : snapshot.latestGold.filled;
     const goldSourceDate = goldRes
       ? goldRes.sourceDate
       : useExistingGold
         ? existingLive.gold.sourceDate
         : snapshot.latestGold.sourceDate;
+    // Honest carry-forward flag: gold is filled whenever sourceDate lags the current UTC date
+    // (e.g. weekends, market holidays, or prior-day COMEX settlement).
+    const goldFilled = goldSourceDate !== liveDate;
     const goldSource = goldRes
       ? goldRes.source
       : useExistingGold
@@ -669,6 +780,22 @@ export async function runLiveWorker(
 
     writeAtomicFileWithGzip(livePath, JSON.stringify(live));
     writeAtomicFileWithGzip(summaryPath, JSON.stringify(summary));
+
+    // Refresh /llms.txt on every live run using cached models.json structural benchmarks
+    // so /llms.txt stays strictly in sync with live.json & summary.json.
+    const rawModels = readJsonIfExists<unknown>(modelsPath);
+    const modelsForLlms = isUsableModelsDocument(rawModels)
+      ? rawModels
+      : rebuiltModels;
+    if (modelsForLlms) {
+      const llmsTxt = formatLlmsTxt({
+        asOfDate: live.asOf.btcSpot.slice(0, 10),
+        generatedAt,
+        live,
+        models: modelsForLlms,
+      });
+      writeAtomicFileWithGzip(llmsPath, llmsTxt);
+    }
 
     return {
       status: "updated",

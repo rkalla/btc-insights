@@ -1,8 +1,10 @@
 [Unit]
-Description=Run BTC Insights daily pipeline at 00:15 UTC
+Description=Run BTC Insights daily pipeline at 03:30, 06:30, and 12:30 UTC
 
 [Timer]
-OnCalendar=*-*-* 00:15:00 UTC
+OnCalendar=*-*-* 03:30:00 UTC
+OnCalendar=*-*-* 06:30:00 UTC
+OnCalendar=*-*-* 12:30:00 UTC
 Persistent=true
 
 [Install]

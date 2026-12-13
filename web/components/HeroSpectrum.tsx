@@ -406,7 +406,10 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
 
         {/* 2. ATH Drawdown */}
-        <div className="btc-inset rounded-xl p-3.5">
+        <div
+          className="btc-inset rounded-xl p-3.5"
+          title={`Measured from the ${formatUsd(live.cyclePhase.cycleAthPrice)} daily-close ATH on ${live.cyclePhase.cycleAthDate} (Coin Metrics UTC daily close; intraday exchange wicks may be higher)`}
+        >
           <div className="flex items-center justify-between gap-2">
             <span
               className="font-mono-tabular text-[11px] uppercase tracking-wider"
@@ -418,7 +421,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               className="font-mono-tabular text-[10px]"
               style={{ color: "var(--text-dim)" }}
             >
-              {athMonthYear} Peak
+              {athMonthYear} Daily Close
             </span>
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
@@ -440,14 +443,14 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               className="font-mono-tabular text-xs"
               style={{ color: "var(--text-muted)" }}
             >
-              off {athCompact} ATH
+              off {athCompact} daily-close ATH
             </span>
           </div>
           <p
             className="font-mono-tabular mt-1 text-[11px]"
             style={{ color: "var(--text-dim)" }}
           >
-            {athMonthYear} {athCompact} · {live.cyclePhase.daysSinceAth}d elapsed
+            {athMonthYear} {athCompact} close · {live.cyclePhase.daysSinceAth}d elapsed
           </p>
         </div>
 

@@ -375,6 +375,11 @@ export interface ModelsDocument {
 export interface FeedTimestamps {
   btcSpot: ISOTimestamp;
   blockHeight: ISOTimestamp;
+  /**
+   * Gold quote timestamp. For daily COMEX GC=F settlements, uses the canonical
+   * `<sourceDate>T21:00:00.000Z` convention (17:00 EDT / 16:00 EST close).
+   * When GOLD_QUOTE_URL is configured, uses the live quote fetch UTC timestamp.
+   */
   gold: ISOTimestamp;
   onchainDaily: ISOTimestamp;
 }

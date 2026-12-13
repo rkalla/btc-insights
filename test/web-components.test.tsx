@@ -107,6 +107,58 @@ describe("Header component rendering", () => {
     );
     assert.ok(staleByFlag.includes('data-testid="stale-badge"'));
   });
+
+  test("warns when onchainDaily > 48h, gold.stale, or blockHeight.stale even if spot is fresh", () => {
+    const staleOnchain = renderToStaticMarkup(
+      <Header
+        activeRoute="dashboard"
+        theme="dark"
+        onToggleTheme={() => {}}
+        live={{
+          ...live,
+          asOf: {
+            ...live.asOf,
+            btcSpot: "2026-12-15T12:00:00.000Z",
+            onchainDaily: "2026-12-12T23:59:59.000Z",
+          },
+          spot: { ...live.spot, stale: false },
+          blockHeight: { ...live.blockHeight, stale: false },
+          gold: { ...live.gold, stale: false },
+        }}
+        nowMs={Date.parse("2026-12-15T12:05:00.000Z")}
+      />,
+    );
+    assert.ok(staleOnchain.includes('data-testid="stale-badge"'));
+    assert.ok(staleOnchain.includes("Daily &gt;48h"));
+
+    const staleGold = renderToStaticMarkup(
+      <Header
+        activeRoute="dashboard"
+        theme="dark"
+        onToggleTheme={() => {}}
+        live={{
+          ...live,
+          gold: { ...live.gold, stale: true },
+        }}
+        nowMs={Date.parse("2026-12-05T13:05:00.000Z")}
+      />,
+    );
+    assert.ok(staleGold.includes('data-testid="stale-badge"'));
+
+    const staleBlock = renderToStaticMarkup(
+      <Header
+        activeRoute="dashboard"
+        theme="dark"
+        onToggleTheme={() => {}}
+        live={{
+          ...live,
+          blockHeight: { ...live.blockHeight, stale: true },
+        }}
+        nowMs={Date.parse("2026-12-05T13:05:00.000Z")}
+      />,
+    );
+    assert.ok(staleBlock.includes('data-testid="stale-badge"'));
+  });
 });
 
 describe("HeroSpectrum component rendering", () => {
@@ -129,6 +181,7 @@ describe("HeroSpectrum component rendering", () => {
     assert.ok(html.includes('data-testid="telemetry-spot-price"'));
     assert.ok(html.includes('data-testid="telemetry-24h-delta"'));
     assert.ok(html.includes('data-testid="telemetry-ath-drawdown"'));
+    assert.ok(html.includes("daily-close ATH"));
     assert.ok(html.includes('data-testid="telemetry-consensus-pill"'));
     assert.ok(html.includes('data-testid="telemetry-cycle-badge"'));
     assert.ok(html.includes(`Cycle ${live.cyclePhase.currentCycle}`));

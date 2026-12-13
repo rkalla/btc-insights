@@ -139,8 +139,17 @@ export interface TrafficClassification {
   canonicalPath: string | null;
 }
 
+export interface TrafficDailyBreakdown {
+  date: string; // YYYY-MM-DD (UTC)
+  pages: Record<string, number>;
+  referrers: Record<string, number>;
+  feeds: Record<string, number>;
+  statusCodes: TrafficStatusCounts;
+}
+
 export interface RollupOptions {
   priorDaily?: readonly TrafficBucket[];
+  priorDailyBreakdowns?: readonly TrafficDailyBreakdown[];
   selfHosts?: Iterable<string>;
 }
 
@@ -154,7 +163,18 @@ export interface TrafficJobOptions {
 interface TrafficHistoryState {
   schemaVersion: 2;
   daily: TrafficBucket[];
+  dailyBreakdowns?: TrafficDailyBreakdown[];
 }
+
+interface MutableDailyBreakdown {
+  pages: Map<string, number>;
+  referrers: Map<string, number>;
+  feeds: Map<string, number>;
+  statusCodes: TrafficStatusCounts;
+}
+
+const DAILY_BREAKDOWN_KEY_CAP = 50;
+const DAILY_BREAKDOWN_RETENTION_DAYS = 35;
 
 interface MutableBucket {
   humans: number;
@@ -684,6 +704,102 @@ function toRankedList(
     .map(([key, count]) => ({ key, count }));
 }
 
+function createMutableDailyBreakdown(): MutableDailyBreakdown {
+  return {
+    pages: new Map<string, number>(),
+    referrers: new Map<string, number>(),
+    feeds: new Map<string, number>(),
+    statusCodes: createEmptyStatuses(),
+  };
+}
+
+function sanitizeCountRecord(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const entries: Array<[string, number]> = [];
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      typeof key === "string" &&
+      key.length > 0 &&
+      typeof val === "number" &&
+      Number.isFinite(val) &&
+      val > 0
+    ) {
+      entries.push([key, Math.round(val)]);
+    }
+  }
+  entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return Object.fromEntries(entries.slice(0, DAILY_BREAKDOWN_KEY_CAP));
+}
+
+function mapToCappedRecord(map: Map<string, number>): Record<string, number> {
+  return Object.fromEntries(
+    [...map.entries()]
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, DAILY_BREAKDOWN_KEY_CAP),
+  );
+}
+
+function mergeCountRecordsMax(
+  a: Readonly<Record<string, number>>,
+  b: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const merged = new Map<string, number>();
+  for (const [k, v] of Object.entries(a)) {
+    if (v > 0) merged.set(k, v);
+  }
+  for (const [k, v] of Object.entries(b)) {
+    if (v > 0) merged.set(k, Math.max(merged.get(k) ?? 0, v));
+  }
+  return mapToCappedRecord(merged);
+}
+
+function addRecordIntoMap(
+  target: Map<string, number>,
+  source: Readonly<Record<string, number>>,
+): void {
+  for (const [k, v] of Object.entries(source)) {
+    if (v > 0) target.set(k, (target.get(k) ?? 0) + v);
+  }
+}
+
+function addStatusCounts(
+  target: TrafficStatusCounts,
+  source: TrafficStatusCounts,
+): void {
+  target.s2xx += source.s2xx;
+  target.s3xx += source.s3xx;
+  target.s4xx += source.s4xx;
+  target.s5xx += source.s5xx;
+}
+
+function isValidPriorDailyBreakdown(
+  item: unknown,
+): item is TrafficDailyBreakdown {
+  if (!item || typeof item !== "object") return false;
+  const b = item as Partial<TrafficDailyBreakdown>;
+  const sc = b.statusCodes as Partial<TrafficStatusCounts> | undefined;
+  return (
+    typeof b.date === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(b.date) &&
+    Boolean(
+      sc &&
+        typeof sc.s2xx === "number" &&
+        Number.isFinite(sc.s2xx) &&
+        sc.s2xx >= 0 &&
+        typeof sc.s3xx === "number" &&
+        Number.isFinite(sc.s3xx) &&
+        sc.s3xx >= 0 &&
+        typeof sc.s4xx === "number" &&
+        Number.isFinite(sc.s4xx) &&
+        sc.s4xx >= 0 &&
+        typeof sc.s5xx === "number" &&
+        Number.isFinite(sc.s5xx) &&
+        sc.s5xx >= 0,
+    )
+  );
+}
+
 function isValidPriorBucket(item: unknown): item is TrafficBucket {
   if (!item || typeof item !== "object") return false;
   const b = item as Partial<TrafficBucket>;
@@ -749,6 +865,9 @@ function createTrafficRollupAccumulator(
   const todayKey = utcDateKey(now);
   const todayUtcStartMs = Date.parse(`${todayKey}T00:00:00Z`);
   const window30StartKey = utcDateKey(new Date(todayUtcStartMs - 29 * DAY_MS));
+  const breakdownRetentionStartKey = utcDateKey(
+    new Date(todayUtcStartMs - (DAILY_BREAKDOWN_RETENTION_DAYS - 1) * DAY_MS),
+  );
 
   const extraSelfHosts = new Set<string>();
   if (options.selfHosts) {
@@ -760,17 +879,22 @@ function createTrafficRollupAccumulator(
 
   const hourlyMap = new Map<string, MutableBucket>();
   const dailyMap = new Map<string, MutableBucket>();
+  const dailyBreakdownMap = new Map<string, MutableDailyBreakdown>();
   const uniques24h = new Set<string>();
   const uniques30d = new Set<string>();
 
-  const pageCounts = new Map<string, number>();
-  const referrerCounts = new Map<string, number>();
-  const feedCounts = new Map<string, number>();
-
   const statusCodes24h = createEmptyStatuses();
-  const statusCodesAll = createEmptyStatuses();
 
   let earliestLogDate: string | null = null;
+
+  function getOrCreateDayBreakdown(dateKey: string): MutableDailyBreakdown {
+    let entry = dailyBreakdownMap.get(dateKey);
+    if (!entry) {
+      entry = createMutableDailyBreakdown();
+      dailyBreakdownMap.set(dateKey, entry);
+    }
+    return entry;
+  }
 
   function addLine(rawLine: string): void {
     const entry = parseNginxLogLine(rawLine);
@@ -785,7 +909,8 @@ function createTrafficRollupAccumulator(
     const in24h = tsMs >= window24StartMs && tsMs < window24EndExclusiveMs;
     const in30d = dateKey >= window30StartKey && dateKey <= todayKey;
 
-    recordStatus(statusCodesAll, entry.status);
+    const dayBreakdown = getOrCreateDayBreakdown(dateKey);
+    recordStatus(dayBreakdown.statusCodes, entry.status);
     if (in24h) {
       recordStatus(statusCodes24h, entry.status);
     }
@@ -838,11 +963,11 @@ function createTrafficRollupAccumulator(
     }
 
     if (classification.canonicalPath) {
-      incrementMap(pageCounts, classification.canonicalPath);
+      incrementMap(dayBreakdown.pages, classification.canonicalPath);
     }
 
     if (classification.category === "feed" && classification.canonicalPath) {
-      incrementMap(feedCounts, classification.canonicalPath);
+      incrementMap(dayBreakdown.feeds, classification.canonicalPath);
     }
 
     if (classification.category === "human") {
@@ -856,11 +981,14 @@ function createTrafficRollupAccumulator(
         if (normalizedHost) entrySelfHosts.add(normalizedHost);
       }
       const refDomain = extractReferrerDomain(entry.referer, entrySelfHosts);
-      incrementMap(referrerCounts, refDomain);
+      incrementMap(dayBreakdown.referrers, refDomain);
     }
   }
 
-  function finalize(): TrafficDocument {
+  function finalize(): {
+    doc: TrafficDocument;
+    dailyBreakdowns: TrafficDailyBreakdown[];
+  } {
     // Build exact 24 contiguous UTC hourly buckets ending at current UTC hour.
     const windowHours24: TrafficBucket[] = [];
     let humans24h = 0;
@@ -984,7 +1112,106 @@ function createTrafficRollupAccumulator(
       }
     }
 
+    // Merge per-day zero-PII breakdowns so topPages/topReferrers/feedBreakdown
+    // retain the full trailing 30d window and statusCodesAll survives nginx logrotate.
+    const priorBreakdownByDate = new Map<string, TrafficDailyBreakdown>();
+    if (options.priorDailyBreakdowns) {
+      for (const item of options.priorDailyBreakdowns) {
+        if (isValidPriorDailyBreakdown(item)) {
+          priorBreakdownByDate.set(item.date, {
+            date: item.date,
+            pages: sanitizeCountRecord(item.pages),
+            referrers: sanitizeCountRecord(item.referrers),
+            feeds: sanitizeCountRecord(item.feeds),
+            statusCodes: {
+              s2xx: Math.round(item.statusCodes.s2xx),
+              s3xx: Math.round(item.statusCodes.s3xx),
+              s4xx: Math.round(item.statusCodes.s4xx),
+              s5xx: Math.round(item.statusCodes.s5xx),
+            },
+          });
+        }
+      }
+    }
+
+    const allBreakdownDates = new Set<string>([
+      ...dailyBreakdownMap.keys(),
+      ...priorBreakdownByDate.keys(),
+    ]);
+    const mergedBreakdowns: TrafficDailyBreakdown[] = [];
+    const pageCounts30d = new Map<string, number>();
+    const referrerCounts30d = new Map<string, number>();
+    const feedCounts30d = new Map<string, number>();
+    const statusCodesAll = createEmptyStatuses();
+
+    for (const dateKey of [...allBreakdownDates].sort()) {
+      const currentRaw = dailyBreakdownMap.get(dateKey);
+      const current: TrafficDailyBreakdown | undefined = currentRaw
+        ? {
+            date: dateKey,
+            pages: mapToCappedRecord(currentRaw.pages),
+            referrers: mapToCappedRecord(currentRaw.referrers),
+            feeds: mapToCappedRecord(currentRaw.feeds),
+            statusCodes: { ...currentRaw.statusCodes },
+          }
+        : undefined;
+      const prior = priorBreakdownByDate.get(dateKey);
+
+      let resolved: TrafficDailyBreakdown;
+      if (earliestLogDate !== null && dateKey < earliestLogDate && prior) {
+        resolved = prior;
+      } else if (
+        earliestLogDate !== null &&
+        dateKey === earliestLogDate &&
+        prior &&
+        current
+      ) {
+        resolved = {
+          date: dateKey,
+          pages: mergeCountRecordsMax(prior.pages, current.pages),
+          referrers: mergeCountRecordsMax(prior.referrers, current.referrers),
+          feeds: mergeCountRecordsMax(prior.feeds, current.feeds),
+          statusCodes: {
+            s2xx: Math.max(prior.statusCodes.s2xx, current.statusCodes.s2xx),
+            s3xx: Math.max(prior.statusCodes.s3xx, current.statusCodes.s3xx),
+            s4xx: Math.max(prior.statusCodes.s4xx, current.statusCodes.s4xx),
+            s5xx: Math.max(prior.statusCodes.s5xx, current.statusCodes.s5xx),
+          },
+        };
+      } else if (current) {
+        resolved = current;
+      } else if (prior) {
+        resolved = prior;
+      } else {
+        continue;
+      }
+
+      addStatusCounts(statusCodesAll, resolved.statusCodes);
+
+      if (dateKey >= window30StartKey && dateKey <= todayKey) {
+        addRecordIntoMap(pageCounts30d, resolved.pages);
+        addRecordIntoMap(referrerCounts30d, resolved.referrers);
+        addRecordIntoMap(feedCounts30d, resolved.feeds);
+      }
+
+      // Prune detailed page/referrer/feed maps older than 35d while keeping statusCodes.
+      mergedBreakdowns.push(
+        dateKey >= breakdownRetentionStartKey
+          ? resolved
+          : {
+              date: resolved.date,
+              pages: {},
+              referrers: {},
+              feeds: {},
+              statusCodes: resolved.statusCodes,
+            },
+      );
+    }
+
     // Compute trailing 30-day totals from daily buckets + deduplicated 30d unique set.
+    // Zero-PII invariant: we never persist IPs or visitor hashes across logrotate, so
+    // uniques30d deduplicates exactly across all active nginx logs while rotated archive
+    // days add their daily unique counts (an upper bound if repeat visitors span rotated days).
     let humans30d = 0;
     let aiAgents30d = 0;
     let searchBots30d = 0;
@@ -1014,7 +1241,7 @@ function createTrafficRollupAccumulator(
     for (const b of hourlyMap.values()) b.uniqueSet.clear();
     for (const b of dailyMap.values()) b.uniqueSet.clear();
 
-    return {
+    const doc: TrafficDocument = {
       schemaVersion: 2,
       generatedAt: now.toISOString(),
       zeroPii: true,
@@ -1036,12 +1263,14 @@ function createTrafficRollupAccumulator(
         blockedScanners: blockedScanners30d,
         feedHits: feedHits30d,
       },
-      topPages: toRankedList(pageCounts),
-      topReferrers: toRankedList(referrerCounts),
-      feedBreakdown: toRankedList(feedCounts, FEED_PATHS.size),
+      topPages: toRankedList(pageCounts30d),
+      topReferrers: toRankedList(referrerCounts30d),
+      feedBreakdown: toRankedList(feedCounts30d, FEED_PATHS.size),
       statusCodes24h,
       statusCodesAll,
     };
+
+    return { doc, dailyBreakdowns: mergedBreakdowns };
   }
 
   return { addLine, finalize };
@@ -1058,7 +1287,7 @@ export function rollupNginxLogs(
   for (const rawLine of lines) {
     acc.addLine(rawLine);
   }
-  return acc.finalize();
+  return acc.finalize().doc;
 }
 
 export async function rollupNginxLogsAsync(
@@ -1066,6 +1295,18 @@ export async function rollupNginxLogsAsync(
   now: Date = new Date(),
   options: RollupOptions = {},
 ): Promise<TrafficDocument> {
+  const acc = createTrafficRollupAccumulator(now, options);
+  for await (const rawLine of logInput) {
+    acc.addLine(rawLine);
+  }
+  return acc.finalize().doc;
+}
+
+async function rollupNginxLogsAsyncWithState(
+  logInput: AsyncIterable<string> | Iterable<string>,
+  now: Date = new Date(),
+  options: RollupOptions = {},
+): Promise<{ doc: TrafficDocument; dailyBreakdowns: TrafficDailyBreakdown[] }> {
   const acc = createTrafficRollupAccumulator(now, options);
   for await (const rawLine of logInput) {
     acc.addLine(rawLine);
@@ -1193,12 +1434,18 @@ export async function runTrafficJob(
       savedState?.schemaVersion === 2 && Array.isArray(savedState.daily)
         ? savedState.daily
         : [];
+    const priorDailyBreakdowns =
+      savedState?.schemaVersion === 2 &&
+      Array.isArray(savedState.dailyBreakdowns)
+        ? savedState.dailyBreakdowns
+        : [];
 
-    const doc = await rollupNginxLogsAsync(
+    const { doc, dailyBreakdowns } = await rollupNginxLogsAsyncWithState(
       iterNginxAccessLogLinesAsync(logDir),
       now,
       {
         priorDaily,
+        priorDailyBreakdowns,
       },
     );
 
@@ -1208,6 +1455,7 @@ export async function runTrafficJob(
     writeAtomicJson(historyPath, {
       schemaVersion: 2,
       daily: doc.daily,
+      dailyBreakdowns,
     } satisfies TrafficHistoryState);
 
     return doc;

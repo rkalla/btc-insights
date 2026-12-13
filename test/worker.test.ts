@@ -22,6 +22,7 @@ import type {
 } from "../shared/types.ts";
 import {
   DAILY_SNAPSHOT_VERSION,
+  backfillFilledGoldRows,
   mergeDailyRows,
   runDailyWorker,
   type PersistedDailyRows,
@@ -30,10 +31,14 @@ import { isValidDailySnapshot, runLiveWorker } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 import {
   LockContentionError,
+  computeRolling24hChangeFromCandles,
   fetchCoinMetricsDailySince,
+  fetchCoinbaseSpot,
+  fetchKrakenSpot,
   fetchLiveBtcSpot,
   fetchLiveGoldQuote,
   fetchYahooGoldDailySince,
+  isFinalizedYahooGoldBar,
   withLockfile,
 } from "../worker/vendors.ts";
 
@@ -452,19 +457,28 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const stateDir = join(root, "state");
     const seed = loadSeedDataset();
     const seedLastDate = seed.btc[seed.btc.length - 1].date;
-    const nextDay = addDays(seedLastDate, 1);
-    const dayAfter = addDays(seedLastDate, 2);
+    // Advance consecutively through the next weekday (Mon-Fri) so COMEX has a real trading close.
+    const pendingDays: string[] = [];
+    let cursor = addDays(seedLastDate, 1);
+    while (true) {
+      pendingDays.push(cursor);
+      const wd = new Date(`${cursor}T12:00:00Z`).getUTCDay();
+      if (wd >= 1 && wd <= 5) break;
+      cursor = addDays(cursor, 1);
+    }
+    const tradingDay = pendingDays[pendingDays.length - 1];
+    const dayAfterTrading = addDays(tradingDay, 1);
 
     // Day 1: seed daily + live run with GOLD_QUOTE_URL unset.
     await runDailyWorker(
       { mode: "daily", seedOnly: true, dataDir, stateDir },
-      { siteDir: root, nowIso: `${nextDay}T01:00:00.000Z` },
+      { siteDir: root, nowIso: `${pendingDays[0]}T01:00:00.000Z` },
     );
 
     const liveDay1Fetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinbase.com")) {
-        return jsonResponse({ last: "44100.00", open: "45000.00" });
+        return jsonResponse({ price: "44100.00", price_percentage_change_24h: "-2.0" });
       }
       if (url.includes("mempool.space")) {
         return new Response(String(seed.btc[seed.btc.length - 1].blockHeight + 20), { status: 200 });
@@ -476,8 +490,9 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       { mode: "live", seedOnly: false, dataDir, stateDir },
       {
         env: {}, // GOLD_QUOTE_URL unset
+        siteDir: root,
         vendorDeps: { fetchImpl: liveDay1Fetch, sleepImpl: noSleep, maxRetries: 0 },
-        nowIso: `${nextDay}T12:00:00.000Z`,
+        nowIso: `${pendingDays[0]}T12:00:00.000Z`,
       },
     );
 
@@ -485,20 +500,18 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(liveDay1.gold.sourceDate, seed.gold[seed.gold.length - 1].sourceDate);
     assert.equal(liveDay1.spot.priceUsd, 44_100);
 
-    // Day 2: daily appends nextDay with a newer gold close ($3,912.40).
-    const nextDayNoonSec = Math.floor(Date.parse(`${nextDay}T17:00:00Z`) / 1000);
+    // Day 2: daily appends through tradingDay with a newer finalized weekday gold close ($3,912.40).
+    const tradingDayNoonSec = Math.floor(Date.parse(`${tradingDay}T17:00:00Z`) / 1000);
     const dailyDay2Fetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinmetrics")) {
         return jsonResponse({
-          data: [
-            {
-              time: `${nextDay}T00:00:00.000000000Z`,
-              PriceUSD: "45800.0",
-              CapMVRVCur: "0.91",
-              BlkCnt: "144",
-            },
-          ],
+          data: pendingDays.map((d, idx) => ({
+            time: `${d}T00:00:00.000000000Z`,
+            PriceUSD: String(45_600 + idx * 100),
+            CapMVRVCur: "0.91",
+            BlkCnt: "144",
+          })),
         });
       }
       if (url.includes("yahoo.com")) {
@@ -506,7 +519,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           chart: {
             result: [
               {
-                timestamp: [nextDayNoonSec],
+                timestamp: [tradingDayNoonSec],
                 indicators: { quote: [{ close: [3912.4] }] },
               },
             ],
@@ -522,19 +535,19 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
         siteDir: root,
         env: {},
         vendorDeps: { fetchImpl: dailyDay2Fetch, sleepImpl: noSleep, maxRetries: 0 },
-        nowIso: `${dayAfter}T01:00:00.000Z`,
+        nowIso: `${dayAfterTrading}T06:30:00.000Z`,
       },
     );
-    assert.equal(dailyRes.appendedCount, 1);
+    assert.equal(dailyRes.appendedCount, pendingDays.length);
 
     // Day 2 live run (GOLD_QUOTE_URL still unset): must pick up newer snapshot gold!
     const liveDay2Fetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinbase.com")) {
-        return jsonResponse({ last: "46200.00", open: "45800.00" });
+        return jsonResponse({ price: "46200.00", price_percentage_change_24h: "0.87" });
       }
       if (url.includes("mempool.space")) {
-        return new Response(String(seed.btc[seed.btc.length - 1].blockHeight + 160), { status: 200 });
+        return new Response(String(seed.btc[seed.btc.length - 1].blockHeight + pendingDays.length * 144 + 16), { status: 200 });
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
@@ -543,26 +556,28 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       { mode: "live", seedOnly: false, dataDir, stateDir },
       {
         env: {},
+        siteDir: root,
         vendorDeps: { fetchImpl: liveDay2Fetch, sleepImpl: noSleep, maxRetries: 0 },
-        nowIso: `${dayAfter}T12:00:00.000Z`,
+        nowIso: `${dayAfterTrading}T12:00:00.000Z`,
       },
     );
 
     const liveDay2 = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
-    assert.equal(liveDay2.gold.sourceDate, nextDay);
+    assert.equal(liveDay2.gold.sourceDate, tradingDay);
     assert.equal(liveDay2.gold.priceUsd, 3912.4);
-    assert.equal(liveDay2.gold.filled, false);
+    // Honest carry-forward flag: goldSourceDate (tradingDay) !== liveDate (dayAfterTrading) -> filled=true.
+    assert.equal(liveDay2.gold.filled, true);
     assert.equal(liveDay2.gold.source, "comex-gc-f");
-    assert.equal(liveDay2.asOf.gold, `${nextDay}T21:00:00.000Z`);
+    assert.equal(liveDay2.asOf.gold, `${tradingDay}T21:00:00.000Z`);
     assert.equal(liveDay2.gold.stale, false);
 
-    // live --seed-only must ignore existingLive (46200 / coinbase) and use snapshot directly (45800 / seed-daily).
+    // live --seed-only must ignore existingLive (46200 / coinbase) and use snapshot directly (seed-daily).
     await runLiveWorker(
       { mode: "live", seedOnly: true, dataDir, stateDir },
-      { nowIso: `${dayAfter}T13:00:00.000Z` },
+      { siteDir: root, nowIso: `${dayAfterTrading}T13:00:00.000Z` },
     );
     const liveSeedOnly = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
-    assert.equal(liveSeedOnly.spot.priceUsd, 45_800);
+    assert.equal(liveSeedOnly.spot.priceUsd, 45_600 + (pendingDays.length - 1) * 100);
     assert.equal(liveSeedOnly.spot.source, "seed-daily");
     assert.equal(liveSeedOnly.blockHeight.source, "seed-daily");
     assert.equal(liveSeedOnly.gold.priceUsd, 3912.4);
@@ -592,7 +607,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const okFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinbase.com")) {
-        return jsonResponse({ last: "48000.00", open: "47000.00" });
+        return jsonResponse({ price: "48000.00", price_percentage_change_24h: "2.13" });
       }
       if (url.includes("mempool.space")) {
         return new Response(String(seedBlockHeight + 2000), { status: 200 });
@@ -604,6 +619,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       { mode: "live", seedOnly: false, dataDir, stateDir },
       {
         env: {},
+        siteDir: root,
         vendorDeps: { fetchImpl: okFetch, sleepImpl: noSleep, maxRetries: 0 },
         nowIso: `${fifteenDaysLater}T12:00:00.000Z`,
       },
@@ -620,7 +636,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const partialOutageFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinbase.com")) {
-        return jsonResponse({ last: "49000.00", open: "48000.00" });
+        return jsonResponse({ price: "49000.00", price_percentage_change_24h: "2.08" });
       }
       return new Response("down", { status: 503 });
     };
@@ -629,6 +645,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       { mode: "live", seedOnly: false, dataDir, stateDir },
       {
         env: {},
+        siteDir: root,
         vendorDeps: { fetchImpl: partialOutageFetch, sleepImpl: noSleep, maxRetries: 0 },
         nowIso: `${fifteenDaysLater}T12:05:00.000Z`,
       },
@@ -657,7 +674,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
         ),
       /All BTC spot vendors failed/,
     );
-    // 4 endpoints (Coinbase stats, Coinbase ticker, Kraken, CoinGecko) * (1 initial + 1 retry) = 8 calls.
+    // 4 endpoints (Coinbase v3, Coinbase ticker, Kraken, CoinGecko) * (1 initial + 1 retry) = 8 calls.
     assert.equal(callsDefault, 8);
 
     let callsExplicitUndefined = 0;
@@ -689,7 +706,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           if (attempts429 === 1) {
             return new Response("rate limited", { status: 429 });
           }
-          return jsonResponse({ last: "44500.00", open: "44000.00" });
+          return jsonResponse({ price: "44500.00", price_percentage_change_24h: "1.14" });
         },
         sleepImpl: noSleep,
       },
@@ -697,6 +714,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(attempts429, 2);
     assert.equal(quote.source, "coinbase");
     assert.equal(quote.priceUsd, 44_500);
+    assert.equal(quote.change24hPct, 1.14);
   });
 
   test("fetchCoinMetricsDailySince rejects whitespace/boolean coercion and fetchYahooGoldDailySince skips bad timestamps", async () => {
@@ -717,7 +735,8 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(bars[0].date, "2026-12-07");
     assert.equal(bars[0].blkCnt, 144);
 
-    const validTs = Math.floor(Date.parse("2026-12-05T17:00:00Z") / 1000);
+    // Use a finalized Friday trading day (2026-12-04) so weekend filtering doesn't drop it.
+    const validTs = Math.floor(Date.parse("2026-12-04T17:00:00Z") / 1000);
     const yahooFetch: typeof fetch = async () =>
       jsonResponse({
         chart: {
@@ -729,14 +748,14 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           ],
         },
       });
-    const goldMap = await fetchYahooGoldDailySince("2026-12-04", {
+    const goldMap = await fetchYahooGoldDailySince("2026-12-03", {
       fetchImpl: yahooFetch,
       sleepImpl: noSleep,
       maxRetries: 0,
       nowIso: "not-a-date",
     });
     assert.equal(goldMap.size, 1);
-    assert.equal(goldMap.get("2026-12-05"), 3810.25);
+    assert.equal(goldMap.get("2026-12-04"), 3810.25);
   });
 
   test("withLockfile reclaims abandoned stale .recover inline, protects live-PID .recover, and survives concurrent child processes", async () => {
@@ -851,7 +870,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const postCloseGoldFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("coinbase.com")) {
-        return jsonResponse({ last: "45100.00", open: "45000.00" });
+        return jsonResponse({ price: "45100.00", price_percentage_change_24h: "0.22" });
       }
       if (url.includes("mempool.space")) {
         return new Response(String(seedBlockHeight + 5), { status: 200 });
@@ -954,5 +973,328 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       /pagination exceeded 50 pages/,
     );
     assert.equal(callCount, 50);
+  });
+
+  test("Yahoo GC=F filter excludes Sunday Globex, Saturday, same-NY-day intraday, and live regularMarketTime bars while keeping weekday half-day closes", async () => {
+    // Sunday evening 2026-12-13 18:30 EST (23:30 UTC): Globex just opened for Monday's session.
+    const sunEveningIso = "2026-12-13T23:30:00.000Z";
+    const friHalfDayTs = Math.floor(Date.parse("2026-11-27T14:30:00Z") / 1000); // Fri 09:30 EST (day after Thanksgiving)
+    const friNormalTs = Math.floor(Date.parse("2026-12-11T05:00:00Z") / 1000); // Fri 00:00 EST
+    const satBogusTs = Math.floor(Date.parse("2026-12-12T17:00:00Z") / 1000); // Sat 12:00 EST
+    const sunGlobexTs = Math.floor(Date.parse("2026-12-13T23:26:32Z") / 1000); // Sun 18:26 EST
+
+    const yahooSunFetch: typeof fetch = async () =>
+      jsonResponse({
+        chart: {
+          result: [
+            {
+              meta: { regularMarketTime: sunGlobexTs },
+              timestamp: [friHalfDayTs, friNormalTs, satBogusTs, sunGlobexTs],
+              indicators: { quote: [{ close: [3639.6, 3743.7, 3750.0, 3756.9] }] },
+            },
+          ],
+        },
+      });
+
+    const sunMap = await fetchYahooGoldDailySince("2026-11-25", {
+      fetchImpl: yahooSunFetch,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      nowIso: sunEveningIso,
+    });
+    assert.equal(sunMap.get("2026-11-27"), 3639.6);
+    assert.equal(sunMap.get("2026-12-11"), 3743.7);
+    assert.equal(sunMap.has("2026-12-12"), false);
+    assert.equal(sunMap.has("2026-12-13"), false);
+
+    // Same-NY-day intraday bar on Monday afternoon (2026-12-14 14:00 EST = 19:00 UTC) must be excluded.
+    const monIntradayNow = Date.parse("2026-12-14T19:00:00.000Z");
+    const monIntradayBar = Math.floor(Date.parse("2026-12-14T18:55:00.000Z") / 1000);
+    assert.equal(isFinalizedYahooGoldBar(monIntradayBar, monIntradayNow, monIntradayBar).finalized, false);
+    assert.equal(isFinalizedYahooGoldBar(friNormalTs, monIntradayNow, monIntradayBar).finalized, true);
+
+    // Right after NY midnight Tuesday (00:02 EST = 05:02 UTC): a 3-minute-old regularMarketTime bar
+    // stamped 23:59 EST Monday must still be excluded by the <6h recency guard.
+    const tueJustAfterNyMidnight = Date.parse("2026-12-15T05:02:00.000Z");
+    const monLateGlobexTs = Math.floor(Date.parse("2026-12-15T04:59:00.000Z") / 1000);
+    assert.equal(
+      isFinalizedYahooGoldBar(monLateGlobexTs, tueJustAfterNyMidnight, monLateGlobexTs).finalized,
+      false,
+    );
+  });
+
+  test("rolling 24h change stays accurate across 00:05 UTC midnight rollover for Coinbase v3, Coinbase fallback candles, and Kraken OHLC", async () => {
+    const nowIso = "2026-12-14T00:05:00.000Z";
+    const target24hSec = Math.floor(Date.parse("2026-12-13T00:05:00.000Z") / 1000);
+    const bar24hStartSec = Math.floor(Date.parse("2026-12-13T00:00:00.000Z") / 1000);
+    const midnightTodaySec = Math.floor(Date.parse("2026-12-14T00:00:00.000Z") / 1000);
+
+    // Price 24h ago = $46,000; price at 00:00 UTC today = $47,990; live price at 00:05 UTC = $48,000.
+    // True rolling 24h change = (48000 / 46000 - 1) * 100 = +4.3478%, NOT +0.02% (UTC midnight)!
+    const expectedPct = ((48_000 / 46_000) - 1) * 100;
+
+    // 1. Coinbase v3 primary
+    const cbV3Quote = await fetchCoinbaseSpot({
+      nowIso,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        assert.ok(url.includes("/api/v3/brokerage/market/products/BTC-USD"));
+        return jsonResponse({
+          price: "48000.00",
+          price_percentage_change_24h: expectedPct.toFixed(6),
+        });
+      },
+    });
+    assert.equal(cbV3Quote.source, "coinbase");
+    assert.equal(cbV3Quote.priceUsd, 48_000);
+    assert.ok(cbV3Quote.change24hPct !== null && Math.abs(cbV3Quote.change24hPct - expectedPct) < 1e-4);
+
+    // 2. Coinbase fallback (/ticker + /candles when v3 returns 503)
+    const cbFallbackQuote = await fetchCoinbaseSpot({
+      nowIso,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("/api/v3/")) {
+          return new Response("down", { status: 503 });
+        }
+        if (url.includes("/products/BTC-USD/ticker")) {
+          return jsonResponse({ price: "48000.00", time: nowIso });
+        }
+        if (url.includes("/products/BTC-USD/candles")) {
+          // [time, low, high, open, close, volume]
+          return jsonResponse([
+            [midnightTodaySec, 47_950, 48_020, 47_990, 48_000, 10],
+            [bar24hStartSec, 45_950, 46_100, 46_000, 46_050, 12],
+          ]);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    assert.equal(cbFallbackQuote.source, "coinbase");
+    assert.equal(cbFallbackQuote.priceUsd, 48_000);
+    assert.ok(
+      cbFallbackQuote.change24hPct !== null &&
+        Math.abs(cbFallbackQuote.change24hPct - expectedPct) < 1e-4,
+      `Expected ~${expectedPct.toFixed(2)}%, got ${cbFallbackQuote.change24hPct}`,
+    );
+
+    // 3. Kraken (/Ticker + /OHLC — must ignore UTC-midnight Ticker `o` = 47990!)
+    const krakenQuote = await fetchKrakenSpot({
+      nowIso,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("/0/public/Ticker")) {
+          return jsonResponse({
+            error: [],
+            result: { XXBTZUSD: { c: ["48000.00", "0.1"], o: "47990.00" } },
+          });
+        }
+        if (url.includes("/0/public/OHLC")) {
+          return jsonResponse({
+            error: [],
+            result: {
+              XXBTZUSD: [
+                [bar24hStartSec, "46000.0", "46100.0", "45950.0", "46050.0", "46020.0", "12.0", 50],
+                [midnightTodaySec, "47990.0", "48010.0", "47980.0", "48000.0", "47995.0", "5.0", 20],
+              ],
+              last: midnightTodaySec,
+            },
+          });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    assert.equal(krakenQuote.source, "kraken");
+    assert.equal(krakenQuote.priceUsd, 48_000);
+    assert.ok(
+      krakenQuote.change24hPct !== null &&
+        Math.abs(krakenQuote.change24hPct - expectedPct) < 1e-4,
+      `Expected ~${expectedPct.toFixed(2)}% (ignoring UTC midnight o=47990), got ${krakenQuote.change24hPct}`,
+    );
+
+    // Pure helper rejects candles >1h away from targetSec.
+    assert.equal(
+      computeRolling24hChangeFromCandles(48_000, target24hSec, [{ timeSec: target24hSec - 7200, open: 46_000, close: 46_000 }], 900),
+      null,
+    );
+  });
+
+  test("live worker sets gold.filled=true on weekends, keeps /llms.txt synced with live.json across live & daily runs, and rebuilds corrupt snapshots from daily-rows.json", async () => {
+    const root = makeTempDir("btc-worker-llms-weekend-");
+    const dataDir = join(root, "data");
+    const stateDir = join(root, "state");
+    const seed = loadSeedDataset();
+    const seedLastDate = seed.btc[seed.btc.length - 1].date;
+    const seedLastHeight = seed.btc[seed.btc.length - 1].blockHeight;
+
+    // 1. Seed daily initially
+    await runDailyWorker(
+      { mode: "daily", seedOnly: true, dataDir, stateDir },
+      { siteDir: root, nowIso: "2026-12-13T03:30:00.000Z" },
+    );
+
+    // 2. Write a fresher state/daily-rows.json (+1 extra row beyond seed) and corrupt daily-snapshot.json
+    const extraDate = addDays(seedLastDate, 1); // 2026-12-13 (Sunday)
+    const freshRows: PersistedDailyRows = {
+      btc: [
+        ...seed.btc,
+        {
+          date: extraDate,
+          priceUsd: 48_123.45,
+          mvrv: 0.945,
+          realizedPrice: 48_123.45 / 0.945,
+          blkCnt: 148,
+          blockHeight: seedLastHeight + 148,
+        },
+      ],
+      gold: [
+        ...seed.gold,
+        {
+          date: extraDate,
+          closeUsd: seed.gold[seed.gold.length - 1].closeUsd,
+          filled: true,
+          sourceDate: seed.gold[seed.gold.length - 1].sourceDate, // Friday 2026-12-11
+        },
+      ],
+    };
+    writeFileSync(join(stateDir, "daily-rows.json"), JSON.stringify(freshRows));
+    writeFileSync(join(stateDir, "daily-snapshot.json"), JSON.stringify({ version: 1, broken: true }));
+
+    // 3. Run live on Sunday 2026-12-13T23:15:00Z with no GOLD_QUOTE_URL
+    const liveSpot = 49_234.56;
+    const liveHeight = seedLastHeight + 250;
+    const liveFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("coinbase.com")) {
+        return jsonResponse({ price: String(liveSpot), price_percentage_change_24h: "1.45" });
+      }
+      if (url.includes("mempool.space")) {
+        return new Response(String(liveHeight), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      {
+        env: {},
+        siteDir: root,
+        vendorDeps: { fetchImpl: liveFetch, sleepImpl: noSleep, maxRetries: 0 },
+        nowIso: "2026-12-13T23:15:00.000Z",
+      },
+    );
+
+    // Snapshot must have rebuilt from state/daily-rows.json (extraDate), NOT stale seedLastDate!
+    const rebuiltSnap = JSON.parse(readFileSync(join(stateDir, "daily-snapshot.json"), "utf8")) as {
+      version: number;
+      asOfDate: string;
+    };
+    assert.equal(rebuiltSnap.version, DAILY_SNAPSHOT_VERSION);
+    assert.equal(rebuiltSnap.asOfDate, extraDate);
+
+    // live.json on Sunday must honestly report gold.filled === true (sourceDate 2026-12-11 !== 2026-12-13)
+    const liveDoc = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(liveDoc.gold.filled, true);
+    assert.equal(liveDoc.gold.sourceDate, "2026-12-11");
+    assert.equal(liveDoc.asOf.onchainDaily, `${extraDate}T23:59:59.000Z`);
+
+    // /llms.txt & .gz must match live.json spot, block height, composite score, and generatedAt!
+    const llmsLive = readFileSync(join(root, "llms.txt"), "utf8");
+    const llmsGz = gunzipSync(readFileSync(join(root, "llms.txt.gz"))).toString("utf8");
+    assert.equal(llmsLive, llmsGz);
+    assert.ok(llmsLive.includes("$49,234.56"), `Expected live spot in llms.txt: ${llmsLive}`);
+    assert.ok(llmsLive.includes(`Block height: ${liveHeight}`));
+    assert.ok(llmsLive.includes(`Composite Score: ${liveDoc.composite.score}/100`));
+    assert.ok(llmsLive.includes("2026-12-13T23:15:00.000Z"));
+
+    // 4. Subsequent idempotent daily run must NOT regress /llms.txt back to daily close!
+    await runDailyWorker(
+      { mode: "daily", seedOnly: false, dataDir, stateDir },
+      {
+        siteDir: root,
+        env: {},
+        vendorDeps: { fetchImpl: async () => { throw new Error("unexpected fetch"); }, sleepImpl: noSleep, maxRetries: 0 },
+        nowIso: `${addDays(extraDate, 1)}T06:30:00.000Z`,
+      },
+    );
+    const llmsAfterDaily = readFileSync(join(root, "llms.txt"), "utf8");
+    assert.ok(llmsAfterDaily.includes("$49,234.56"));
+    assert.ok(llmsAfterDaily.includes(`Block height: ${liveHeight}`));
+  });
+
+  test("backfillFilledGoldRows backfills Monday filled gold at 06:30 UTC after 03:30 UTC NY-midnight cutoff, and workers escalate sustained outages", async () => {
+    const goldBefore = [
+      { date: "2026-12-11", closeUsd: 3743.7, filled: false, sourceDate: "2026-12-11" },
+      { date: "2026-12-12", closeUsd: 3743.7, filled: true, sourceDate: "2026-12-11" },
+      { date: "2026-12-13", closeUsd: 3743.7, filled: true, sourceDate: "2026-12-11" },
+      { date: "2026-12-14", closeUsd: 3743.7, filled: true, sourceDate: "2026-12-11" },
+      { date: "2026-12-15", closeUsd: 3743.7, filled: true, sourceDate: "2026-12-11" },
+    ];
+    const bf = backfillFilledGoldRows(goldBefore, new Map([["2026-12-14", 3788.5]]));
+    assert.equal(bf.backfilledCount, 1);
+    assert.deepEqual(bf.gold[3], {
+      date: "2026-12-14",
+      closeUsd: 3788.5,
+      filled: false,
+      sourceDate: "2026-12-14",
+    });
+    // Subsequent filled row (Dec 15) must re-propagate from backfilled Dec 14!
+    assert.deepEqual(bf.gold[4], {
+      date: "2026-12-15",
+      closeUsd: 3788.5,
+      filled: true,
+      sourceDate: "2026-12-14",
+    });
+
+    // Sustained live outage escalation: 1st & 2nd preserve untouched, 3rd marks stale=true & returns sustained-outage.
+    const root = makeTempDir("btc-worker-sustained-outage-");
+    const dataDir = join(root, "data");
+    const stateDir = join(root, "state");
+    await runDailyWorker(
+      { mode: "daily", seedOnly: true, dataDir, stateDir },
+      { siteDir: root, nowIso: "2026-12-13T12:00:00.000Z" },
+    );
+
+    const failFetch: typeof fetch = async () => {
+      throw new Error("simulated sustained outage");
+    };
+    const r1 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: failFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:03:00.000Z" },
+    );
+    const r2 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: failFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:06:00.000Z" },
+    );
+    const r3 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: failFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:09:00.000Z" },
+    );
+    assert.equal(r1.status, "preserved-on-outage");
+    assert.equal(r2.status, "preserved-on-outage");
+    assert.equal(r3.status, "sustained-outage");
+
+    const staleAfter3 = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(staleAfter3.spot.stale, true);
+    assert.equal(staleAfter3.blockHeight.stale, true);
+
+    // Sustained daily failure reports degraded=true instead of silent success.
+    const d1 = await runDailyWorker(
+      { mode: "daily", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: failFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-14T03:30:00.000Z" },
+    );
+    const d2 = await runDailyWorker(
+      { mode: "daily", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: failFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-14T06:30:00.000Z" },
+    );
+    assert.equal(d1.degraded, false);
+    assert.equal(d2.degraded, true);
+    assert.ok(d2.degradedReason);
   });
 });
