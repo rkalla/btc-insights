@@ -40,7 +40,8 @@ describe("BTC / Gold 52-Week Z-Score w/ Gold-Move Decomposition Guard", () => {
       assert.equal(series.points[idx].goldDriven, false, `Expected ${dt} unflagged`);
     }
 
-    const idxDec04 = btc.length - 1;
+    const idxDec04 = btc.findIndex((r) => r.date === "2026-12-04");
+    assert.ok(idxDec04 > 0);
     const dec04 = series.points[idxDec04];
     assert.ok((dec04.zScore ?? 0) < -1.8);
     assert.ok((dec04.score ?? 100) < 15);

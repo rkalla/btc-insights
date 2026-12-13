@@ -87,11 +87,21 @@ describe("2010-2026 BTC & Gold seed dataset", () => {
       prevHeight = row.blockHeight;
     }
 
+    const preHalving4 = btcRows.find((r) => r.date === "2024-04-19");
     const halving4 = btcRows.find((r) => r.date === "2024-04-20");
-    assert.ok(halving4 && halving4.blockHeight >= 840_000);
+    assert.ok(
+      preHalving4 && preHalving4.blockHeight < 840_000,
+      `Expected 2024-04-19 blockHeight < 840000, got ${preHalving4?.blockHeight}`,
+    );
+    assert.equal(preHalving4.blockHeight, 839_998);
+    assert.ok(
+      halving4 && halving4.blockHeight >= 840_000,
+      `Expected 2024-04-20 blockHeight >= 840000, got ${halving4?.blockHeight}`,
+    );
+    assert.equal(halving4.blockHeight, 840_128);
   });
 
-  test("gold-daily.json aligns 1:1 with btc-daily.json and forward-fills <= 10 days", () => {
+  test("gold-daily.json aligns 1:1 with btc-daily.json, excludes weekend closes, and forward-fills <= 10 days", () => {
     assert.equal(goldRows.length, btcRows.length);
 
     for (let i = 0; i < btcRows.length; i += 1) {
@@ -108,6 +118,11 @@ describe("2010-2026 BTC & Gold seed dataset", () => {
       assert.ok(lag >= 0 && lag <= 10, `Invalid gold fill lag ${lag} on ${gold.date}`);
       if (!gold.filled) {
         assert.equal(gold.sourceDate, gold.date);
+        const utcDay = new Date(`${gold.date}T12:00:00Z`).getUTCDay();
+        assert.ok(
+          utcDay >= 1 && utcDay <= 5,
+          `Unexpected non-filled weekend gold close on ${gold.date}`,
+        );
       }
     }
   });

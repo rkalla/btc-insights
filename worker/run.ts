@@ -73,13 +73,19 @@ async function main(): Promise<void> {
   if (options.mode === "daily") {
     const res = await runDailyWorker(options);
     console.log(
-      `btc-insights worker (daily): asOf=${res.asOfDate}, rows=${res.rowCount} (+${res.appendedCount}), composite=${res.compositeScore} (${res.zoneLabel})`,
+      `btc-insights worker (daily): asOf=${res.asOfDate}, rows=${res.rowCount} (+${res.appendedCount}, goldBackfill=${res.backfilledGoldCount}), composite=${res.compositeScore} (${res.zoneLabel})${res.degraded ? ` [DEGRADED: ${res.degradedReason}]` : ""}`,
     );
+    if (res.degraded) {
+      process.exitCode = 1;
+    }
   } else {
     const res = await runLiveWorker(options);
     console.log(
       `btc-insights worker (live, ${res.status}): spot=$${res.spotPriceUsd} (${res.spotSource}), composite=${res.compositeScore} (${res.zoneLabel})`,
     );
+    if (res.status === "sustained-outage") {
+      process.exitCode = 1;
+    }
   }
 }
 

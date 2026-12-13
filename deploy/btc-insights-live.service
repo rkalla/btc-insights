@@ -2,6 +2,8 @@
 Description=Publish BTC Insights live spot and composite snapshot
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=180
+StartLimitBurst=2
 
 [Service]
 Type=oneshot

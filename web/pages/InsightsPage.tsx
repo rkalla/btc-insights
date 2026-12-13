@@ -933,6 +933,7 @@ export function InsightsPage({
             <div
               className="btc-card rounded-xl p-4"
               data-testid="kpi-unique-visitors"
+              title="Exact deduplication across active nginx logs; rotated archive days sum zero-PII daily unique counts (upper bound without storing IPs or hashes)."
             >
               <p
                 className="text-xs font-medium"

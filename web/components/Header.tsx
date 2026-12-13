@@ -48,7 +48,41 @@ export function Header({
 
   const spotAsOf = live?.asOf.btcSpot ?? live?.generatedAt ?? null;
   const staleByAge = spotAsOf ? isFeedStale(spotAsOf, nowMs, 30) : false;
-  const isStale = Boolean(live && (live.spot.stale || staleByAge));
+  const onchainDailyStale = live?.asOf.onchainDaily
+    ? isFeedStale(live.asOf.onchainDaily, nowMs, 48 * 60)
+    : false;
+  const blockHeightStale = Boolean(live && live.blockHeight.stale);
+  const goldStale = Boolean(live && live.gold.stale);
+  const isStale = Boolean(
+    live &&
+      (live.spot.stale ||
+        staleByAge ||
+        blockHeightStale ||
+        goldStale ||
+        onchainDailyStale),
+  );
+
+  const staleReasons: string[] = [];
+  if (live) {
+    if (staleByAge) staleReasons.push("spot >30m");
+    else if (live.spot.stale) staleReasons.push("spot");
+    if (blockHeightStale) staleReasons.push("block height");
+    if (goldStale) staleReasons.push("gold");
+    if (onchainDailyStale) staleReasons.push("daily >48h");
+  }
+
+  const staleBadgeLabel = staleByAge
+    ? "Stale >30m"
+    : onchainDailyStale &&
+        !live?.spot.stale &&
+        !blockHeightStale &&
+        !goldStale
+      ? "Daily >48h"
+      : "Stale";
+
+  const statusTitle = live && spotAsOf
+    ? `Spot as of ${spotAsOf} (${live.spot.source}) · Daily as of ${live.asOf.onchainDaily.slice(0, 10)} · Gold ${live.gold.sourceDate}${staleReasons.length > 0 ? ` · Stale: ${staleReasons.join(", ")}` : ""}`
+    : undefined;
 
   return (
     <header
@@ -145,7 +179,7 @@ export function Header({
                 color: isStale ? "var(--tone-amber)" : "var(--text-secondary)",
               }}
               data-testid="live-status-pill"
-              title={`Spot as of ${spotAsOf} (${live.spot.source})`}
+              title={statusTitle}
             >
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
@@ -189,7 +223,7 @@ export function Header({
                   }}
                   data-testid="stale-badge"
                 >
-                  {staleByAge ? "Stale >30m" : "Stale"}
+                  {staleBadgeLabel}
                 </span>
               ) : null}
             </div>

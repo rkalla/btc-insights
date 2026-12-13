@@ -402,24 +402,207 @@ async function fetchJsonWithRetry<T>(
   return JSON.parse(text) as T;
 }
 
+export interface RollingCandlePoint {
+  timeSec: number;
+  open: number;
+  close: number;
+}
+
+const ROLLING_24H_SEC = 86_400;
+const ROLLING_24H_MAX_TOLERANCE_SEC = 3_600;
+const ROLLING_CANDLE_INTERVAL_SEC = 900; // 15-minute candles
+
+const NY_DATE_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+});
+const NY_WEEKDAY_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  weekday: "short",
+});
+
+export function formatNyDate(ms: number): ISODate {
+  return NY_DATE_FORMATTER.format(new Date(ms));
+}
+
+export function isNyWeekend(ms: number): boolean {
+  const wd = NY_WEEKDAY_FORMATTER.format(new Date(ms));
+  return wd === "Sat" || wd === "Sun";
+}
+
+/**
+ * Accepts only finalized COMEX GC=F daily bars:
+ * - Excludes Saturday/Sunday bars (Sunday 18:00 ET Globex opens)
+ * - Excludes any bar whose America/New_York date >= current America/New_York date
+ * - Excludes a live regularMarketTime bar < 6h old (guards NY midnight rollover skew)
+ */
+export function isFinalizedYahooGoldBar(
+  barTimestampSec: number,
+  nowMs: number,
+  regularMarketTimeSec?: number,
+): { finalized: boolean; nyDate: ISODate } {
+  const barMs = barTimestampSec * 1000;
+  const nyDate = formatNyDate(barMs);
+  const currentNyDate = formatNyDate(nowMs);
+  if (isNyWeekend(barMs)) {
+    return { finalized: false, nyDate };
+  }
+  if (nyDate >= currentNyDate) {
+    return { finalized: false, nyDate };
+  }
+  if (
+    typeof regularMarketTimeSec === "number" &&
+    Number.isFinite(regularMarketTimeSec) &&
+    barTimestampSec === regularMarketTimeSec &&
+    nowMs - barMs < 6 * 3_600_000
+  ) {
+    return { finalized: false, nyDate };
+  }
+  return { finalized: true, nyDate };
+}
+
+/**
+ * Computes true rolling 24h percentage change against the closest valid
+ * timestamped candle point within ±1h of `targetSec` (`nowSec - 86400`).
+ */
+export function computeRolling24hChangeFromCandles(
+  currentPriceUsd: number,
+  targetSec: number,
+  candles: readonly RollingCandlePoint[],
+  intervalSec: number,
+): number | null {
+  if (!Number.isFinite(currentPriceUsd) || currentPriceUsd <= 0) return null;
+  let bestPrice: number | null = null;
+  let bestDiff = Number.POSITIVE_INFINITY;
+
+  for (const candle of candles) {
+    if (!Number.isFinite(candle.timeSec)) continue;
+    if (Number.isFinite(candle.open) && candle.open > 0) {
+      const diff = Math.abs(candle.timeSec - targetSec);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestPrice = candle.open;
+      }
+    }
+    if (Number.isFinite(candle.close) && candle.close > 0 && intervalSec > 0) {
+      const diff = Math.abs(candle.timeSec + intervalSec - targetSec);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestPrice = candle.close;
+      }
+    }
+  }
+
+  if (bestPrice === null || bestDiff > ROLLING_24H_MAX_TOLERANCE_SEC) {
+    return null;
+  }
+  return ((currentPriceUsd / bestPrice) - 1) * 100;
+}
+
+function resolveNowMs(nowIso?: ISOTimestamp): number {
+  const parsed = nowIso ? Date.parse(nowIso) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+async function fetchCoinbaseRolling24hChange(
+  priceUsd: number,
+  nowMs: number,
+  deps: VendorDeps,
+): Promise<number | null> {
+  const targetSec = Math.floor(nowMs / 1000) - ROLLING_24H_SEC;
+  const startIso = new Date((targetSec - ROLLING_24H_MAX_TOLERANCE_SEC) * 1000).toISOString();
+  const endIso = new Date((targetSec + ROLLING_24H_MAX_TOLERANCE_SEC) * 1000).toISOString();
+  const url = `https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=${ROLLING_CANDLE_INTERVAL_SEC}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
+
+  try {
+    const raw = await fetchJsonWithRetry<unknown>(url, {}, { ...deps, maxRetries: 0 });
+    if (!Array.isArray(raw)) return null;
+    const candles: RollingCandlePoint[] = [];
+    for (const item of raw) {
+      if (!Array.isArray(item) || item.length < 5) continue;
+      const timeSec = parseStrictFiniteNumber(item[0]);
+      const open = parseStrictFiniteNumber(item[3]);
+      const close = parseStrictFiniteNumber(item[4]);
+      if (timeSec !== null && open !== null && close !== null) {
+        candles.push({ timeSec, open, close });
+      }
+    }
+    return computeRolling24hChangeFromCandles(
+      priceUsd,
+      targetSec,
+      candles,
+      ROLLING_CANDLE_INTERVAL_SEC,
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function fetchKrakenRolling24hChange(
+  priceUsd: number,
+  nowMs: number,
+  deps: VendorDeps,
+): Promise<number | null> {
+  const targetSec = Math.floor(nowMs / 1000) - ROLLING_24H_SEC;
+  const sinceSec = targetSec - ROLLING_24H_MAX_TOLERANCE_SEC;
+  const url = `https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=15&since=${sinceSec}`;
+
+  try {
+    const payload = await fetchJsonWithRetry<{
+      error?: string[];
+      result?: Record<string, unknown>;
+    }>(url, {}, { ...deps, maxRetries: 0 });
+    if (payload.error && payload.error.length > 0) return null;
+    const rawBars =
+      payload.result?.XXBTZUSD ??
+      Object.entries(payload.result ?? {}).find(([k]) => k !== "last")?.[1];
+    if (!Array.isArray(rawBars)) return null;
+
+    const candles: RollingCandlePoint[] = [];
+    for (const item of rawBars) {
+      if (!Array.isArray(item) || item.length < 5) continue;
+      const timeSec = parseStrictFiniteNumber(item[0]);
+      const open = parseStrictFiniteNumber(item[1]);
+      const close = parseStrictFiniteNumber(item[4]);
+      if (timeSec !== null && open !== null && close !== null) {
+        candles.push({ timeSec, open, close });
+      }
+    }
+    return computeRolling24hChangeFromCandles(
+      priceUsd,
+      targetSec,
+      candles,
+      ROLLING_CANDLE_INTERVAL_SEC,
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchCoinbaseSpot(
   deps: VendorDeps = {},
 ): Promise<LiveSpotQuote> {
   const liveDeps = withLiveDefaults(deps);
   const nowIso = liveDeps.nowIso ?? new Date().toISOString();
+  const nowMs = resolveNowMs(nowIso);
   try {
-    const stats = await fetchJsonWithRetry<{ last?: string; open?: string }>(
-      "https://api.exchange.coinbase.com/products/BTC-USD/stats",
+    // Coinbase Advanced Trade public product endpoint returns exact live price
+    // AND true rolling 24h percentage change in a single request (unlike
+    // Exchange /stats `open`, which resets at 00:00 UTC).
+    const product = await fetchJsonWithRetry<{
+      price?: string;
+      price_percentage_change_24h?: string;
+    }>(
+      "https://api.coinbase.com/api/v3/brokerage/market/products/BTC-USD",
       {},
       liveDeps,
     );
-    const priceUsd = Number(stats.last);
-    if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
-      throw new Error(`Invalid Coinbase stats last price: ${stats.last}`);
+    const priceUsd = parseStrictFiniteNumber(product.price);
+    if (priceUsd === null || priceUsd <= 0) {
+      throw new Error(`Invalid Coinbase v3 product price: ${product.price}`);
     }
-    const open = Number(stats.open);
-    const change24hPct =
-      Number.isFinite(open) && open > 0 ? ((priceUsd / open) - 1) * 100 : null;
+    const change24hPct = parseStrictFiniteNumber(
+      product.price_percentage_change_24h,
+    );
     return {
       priceUsd,
       change24hPct,
@@ -432,13 +615,18 @@ export async function fetchCoinbaseSpot(
       {},
       liveDeps,
     );
-    const priceUsd = Number(ticker.price);
-    if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
+    const priceUsd = parseStrictFiniteNumber(ticker.price);
+    if (priceUsd === null || priceUsd <= 0) {
       throw new Error(`Invalid Coinbase ticker price: ${ticker.price}`);
     }
+    const change24hPct = await fetchCoinbaseRolling24hChange(
+      priceUsd,
+      nowMs,
+      liveDeps,
+    );
     return {
       priceUsd,
-      change24hPct: null,
+      change24hPct,
       source: "coinbase",
       asOf: nowIso,
     };
@@ -450,6 +638,7 @@ export async function fetchKrakenSpot(
 ): Promise<LiveSpotQuote> {
   const liveDeps = withLiveDefaults(deps);
   const nowIso = liveDeps.nowIso ?? new Date().toISOString();
+  const nowMs = resolveNowMs(nowIso);
   const payload = await fetchJsonWithRetry<{
     error?: string[];
     result?: Record<string, { c?: [string, string]; o?: string }>;
@@ -460,14 +649,18 @@ export async function fetchKrakenSpot(
   }
 
   const pairData = payload.result?.XXBTZUSD ?? Object.values(payload.result ?? {})[0];
-  const priceUsd = Number(pairData?.c?.[0]);
-  if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
+  const priceUsd = parseStrictFiniteNumber(pairData?.c?.[0]);
+  if (priceUsd === null || priceUsd <= 0) {
     throw new Error(`Invalid Kraken XBTUSD price: ${JSON.stringify(pairData)}`);
   }
 
-  const open = Number(pairData?.o);
-  const change24hPct =
-    Number.isFinite(open) && open > 0 ? ((priceUsd / open) - 1) * 100 : null;
+  // Kraken Ticker `o` is today's 00:00 UTC open (intraday, not rolling 24h).
+  // Compute true rolling 24h change from 15m OHLC candles instead.
+  const change24hPct = await fetchKrakenRolling24hChange(
+    priceUsd,
+    nowMs,
+    liveDeps,
+  );
 
   return {
     priceUsd,
@@ -710,6 +903,7 @@ export async function fetchYahooGoldDailySince(
   const payload = await fetchJsonWithRetry<{
     chart?: {
       result?: Array<{
+        meta?: { regularMarketTime?: number };
         timestamp?: number[];
         indicators?: { quote?: Array<{ close?: Array<number | null> }> };
       }>;
@@ -719,13 +913,10 @@ export async function fetchYahooGoldDailySince(
   const result = payload.chart?.result?.[0];
   const timestamps = result?.timestamp;
   const closes = result?.indicators?.quote?.[0]?.close;
+  const regularMarketTime = result?.meta?.regularMarketTime;
   if (!Array.isArray(timestamps) || !Array.isArray(closes)) {
     throw new Error("Unexpected Yahoo Finance GC=F response shape");
   }
-
-  const nyFormatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/New_York",
-  });
 
   const goldByDate = new Map<ISODate, number>();
   for (let i = 0; i < timestamps.length; i += 1) {
@@ -740,8 +931,13 @@ export async function fetchYahooGoldDailySince(
     ) {
       continue;
     }
-    const date = nyFormatter.format(new Date(ts * 1000));
-    goldByDate.set(date, Math.round(close * 10_000) / 10_000);
+    const { finalized, nyDate } = isFinalizedYahooGoldBar(
+      ts,
+      nowMs,
+      regularMarketTime,
+    );
+    if (!finalized) continue;
+    goldByDate.set(nyDate, Math.round(close * 10_000) / 10_000);
   }
   return goldByDate;
 }

@@ -42,11 +42,16 @@ npm run build
 
 ## Systemd Units
 
-- `deploy/btc-insights-daily.service` & `deploy/btc-insights-daily.timer` — Runs `job/run.mjs daily` at `00:15:00 UTC` (`Persistent=true`).
-- `deploy/btc-insights-live.service` & `deploy/btc-insights-live.timer` — Runs `job/run.mjs live` every `3min`.
+- `deploy/btc-insights-daily.service` & `deploy/btc-insights-daily.timer` — Runs `job/run.mjs daily` at `03:30:00 UTC`, `06:30:00 UTC`, and `12:30:00 UTC` (`Persistent=true`). The first run waits until Coin Metrics finalizes the prior UTC day; the `06:30` and `12:30` runs are idempotent catch-up retries that also backfill any COMEX `GC=F` weekday close finalized after NY midnight.
+- `deploy/btc-insights-live.service` & `deploy/btc-insights-live.timer` — Runs `job/run.mjs live` every `3min` (refreshing `/data/live.json`, `/data/summary.json`, and `/llms.txt`).
 - `deploy/btc-insights-traffic.service` & `deploy/btc-insights-traffic.timer` — Runs `job/traffic.mjs` every `5min`.
 
-All three services run with `User=exedev`, `UMask=0027`, and `Restart=on-failure`.
+All three services run with `User=exedev`, `UMask=0027`, and `Restart=on-failure` (bounded by `StartLimitIntervalSec=180` / `StartLimitBurst=2` on daily/live units so sustained upstream outages surface in `systemctl --failed` without tight restart loops).
+
+### Feed Timestamp Conventions
+
+- `asOf.onchainDaily`: `<asOfDate>T23:59:59.000Z` (end of the latest finalized UTC Coin Metrics bar).
+- `asOf.gold`: For daily COMEX `GC=F` settlements (when `GOLD_QUOTE_URL` is unset), uses the canonical `<sourceDate>T21:00:00.000Z` convention representing the COMEX daily session close (17:00 EDT / 16:00 EST). When `GOLD_QUOTE_URL` is set, uses the live quote fetch UTC timestamp. `gold.filled` in `live.json` is `true` whenever `gold.sourceDate !== liveDate` (weekends, holidays, or prior-day settlements).
 
 ## v2 Pre-Stage Host Baseline (Slice 0)
 

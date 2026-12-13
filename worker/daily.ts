@@ -45,6 +45,7 @@ import { loadSeedDataset, type WorkerRunOptions } from "./run.ts";
 import {
   fetchCoinMetricsDailySince,
   fetchYahooGoldDailySince,
+  formatNyDate,
   readJsonIfExists,
   withLockfile,
   writeAtomicFileWithGzip,
@@ -55,6 +56,23 @@ import {
 } from "./vendors.ts";
 
 export const DAILY_SNAPSHOT_VERSION = 3;
+
+/**
+ * Canonical settlement timestamp suffix for daily COMEX GC=F closes.
+ * Represents 17:00 EDT / 16:00 EST (21:00 UTC) COMEX daily close convention.
+ * Live intraday quotes from GOLD_QUOTE_URL override this with their actual UTC fetch time.
+ */
+export const COMEX_GOLD_SETTLEMENT_UTC_SUFFIX = "T21:00:00.000Z";
+
+const DAILY_SUSTAINED_FAILURE_THRESHOLD = 2;
+
+export interface DailyHealthState {
+  consecutiveFailures: number;
+  firstFailureAt: ISOTimestamp | null;
+  lastFailureAt: ISOTimestamp | null;
+  lastSuccessAt: ISOTimestamp | null;
+  lastError: string | null;
+}
 
 export interface DailySnapshotState {
   version: number;
@@ -120,6 +138,11 @@ export function formatLlmsTxt(params: {
     )
     .join("\n");
 
+  const spotFormatted = live.spot.priceUsd.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
   const goldFormatted = live.gold.priceUsd.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -129,7 +152,7 @@ export function formatLlmsTxt(params: {
     "# BTC Insights — Bitcoin Market Intelligence & Quantitative Valuation Feeds",
     "",
     `As-of date: ${asOfDate} (generated ${generatedAt})`,
-    `Spot reference: $${Math.round(live.spot.priceUsd).toLocaleString("en-US")} | Block height: ${live.blockHeight.height} | Gold: $${goldFormatted}`,
+    `Spot reference: $${spotFormatted} | Block height: ${live.blockHeight.height} | Gold: $${goldFormatted}`,
     `Composite Score: ${roundTo(live.composite.score, 1)}/100 — ${live.composite.zoneLabel}`,
     `New Cash Posture: ${live.composite.newCashPosture}`,
     `Held Coins Posture: ${live.composite.heldCoinsPosture}`,
@@ -140,7 +163,7 @@ export function formatLlmsTxt(params: {
     "",
     "## Cycle & Structural Benchmarks",
     `- Cycle Phase: Cycle ${live.cyclePhase.currentCycle}, ${live.cyclePhase.daysSinceHalving}d post-halving, ${live.cyclePhase.daysUntilNextHalving}d to next halving`,
-    `- ATH Drawdown: ${roundTo(live.cyclePhase.drawdownFromAthPct, 1)}% from $${Math.round(live.cyclePhase.cycleAthPrice).toLocaleString("en-US")} (${live.cyclePhase.cycleAthDate})`,
+    `- ATH Drawdown: ${roundTo(live.cyclePhase.drawdownFromAthPct, 1)}% from $${Math.round(live.cyclePhase.cycleAthPrice).toLocaleString("en-US")} (${live.cyclePhase.cycleAthDate} daily close)`,
     `- Cowen Roadmap Window: ${live.cyclePhase.cowenCurrentPhase}`,
     `- Cycle Lows Block-Height OLS: slope ${roundTo(models.cycleLows.blockHeightOls.slope, 3)}, R² ${roundTo(models.cycleLows.blockHeightOls.rSquared * 100, 3)}%`,
     `- Diminishing-Return Log-Log Slope: ${roundTo(models.logLogPeaks.peakOls.slope, 3)}`,
@@ -394,7 +417,7 @@ export function buildDailyArtifacts(
   const asOf = {
     btcSpot: onchainDailyAsOf,
     blockHeight: onchainDailyAsOf,
-    gold: `${latestGold.sourceDate}T21:00:00.000Z`,
+    gold: `${latestGold.sourceDate}${COMEX_GOLD_SETTLEMENT_UTC_SUFFIX}`,
     onchainDaily: onchainDailyAsOf,
   };
 
@@ -473,12 +496,184 @@ export function buildDailyArtifacts(
   };
 }
 
+function isIsoDate(value: unknown): value is ISODate {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function isUtcWeekday(isoDate: ISODate): boolean {
+  const day = new Date(`${isoDate}T12:00:00Z`).getUTCDay();
+  return day >= 1 && day <= 5;
+}
+
+export function isUsableLiveDocument(value: unknown): value is LiveDocument {
+  if (!value || typeof value !== "object") return false;
+  const d = value as Record<string, unknown>;
+  const spot = d.spot as Record<string, unknown> | undefined;
+  const blockHeight = d.blockHeight as Record<string, unknown> | undefined;
+  const gold = d.gold as Record<string, unknown> | undefined;
+  const asOf = d.asOf as Record<string, unknown> | undefined;
+  const composite = d.composite as Record<string, unknown> | undefined;
+  const cyclePhase = d.cyclePhase as Record<string, unknown> | undefined;
+  return (
+    d.schemaVersion === 2 &&
+    typeof d.generatedAt === "string" &&
+    Boolean(spot && typeof spot.priceUsd === "number" && Number.isFinite(spot.priceUsd) && spot.priceUsd > 0) &&
+    Boolean(blockHeight && typeof blockHeight.height === "number" && Number.isFinite(blockHeight.height) && blockHeight.height > 0) &&
+    Boolean(gold && typeof gold.priceUsd === "number" && Number.isFinite(gold.priceUsd) && gold.priceUsd > 0 && typeof gold.sourceDate === "string") &&
+    Boolean(asOf && typeof asOf.btcSpot === "string" && typeof asOf.blockHeight === "string" && typeof asOf.gold === "string") &&
+    Boolean(composite && typeof composite.score === "number" && Number.isFinite(composite.score)) &&
+    Boolean(cyclePhase && typeof cyclePhase.currentCycle === "number") &&
+    Array.isArray(d.signals)
+  );
+}
+
+export function isUsableModelsDocument(value: unknown): value is ModelsDocument {
+  if (!value || typeof value !== "object") return false;
+  const m = value as Record<string, unknown>;
+  if (m.schemaVersion !== 2) return false;
+  const cycleLows = m.cycleLows as Record<string, unknown> | undefined;
+  const clOls = cycleLows?.blockHeightOls as Record<string, unknown> | undefined;
+  const logLogPeaks = m.logLogPeaks as Record<string, unknown> | undefined;
+  const llOls = logLogPeaks?.peakOls as Record<string, unknown> | undefined;
+  return Boolean(
+    clOls &&
+      typeof clOls.slope === "number" &&
+      Number.isFinite(clOls.slope) &&
+      typeof clOls.rSquared === "number" &&
+      Number.isFinite(clOls.rSquared) &&
+      llOls &&
+      typeof llOls.slope === "number" &&
+      Number.isFinite(llOls.slope) &&
+      Array.isArray(logLogPeaks?.cycleTargets),
+  );
+}
+
+export function isValidPersistedDailyRows(
+  value: unknown,
+  seed: {
+    btc: readonly BtcDailySeedRow[];
+    gold: readonly GoldDailySeedRow[];
+  },
+): value is PersistedDailyRows {
+  if (!value || typeof value !== "object") return false;
+  const rows = value as Partial<PersistedDailyRows>;
+  if (!Array.isArray(rows.btc) || !Array.isArray(rows.gold)) return false;
+  if (
+    rows.btc.length < seed.btc.length ||
+    rows.btc.length !== rows.gold.length ||
+    rows.btc.length === 0
+  ) {
+    return false;
+  }
+  const firstBtc = rows.btc[0];
+  const seedFirst = seed.btc[0];
+  if (
+    !firstBtc ||
+    !seedFirst ||
+    firstBtc.date !== seedFirst.date ||
+    firstBtc.blockHeight !== seedFirst.blockHeight
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < rows.btc.length; i += 1) {
+    const b = rows.btc[i];
+    const g = rows.gold[i];
+    if (
+      !b ||
+      !g ||
+      !isIsoDate(b.date) ||
+      b.date !== g.date ||
+      typeof b.priceUsd !== "number" ||
+      !Number.isFinite(b.priceUsd) ||
+      b.priceUsd <= 0 ||
+      typeof b.blockHeight !== "number" ||
+      !Number.isInteger(b.blockHeight) ||
+      b.blockHeight <= 0 ||
+      typeof b.blkCnt !== "number" ||
+      !Number.isInteger(b.blkCnt) ||
+      b.blkCnt < 0 ||
+      (b.mvrv !== null &&
+        (typeof b.mvrv !== "number" || !Number.isFinite(b.mvrv) || b.mvrv <= 0)) ||
+      (b.realizedPrice !== null &&
+        (typeof b.realizedPrice !== "number" ||
+          !Number.isFinite(b.realizedPrice) ||
+          b.realizedPrice <= 0)) ||
+      typeof g.closeUsd !== "number" ||
+      !Number.isFinite(g.closeUsd) ||
+      g.closeUsd <= 0 ||
+      typeof g.filled !== "boolean" ||
+      !isIsoDate(g.sourceDate)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Backfills recent forward-filled gold rows once finalized COMEX daily closes
+ * appear (e.g. when a 03:30 UTC run happened before NY midnight and 06:30 UTC
+ * catches the finalized bar, or after a transient Yahoo GC=F outage).
+ */
+export function backfillFilledGoldRows(
+  goldRows: readonly GoldDailySeedRow[],
+  newGoldMap: ReadonlyMap<ISODate, number>,
+  lookbackDays = 14,
+): { gold: GoldDailySeedRow[]; backfilledCount: number } {
+  if (goldRows.length === 0 || newGoldMap.size === 0) {
+    return { gold: [...goldRows], backfilledCount: 0 };
+  }
+  const startIdx = Math.max(0, goldRows.length - lookbackDays);
+  const gold = goldRows.map((row) => ({ ...row }));
+  let backfilledCount = 0;
+  let earliestChangedIdx = -1;
+
+  for (let i = startIdx; i < gold.length; i += 1) {
+    const row = gold[i];
+    if (!row.filled) continue;
+    const direct = newGoldMap.get(row.date);
+    if (direct !== undefined && Number.isFinite(direct) && direct > 0) {
+      gold[i] = {
+        date: row.date,
+        closeUsd: direct,
+        filled: false,
+        sourceDate: row.date,
+      };
+      backfilledCount += 1;
+      if (earliestChangedIdx === -1) earliestChangedIdx = i;
+    }
+  }
+
+  if (earliestChangedIdx !== -1) {
+    let lastDirect = gold[earliestChangedIdx];
+    for (let i = earliestChangedIdx + 1; i < gold.length; i += 1) {
+      if (!gold[i].filled) {
+        lastDirect = gold[i];
+      } else {
+        gold[i] = {
+          date: gold[i].date,
+          closeUsd: lastDirect.closeUsd,
+          filled: true,
+          sourceDate: lastDirect.sourceDate,
+        };
+      }
+    }
+  }
+
+  return { gold, backfilledCount };
+}
+
 export function mergeDailyRows(
   base: PersistedDailyRows,
   newBtcBars: readonly CoinMetricsDailyBar[],
   newGoldMap: ReadonlyMap<ISODate, number>,
   todayUtc?: ISODate,
-): { merged: PersistedDailyRows; appendedCount: number } {
+): {
+  merged: PersistedDailyRows;
+  appendedCount: number;
+  haltReason?: "coinmetrics-gap" | "gold-fill-cap-exceeded";
+} {
   if (base.btc.length === 0 || base.btc.length !== base.gold.length) {
     throw new Error(
       `Invalid base daily rows: btc=${base.btc.length}, gold=${base.gold.length}`,
@@ -490,6 +685,7 @@ export function mergeDailyRows(
   let lastBtc = btc[btc.length - 1];
   let lastGold = gold[gold.length - 1];
   let appendedCount = 0;
+  let haltReason: "coinmetrics-gap" | "gold-fill-cap-exceeded" | undefined;
 
   const eligibleBars = newBtcBars.filter(
     (b) =>
@@ -510,6 +706,7 @@ export function mergeDailyRows(
     const bar = barMap.get(cursorDate);
     if (!bar) {
       // Only append strictly consecutive daily Coin Metrics bars to preserve alignment.
+      haltReason = "coinmetrics-gap";
       break;
     }
 
@@ -536,6 +733,7 @@ export function mergeDailyRows(
       const lag = diffDays(cursorDate, lastGold.sourceDate);
       if (lag > 10) {
         // Carry forward with honest cap or stop appending if gold feed is broken >10 days.
+        haltReason = "gold-fill-cap-exceeded";
         break;
       }
       nextGold = {
@@ -554,7 +752,11 @@ export function mergeDailyRows(
     cursorDate = addDays(cursorDate, 1);
   }
 
-  return { merged: { btc, gold }, appendedCount };
+  return {
+    merged: { btc, gold },
+    appendedCount,
+    ...(haltReason ? { haltReason } : {}),
+  };
 }
 
 export async function runDailyWorker(
@@ -570,28 +772,39 @@ export async function runDailyWorker(
   asOfDate: ISODate;
   rowCount: number;
   appendedCount: number;
+  backfilledGoldCount: number;
   compositeScore: number;
   zoneLabel: string;
+  degraded: boolean;
+  degradedReason?: string;
 }> {
   return withLockfile(options.stateDir, "daily", async () => {
     const seed = loadSeedDataset(deps.seedDir);
     const rowsCachePath = resolve(options.stateDir, "daily-rows.json");
+    const healthPath = resolve(options.stateDir, "daily-health.json");
     const cachedRows = options.seedOnly
       ? null
-      : readJsonIfExists<PersistedDailyRows>(rowsCachePath);
+      : readJsonIfExists<unknown>(rowsCachePath);
 
-    let currentRows: PersistedDailyRows =
-      cachedRows &&
-      Array.isArray(cachedRows.btc) &&
-      Array.isArray(cachedRows.gold) &&
-      cachedRows.btc.length >= seed.btc.length &&
-      cachedRows.btc.length === cachedRows.gold.length &&
-      cachedRows.btc[0]?.date === seed.btc[0]?.date
-        ? cachedRows
-        : { btc: seed.btc, gold: seed.gold };
+    let currentRows: PersistedDailyRows = isValidPersistedDailyRows(
+      cachedRows,
+      seed,
+    )
+      ? cachedRows
+      : { btc: seed.btc, gold: seed.gold };
 
     const generatedAt = deps.nowIso ?? new Date().toISOString();
+    const parsedNowMs = Date.parse(generatedAt);
+    const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
+    const todayUtc = generatedAt.slice(0, 10);
+    const currentNyDate = formatNyDate(nowMs);
+
     let appendedCount = 0;
+    let backfilledGoldCount = 0;
+    let coinMetricsFailed = false;
+    let vendorErrorMessage: string | null = null;
+    let haltReason: "coinmetrics-gap" | "gold-fill-cap-exceeded" | undefined;
+
     if (!options.seedOnly) {
       const env: VendorEnvConfig = deps.env ?? {
         coinGeckoApiKey: process.env.COINGECKO_API_KEY,
@@ -607,19 +820,65 @@ export async function runDailyWorker(
       };
       const lastDate = currentRows.btc[currentRows.btc.length - 1].date;
       const fetchStart = addDays(lastDate, 1);
-      const todayUtc = generatedAt.slice(0, 10);
 
-      if (fetchStart < todayUtc) {
-        try {
-          const [newBars, newGoldMap] = await Promise.all([
-            fetchCoinMetricsDailySince(fetchStart, env, vendorDeps),
-            fetchYahooGoldDailySince(lastDate, vendorDeps).catch((err) => {
-              console.warn(
-                `[daily] Yahoo GC=F update failed (${err instanceof Error ? err.message : String(err)}); using forward-fill <= 10d`,
-              );
-              return new Map<ISODate, number>();
-            }),
-          ]);
+      const recentFilledWeekdays = currentRows.gold
+        .slice(-14)
+        .filter((g) => g.filled && g.date < currentNyDate && isUtcWeekday(g.date));
+      const needsBtcUpdate = fetchStart < todayUtc;
+      const needsGoldBackfill = recentFilledWeekdays.length > 0;
+      const goldFetchStart = needsGoldBackfill
+        ? recentFilledWeekdays[0].date < lastDate
+          ? recentFilledWeekdays[0].date
+          : lastDate
+        : lastDate;
+
+      if (needsBtcUpdate || needsGoldBackfill) {
+        const goldPromise = fetchYahooGoldDailySince(
+          goldFetchStart,
+          vendorDeps,
+        ).catch((err) => {
+          console.warn(
+            `[daily] Yahoo GC=F update failed (${err instanceof Error ? err.message : String(err)}); using forward-fill <= 10d`,
+          );
+          return new Map<ISODate, number>();
+        });
+
+        let newBars: CoinMetricsDailyBar[] = [];
+        if (needsBtcUpdate) {
+          try {
+            newBars = await fetchCoinMetricsDailySince(
+              fetchStart,
+              env,
+              vendorDeps,
+            );
+          } catch (err) {
+            coinMetricsFailed = true;
+            vendorErrorMessage =
+              err instanceof Error ? err.message : String(err);
+            console.error(
+              JSON.stringify({
+                level: "error",
+                worker: "daily",
+                event: "coinmetrics-fetch-failed",
+                asOfDate: lastDate,
+                todayUtc,
+                error: vendorErrorMessage,
+              }),
+            );
+          }
+        }
+
+        const newGoldMap = await goldPromise;
+
+        if (needsGoldBackfill && newGoldMap.size > 0) {
+          const bf = backfillFilledGoldRows(currentRows.gold, newGoldMap);
+          if (bf.backfilledCount > 0) {
+            currentRows = { btc: currentRows.btc, gold: bf.gold };
+            backfilledGoldCount = bf.backfilledCount;
+          }
+        }
+
+        if (needsBtcUpdate && !coinMetricsFailed) {
           const merged = mergeDailyRows(
             currentRows,
             newBars,
@@ -628,10 +887,20 @@ export async function runDailyWorker(
           );
           currentRows = merged.merged;
           appendedCount = merged.appendedCount;
-        } catch (err) {
-          console.warn(
-            `[daily] Coin Metrics update unavailable (${err instanceof Error ? err.message : String(err)}); preserving ${currentRows.btc.length} verified rows`,
-          );
+          haltReason = merged.haltReason;
+          if (haltReason) {
+            vendorErrorMessage = `Daily merge halted (${haltReason}) at ${currentRows.btc[currentRows.btc.length - 1].date}`;
+            console.error(
+              JSON.stringify({
+                level: "error",
+                worker: "daily",
+                event: "daily-merge-halted",
+                reason: haltReason,
+                asOfDate: currentRows.btc[currentRows.btc.length - 1].date,
+                todayUtc,
+              }),
+            );
+          }
         }
       }
     }
@@ -650,19 +919,101 @@ export async function runDailyWorker(
 
     writeAtomicFileWithGzip(historyPath, JSON.stringify(built.history));
     writeAtomicFileWithGzip(modelsPath, JSON.stringify(built.models));
-    writeAtomicFileWithGzip(llmsPath, built.llmsTxt);
 
     // Initialize live.json & summary.json if not yet present (or in --seed-only mode).
     const livePath = resolve(options.dataDir, "live.json");
     const summaryPath = resolve(options.dataDir, "summary.json");
-    if (options.seedOnly || !existsSync(livePath) || !existsSync(summaryPath)) {
+    const rawExistingLive = options.seedOnly
+      ? null
+      : readJsonIfExists<unknown>(livePath);
+    const existingLive = isUsableLiveDocument(rawExistingLive)
+      ? rawExistingLive
+      : null;
+
+    if (options.seedOnly || !existingLive || !existsSync(summaryPath)) {
       writeAtomicFileWithGzip(livePath, JSON.stringify(built.initialLive));
       writeAtomicFileWithGzip(summaryPath, JSON.stringify(built.initialSummary));
+      writeAtomicFileWithGzip(llmsPath, built.llmsTxt);
+    } else {
+      // Preserve strict /llms.txt parity with the active live.json on disk while
+      // picking up refreshed models.json structural benchmarks.
+      const llmsTxt = formatLlmsTxt({
+        asOfDate: existingLive.asOf.btcSpot.slice(0, 10),
+        generatedAt: existingLive.generatedAt,
+        live: existingLive,
+        models: built.models,
+      });
+      writeAtomicFileWithGzip(llmsPath, llmsTxt);
     }
+
+    let degraded = false;
+    let degradedReason: string | undefined;
 
     if (!options.seedOnly) {
       writeAtomicJson(rowsCachePath, currentRows);
+
+      const priorHealth = readJsonIfExists<DailyHealthState>(healthPath);
+      const lagDays = diffDays(todayUtc, built.history.endDate);
+      const runFailed =
+        coinMetricsFailed ||
+        haltReason === "gold-fill-cap-exceeded" ||
+        haltReason === "coinmetrics-gap";
+
+      if (runFailed) {
+        const consecutiveFailures = (priorHealth?.consecutiveFailures ?? 0) + 1;
+        const nextHealth: DailyHealthState = {
+          consecutiveFailures,
+          firstFailureAt: priorHealth?.firstFailureAt ?? generatedAt,
+          lastFailureAt: generatedAt,
+          lastSuccessAt: priorHealth?.lastSuccessAt ?? null,
+          lastError: vendorErrorMessage,
+        };
+        writeAtomicJson(healthPath, nextHealth);
+
+        if (
+          haltReason === "gold-fill-cap-exceeded" ||
+          consecutiveFailures >= DAILY_SUSTAINED_FAILURE_THRESHOLD ||
+          lagDays > 2
+        ) {
+          degraded = true;
+          degradedReason =
+            vendorErrorMessage ??
+            `Daily pipeline degraded (${consecutiveFailures} consecutive failures, lag=${lagDays}d)`;
+        }
+      } else if (lagDays > 2) {
+        const consecutiveFailures = (priorHealth?.consecutiveFailures ?? 0) + 1;
+        const staleReason = `Daily onchain feed stale by ${lagDays} days (endDate=${built.history.endDate}, todayUtc=${todayUtc})`;
+        writeAtomicJson(healthPath, {
+          consecutiveFailures,
+          firstFailureAt: priorHealth?.firstFailureAt ?? generatedAt,
+          lastFailureAt: generatedAt,
+          lastSuccessAt: priorHealth?.lastSuccessAt ?? null,
+          lastError: staleReason,
+        } satisfies DailyHealthState);
+        console.error(
+          JSON.stringify({
+            level: "error",
+            worker: "daily",
+            event: "daily-feed-stale",
+            endDate: built.history.endDate,
+            todayUtc,
+            lagDays,
+            consecutiveFailures,
+          }),
+        );
+        degraded = true;
+        degradedReason = staleReason;
+      } else {
+        writeAtomicJson(healthPath, {
+          consecutiveFailures: 0,
+          firstFailureAt: null,
+          lastFailureAt: priorHealth?.lastFailureAt ?? null,
+          lastSuccessAt: generatedAt,
+          lastError: null,
+        } satisfies DailyHealthState);
+      }
     }
+
     writeAtomicJson(
       resolve(options.stateDir, "daily-snapshot.json"),
       built.snapshot,
@@ -672,8 +1023,11 @@ export async function runDailyWorker(
       asOfDate: built.history.endDate,
       rowCount: built.history.rowCount,
       appendedCount,
+      backfilledGoldCount,
       compositeScore: built.initialLive.composite.score,
       zoneLabel: built.initialLive.composite.zoneLabel,
+      degraded,
+      ...(degradedReason ? { degradedReason } : {}),
     };
   });
 }

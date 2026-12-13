@@ -191,7 +191,12 @@ test("v2 systemd service and timer units configure hardened unprivileged executi
     assert.equal(svc.includes("UMask=0027"), true);
     assert.equal(svc.includes("Restart=on-failure"), true);
   }
-  assert.equal(dailyTimer.includes("OnCalendar=*-*-* 00:15:00 UTC"), true);
+  assert.equal(dailyService.includes("StartLimitBurst=2"), true);
+  assert.equal(liveService.includes("StartLimitBurst=2"), true);
+  assert.equal(dailyTimer.includes("OnCalendar=*-*-* 03:30:00 UTC"), true);
+  assert.equal(dailyTimer.includes("OnCalendar=*-*-* 06:30:00 UTC"), true);
+  assert.equal(dailyTimer.includes("OnCalendar=*-*-* 12:30:00 UTC"), true);
+  assert.equal(dailyTimer.includes("00:15:00 UTC"), false);
   assert.equal(liveTimer.includes("OnUnitActiveSec=3min"), true);
   assert.equal(trafficTimer.includes("OnUnitActiveSec=5min"), true);
 });
