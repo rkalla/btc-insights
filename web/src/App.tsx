@@ -1,27 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AllModelId } from "../../shared/types.ts";
-import {
-  BacktestLab,
-  computeLiveCustomComposite,
-} from "../components/BacktestLab.tsx";
 import { Header } from "../components/Header.tsx";
 import { HeroSpectrum } from "../components/HeroSpectrum.tsx";
 import { MasterChart } from "../components/MasterChart.tsx";
-import { PersonalDrawer } from "../components/PersonalDrawer.tsx";
 import { SignalGrid } from "../components/SignalGrid.tsx";
 import { VolatilityLab } from "../components/VolatilityLab.tsx";
 import {
   DEFAULT_PREFS,
-  DEFAULT_SIGNAL_WEIGHTS,
   applyPreset,
   clonePrefs,
-  hasCustomSignalWeights,
   parsePrefsFromHash,
   resolveInitialPrefs,
   savePrefsToStorage,
   updatePrefs,
   type ChartOverlayKey,
-  type SignalWeightsMap,
   type ThemeMode,
   type UserPrefs,
 } from "../lib/prefs.ts";
@@ -83,12 +75,6 @@ function DashboardSkeleton() {
   );
 }
 
-export interface SizingSyncRequest {
-  id: number;
-  weeklyUsd: number;
-  activateCustomScore: boolean;
-}
-
 export function App() {
   const [prefs, setPrefs] = useState<UserPrefs>(() => {
     const hash = typeof window !== "undefined" ? window.location.hash : "";
@@ -98,9 +84,6 @@ export function App() {
     useState<ChartOverlayKey | null>(null);
   const [activeSpotlightModel, setActiveSpotlightModel] =
     useState<AllModelId | null>(null);
-  const [simulatorWeeklyUsd, setSimulatorWeeklyUsd] = useState<number>(100);
-  const [sizingSyncRequest, setSizingSyncRequest] =
-    useState<SizingSyncRequest | null>(null);
 
   const { history, models, live, loading, error, pollError, isRefreshing, refresh } =
     useMarketData();
@@ -200,14 +183,6 @@ export function App() {
             document.getElementById("master-chart"))
         : document.getElementById("master-chart");
     });
-  }, [scrollToElementAfterCommit]);
-
-  const scrollToPersonalDrawer = useCallback(() => {
-    scrollToElementAfterCommit(
-      () =>
-        document.getElementById("personal-drawer-wrapper") ??
-        document.getElementById("personal-drawer"),
-    );
   }, [scrollToElementAfterCommit]);
 
   const handleClearSpotlight = useCallback(() => {
@@ -312,56 +287,6 @@ export function App() {
     scrollToMasterChart();
   }, [scrollToMasterChart]);
 
-  const handleChangeCustomWeights = useCallback((next: SignalWeightsMap) => {
-    setPrefs((prev) => updatePrefs(prev, { customSignalWeights: next }));
-  }, []);
-
-  const handleResetCustomWeights = useCallback(() => {
-    setPrefs((prev) =>
-      updatePrefs(prev, {
-        customSignalWeights: { ...DEFAULT_SIGNAL_WEIGHTS },
-      }),
-    );
-  }, []);
-
-  const customCompositeScore = useMemo(() => {
-    if (!live || !hasCustomSignalWeights(prefs.customSignalWeights)) {
-      return null;
-    }
-    return computeLiveCustomComposite(live, prefs.customSignalWeights).score;
-  }, [live, prefs.customSignalWeights]);
-
-  const handleChangeSimulatorWeeklyUsd = useCallback(
-    (nextWeeklyUsd: number) => {
-      if (!Number.isFinite(nextWeeklyUsd)) return;
-      const clamped = Math.min(100_000, Math.max(1, Math.round(nextWeeklyUsd)));
-      setSimulatorWeeklyUsd(clamped);
-    },
-    [],
-  );
-
-  const handleUseInSizingCalculator = useCallback(
-    ({
-      weeklyUsd,
-      useCustomScore,
-    }: {
-      weeklyUsd: number;
-      useCustomScore: boolean;
-    }) => {
-      const sanitizedWeeklyUsd = Number.isFinite(weeklyUsd)
-        ? Math.min(100_000, Math.max(1, Math.round(weeklyUsd)))
-        : 100;
-      handleChangeSimulatorWeeklyUsd(sanitizedWeeklyUsd);
-      setSizingSyncRequest((prev) => ({
-        id: (prev?.id ?? 0) + 1,
-        weeklyUsd: sanitizedWeeklyUsd,
-        activateCustomScore: useCustomScore,
-      }));
-      scrollToPersonalDrawer();
-    },
-    [handleChangeSimulatorWeeklyUsd, scrollToPersonalDrawer],
-  );
-
   return (
     <div
       className="min-h-screen"
@@ -462,30 +387,6 @@ export function App() {
               theme={prefs.theme}
               onOpenProjectionsPreset={handleOpenProjectionsPreset}
             />
-            <BacktestLab
-              history={history}
-              models={models}
-              live={live}
-              theme={prefs.theme}
-              customWeights={prefs.customSignalWeights}
-              onChangeCustomWeights={handleChangeCustomWeights}
-              onResetCustomWeights={handleResetCustomWeights}
-              weeklyUsd={simulatorWeeklyUsd}
-              onChangeWeeklyUsd={handleChangeSimulatorWeeklyUsd}
-              onUseInSizingCalculator={handleUseInSizingCalculator}
-            />
-            <div
-              id="personal-drawer-wrapper"
-              className="scroll-mt-16 sm:scroll-mt-20"
-            >
-              <PersonalDrawer
-                live={live}
-                customCompositeScore={customCompositeScore}
-                simulatorWeeklyUsd={simulatorWeeklyUsd}
-                onSyncSimulatorWeeklyUsd={handleChangeSimulatorWeeklyUsd}
-                externalSyncRequest={sizingSyncRequest}
-              />
-            </div>
           </>
         ) : null}
       </main>
@@ -523,6 +424,13 @@ export function App() {
               style={{ color: "var(--text-muted)" }}
             >
               llms.txt
+            </a>
+            <a
+              href="/simulator/"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Simulator
             </a>
             <a
               href="/insights/"

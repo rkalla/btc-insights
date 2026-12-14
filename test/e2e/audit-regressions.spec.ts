@@ -167,18 +167,18 @@ async function expectGitHubHeaderLinkRightOfThemeToggle(
 }
 
 test.describe("Issue #93 Permanent Audit Regression Suite", () => {
-  test("1. Axe WCAG 2.1 AA, <h1>, >=24px touch targets, zero $0.000/$0.0000, and mobile overflow across / and /insights/ in dark & light themes", async ({
+  test("1. Axe WCAG 2.1 AA, <h1>, >=24px touch targets, zero $0.000/$0.0000, and mobile overflow across /, /simulator/, and /insights/ in dark & light themes", async ({
     page,
   }, testInfo) => {
     const allowedHost = resolveAllowedHost(testInfo);
     const telemetry = attachTelemetryListeners(page, allowedHost);
 
-    // Desktop (1440x900): / with PersonalDrawer expanded (dark & light)
+    // Desktop (1440x900): / (dark & light)
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
-    await page.getByTestId("personal-drawer-toggle").click();
-    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
+    await expect(page.getByTestId("backtest-lab")).toHaveCount(0);
+    await expect(page.getByTestId("personal-drawer")).toHaveCount(0);
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
@@ -188,10 +188,11 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expect(page.locator("html")).toHaveClass(/light/);
     await expectFullAxeAndH1Clean(page);
 
-    // Desktop (1440x900): /insights/ (light & dark)
-    await page.goto("/insights/");
-    await expect(page.getByTestId("insights-page")).toBeVisible();
-    await expect(page.getByTestId("kpi-strip")).toBeVisible();
+    // Desktop (1440x900): /simulator/ with PersonalDrawer expanded (light & dark)
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
@@ -201,12 +202,23 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expect(page.locator("html")).toHaveClass(/dark/);
     await expectFullAxeAndH1Clean(page);
 
-    // Mobile (390x844): / with PersonalDrawer expanded (dark & light)
+    // Desktop (1440x900): /insights/ (dark & light)
+    await page.goto("/insights/");
+    await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(page.getByTestId("kpi-strip")).toBeVisible();
+    await expectFullAxeAndH1Clean(page);
+    await expectTouchTargetsCompliant(page);
+    await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expectFullAxeAndH1Clean(page);
+
+    // Mobile (390x844): / (light & dark)
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/");
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
-    await page.getByTestId("personal-drawer-toggle").click();
-    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
@@ -217,6 +229,26 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
         document.documentElement.clientWidth,
     );
     expect(mobileDashOverflow).toBeLessThanOrEqual(1);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expectFullAxeAndH1Clean(page);
+
+    // Mobile (390x844): /simulator/ with PersonalDrawer expanded (dark & light)
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
+    await expectFullAxeAndH1Clean(page);
+    await expectTouchTargetsCompliant(page);
+    await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
+    const mobileSimOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(mobileSimOverflow).toBeLessThanOrEqual(1);
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/light/);
@@ -316,7 +348,9 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
       "BTC/Gold Sub-Panel",
     );
 
-    // PersonalDrawer 5-zone strip renders untruncated labels & harmonized USD decimals
+    // PersonalDrawer 5-zone strip renders untruncated labels & harmonized USD decimals on /simulator/
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("personal-drawer")).toBeVisible();
     await page.getByTestId("personal-drawer-toggle").click();
     await expect(page.getByTestId("sizing-zone-strip")).toBeVisible();
 
@@ -441,7 +475,9 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
       "false",
     );
 
-    // BacktestLab legend stays strictly above chart canvas (no mobile collision)
+    // BacktestLab legend stays strictly above chart canvas (no mobile collision) on /simulator/
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
     const legendBox = (await page.getByTestId("bt-chart-legend").boundingBox())!;
     const btCanvasBox = (await page
       .getByTestId("backtest-chart")
@@ -463,13 +499,19 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
-    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
 
-    // Default score matches HeroSpectrum identically
+    // Capture HeroSpectrum score on / then navigate via header Simulator tab
     const heroScoreMatch = (
       await page.getByTestId("hero-spectrum").textContent()
     )?.match(/(\d+(?:\.\d)?)\s*\/\s*100/);
     expect(heroScoreMatch).not.toBeNull();
+
+    await page.locator('header a[href="/simulator/"]').click();
+    await page.waitForURL("**/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+
+    // Default score matches HeroSpectrum identically
     await expect(page.getByTestId("custom-composite-preview")).toContainText(
       `Today's Default Score`,
     );

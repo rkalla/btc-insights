@@ -69,6 +69,13 @@ export function InsightsApp() {
               Dashboard
             </a>
             <a
+              href="/simulator/"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Simulator
+            </a>
+            <a
               href="/data/traffic.json"
               className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}

@@ -138,6 +138,14 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     page,
   }) => {
     await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    const heroScoreMatch = (
+      await page.getByTestId("hero-spectrum").textContent()
+    )?.match(/(\d+(?:\.\d)?)\s*\/\s*100/);
+    expect(heroScoreMatch).not.toBeNull();
+
+    await page.locator('header a[href="/simulator/"]').click();
+    await page.waitForURL("**/simulator/");
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
 
     // Fresh page load must NOT write personal sizing to localStorage before user opts in
@@ -163,10 +171,6 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       "aria-pressed",
       "true",
     );
-    const heroScoreMatch = (
-      await page.getByTestId("hero-spectrum").textContent()
-    )?.match(/(\d+(?:\.\d)?)\s*\/\s*100/);
-    expect(heroScoreMatch).not.toBeNull();
     await expect(page.getByTestId("custom-composite-preview")).toContainText(
       `Today's Default Score`,
     );
@@ -426,16 +430,15 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     expect(clearedStorage).toBeNull();
   });
 
-  test("passes axe-core WCAG 2 AA accessibility checks across Layer 3 (dark & light) and fits mobile without overflow", async ({
+  test("passes axe-core WCAG 2 AA accessibility checks across Layer 3 & /simulator/ (dark & light) and fits mobile without overflow", async ({
     page,
   }) => {
     await page.goto("/");
     await expect(page.getByTestId("signal-grid")).toBeVisible();
 
-    // Expand one card & open Personal Drawer so axe audits expanded Layer 3 states too
+    // Expand one card on Dashboard
     await page.getByTestId("expand-signal-power-law").click();
-    await page.getByTestId("personal-drawer-toggle").click();
-    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
+    await expect(page.getByTestId("signal-details-power-law")).toBeVisible();
 
     const darkResults = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa"])
@@ -451,13 +454,35 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       .analyze();
     expect(lightResults.violations).toEqual([]);
 
-    // Mobile 390px viewport overflow check across entire dashboard including Layer 3
+    // Mobile 390px viewport overflow check across Dashboard Layer 3
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     expect(overflow).toBeLessThanOrEqual(1);
+
+    // Open Personal Drawer on /simulator/ and verify dark/light WCAG + mobile overflow
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("personal-drawer-content")).toBeVisible();
+    const simLightResults = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa"])
+      .analyze();
+    expect(simLightResults.violations).toEqual([]);
+    const simOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(simOverflow).toBeLessThanOrEqual(1);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.waitForTimeout(200);
+    const simDarkResults = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa"])
+      .analyze();
+    expect(simDarkResults.violations).toEqual([]);
   });
 
   test("desktop (1440x900) & mobile (390x844) BacktestLab layout, legend separation, 2-col custom dates, >=44px touch targets, WCAG & screenshots", async ({
@@ -465,7 +490,7 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
   }, testInfo) => {
     // 1. Desktop (1440x900) dark & light screenshots + checks
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto("/");
+    await page.goto("/simulator/");
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
     await page.getByTestId("bt-rules-toggle").click();
     await page.getByTestId("use-in-sizing-cta").click();
@@ -497,7 +522,7 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/dark/);
-    await page.goto("/");
+    await page.goto("/simulator/");
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
 
     // Step 3 starts collapsed on mobile

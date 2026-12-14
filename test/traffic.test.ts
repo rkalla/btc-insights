@@ -219,6 +219,36 @@ describe("traffic classification", () => {
     assert.deepEqual(
       classifyTrafficRequest({
         method: "GET",
+        path: "/simulator/",
+        status: 200,
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1",
+      }),
+      { category: "human", canonicalPath: "/simulator" },
+    );
+    assert.deepEqual(
+      classifyTrafficRequest({
+        method: "GET",
+        path: "/simulator",
+        status: 200,
+        userAgent:
+          "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+      }),
+      { category: "ai_agent", canonicalPath: "/simulator" },
+    );
+    assert.deepEqual(
+      classifyTrafficRequest({
+        method: "GET",
+        path: "/simulator/index.html",
+        status: 200,
+        userAgent:
+          "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+      }),
+      { category: "search_bot", canonicalPath: "/simulator" },
+    );
+    assert.deepEqual(
+      classifyTrafficRequest({
+        method: "GET",
         path: "/insights/",
         status: 200,
         userAgent:
@@ -587,6 +617,33 @@ describe("rollupNginxLogs hourly/daily bucketing & zero-PII guarantees", () => {
     assert.equal(serialized.includes("/.env"), false);
     assert.equal(serialized.includes("status/999"), false);
     assert.equal(serialized.includes("q=btc"), false);
+  });
+
+  test("aggregates /simulator, /simulator/, and /simulator/index.html into canonical /simulator in topPages", () => {
+    const now = new Date("2026-12-05T15:20:00Z");
+    const lines = [
+      makeLogLine({
+        stamp: "05/Dec/2026:14:00:00 +0000",
+        path: "/simulator",
+        xff: "203.0.113.10",
+      }),
+      makeLogLine({
+        stamp: "05/Dec/2026:14:05:00 +0000",
+        path: "/simulator/",
+        xff: "203.0.113.11",
+      }),
+      makeLogLine({
+        stamp: "05/Dec/2026:14:10:00 +0000",
+        path: "/simulator/index.html",
+        ua: "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+        xff: "192.0.2.51",
+      }),
+    ];
+    const doc = rollupNginxLogs(lines.join("\n"), now);
+    assert.equal(doc.totals24h.humans, 2);
+    assert.equal(doc.totals24h.aiAgents, 1);
+    const pageMap = Object.fromEntries(doc.topPages.map((p) => [p.key, p.count]));
+    assert.equal(pageMap["/simulator"], 3);
   });
 
   test("preserves rotated-out priorDaily history while letting live logs supersede current dates", () => {

@@ -73,6 +73,9 @@ function buildFixtureTrafficLogs(now: Date): string {
       `127.0.0.1 - - [${stamp}] "GET /insights/ HTTP/1.1" 200 3200 "https://btcinsights.app/" "${humanUa}" "203.0.113.${ipOctet}" "btcinsights.app"`,
     );
     lines.push(
+      `127.0.0.1 - - [${stamp}] "GET /simulator/ HTTP/1.1" 200 3400 "https://btcinsights.app/" "${humanUa}" "203.0.113.${ipOctet}" "btcinsights.app"`,
+    );
+    lines.push(
       `127.0.0.1 - - [${stamp}] "GET /data/live.json HTTP/1.1" 200 1800 "-" "${humanUa}" "203.0.113.${ipOctet}" "btcinsights.app"`,
     );
     lines.push(
@@ -100,9 +103,13 @@ function buildFixtureTrafficLogs(now: Date): string {
 }
 
 export default async function globalSetup(): Promise<void> {
-  if (!existsSync(resolve(distDir, "index.html"))) {
+  if (
+    !existsSync(resolve(distDir, "index.html")) ||
+    !existsSync(resolve(distDir, "simulator", "index.html")) ||
+    !existsSync(resolve(distDir, "insights", "index.html"))
+  ) {
     throw new Error(
-      "Missing dist/index.html. Run `npm run build` before `npm run test:e2e`.",
+      "Missing dist/ HTML entrypoints. Run `npm run build` before `npm run test:e2e`.",
     );
   }
 

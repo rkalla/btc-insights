@@ -16,6 +16,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(rootDir, "web/index.html"),
+        simulator: resolve(rootDir, "web/simulator/index.html"),
         insights: resolve(rootDir, "web/insights/index.html"),
       },
       output: {

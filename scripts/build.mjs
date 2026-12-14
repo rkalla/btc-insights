@@ -75,6 +75,8 @@ async function main() {
   const requiredFiles = [
     join(distDir, "index.html"),
     join(distDir, "index.html.gz"),
+    join(distDir, "simulator", "index.html"),
+    join(distDir, "simulator", "index.html.gz"),
     join(distDir, "insights", "index.html"),
     join(distDir, "insights", "index.html.gz"),
     join(distDir, "favicon.ico"),

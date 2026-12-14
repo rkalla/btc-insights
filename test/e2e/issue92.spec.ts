@@ -138,7 +138,7 @@ async function expectTouchTargetsCompliant(page: Page): Promise<void> {
 }
 
 test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, Dark & Light)", () => {
-  test("passes full Axe WCAG + heading/landmark rules on / and /insights/ across desktop & mobile in dark & light modes, plus WCAG 2.5.8 target sizes", async ({
+  test("passes full Axe WCAG + heading/landmark rules on /, /simulator/, and /insights/ across desktop & mobile in dark & light modes, plus WCAG 2.5.8 target sizes", async ({
     page,
   }, testInfo) => {
     const allowedHost = resolveAllowedHost(testInfo);
@@ -155,10 +155,9 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.locator("html")).toHaveClass(/light/);
     await expectFullAxeClean(page);
 
-    // 2. Desktop (1440x900) on /insights/ (light -> dark)
-    await page.goto("/insights/");
-    await expect(page.getByTestId("insights-page")).toBeVisible();
-    await expect(page.getByTestId("kpi-strip")).toBeVisible();
+    // 2. Desktop (1440x900) on /simulator/ (light -> dark)
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
     await expectFullAxeClean(page);
     await expectTouchTargetsCompliant(page);
 
@@ -166,10 +165,10 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.locator("html")).toHaveClass(/dark/);
     await expectFullAxeClean(page);
 
-    // 3. Mobile (390x844) on / (dark -> light)
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/");
-    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    // 3. Desktop (1440x900) on /insights/ (dark -> light)
+    await page.goto("/insights/");
+    await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(page.getByTestId("kpi-strip")).toBeVisible();
     await expectFullAxeClean(page);
     await expectTouchTargetsCompliant(page);
 
@@ -177,7 +176,28 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.locator("html")).toHaveClass(/light/);
     await expectFullAxeClean(page);
 
-    // 4. Mobile (390x844) on /insights/ (light -> dark)
+    // 4. Mobile (390x844) on / (light -> dark)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expectFullAxeClean(page);
+    await expectTouchTargetsCompliant(page);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expectFullAxeClean(page);
+
+    // 5. Mobile (390x844) on /simulator/ (dark -> light)
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expectFullAxeClean(page);
+    await expectTouchTargetsCompliant(page);
+
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expectFullAxeClean(page);
+
+    // 6. Mobile (390x844) on /insights/ (light -> dark)
     await page.goto("/insights/");
     await expect(page.getByTestId("insights-page")).toBeVisible();
     await expect(page.getByTestId("kpi-strip")).toBeVisible();
@@ -591,6 +611,28 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
         document.documentElement.clientWidth,
     );
     expect(staleOverflow).toBeLessThanOrEqual(1);
+
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("stale-badge")).toBeVisible();
+    const staleSimHeaderBox = (await page.locator("header").boundingBox())!;
+    expect(staleSimHeaderBox.height).toBeLessThanOrEqual(62);
+    const staleSimOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(staleSimOverflow).toBeLessThanOrEqual(1);
+
+    await page.goto("/insights/");
+    await expect(page.getByTestId("live-status-pill")).toBeVisible();
+    const insightsHeaderBox = (await page.locator("header").boundingBox())!;
+    expect(insightsHeaderBox.height).toBeLessThanOrEqual(62);
+    const insightsOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(insightsOverflow).toBeLessThanOrEqual(1);
 
     expectCleanTelemetry(telemetry);
   });

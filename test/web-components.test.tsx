@@ -85,7 +85,15 @@ describe("Header component rendering", () => {
     );
     assert.ok(html.includes("BTC Insights"));
     assert.ok(html.includes('href="/"'));
+    assert.ok(html.includes('href="/simulator/"'));
     assert.ok(html.includes('href="/insights/"'));
+    assert.ok(html.includes("Dashboard"));
+    assert.ok(html.includes("Simulator"));
+    assert.ok(html.includes("Traffic"));
+    assert.ok(html.indexOf('href="/"') < html.indexOf('href="/simulator/"'));
+    assert.ok(
+      html.indexOf('href="/simulator/"') < html.indexOf('href="/insights/"'),
+    );
     assert.ok(html.includes("12:55 UTC"));
     assert.ok(html.includes("10m ago"));
     assert.equal(html.includes('data-testid="stale-badge"'), false);
@@ -178,6 +186,28 @@ describe("Header component rendering", () => {
       />,
     );
     assert.ok(staleBlock.includes('data-testid="stale-badge"'));
+  });
+
+  test("marks Simulator tab active on /simulator/ and renders live status pill", () => {
+    const html = renderToStaticMarkup(
+      <Header
+        activeRoute="simulator"
+        theme="dark"
+        onToggleTheme={() => {}}
+        live={live}
+        nowMs={Date.parse("2026-12-05T13:05:00.000Z")}
+      />,
+    );
+    assert.ok(html.includes('href="/simulator/" aria-current="page"'));
+    assert.equal(html.includes('href="/" aria-current="page"'), false);
+    assert.equal(html.includes('href="/insights/" aria-current="page"'), false);
+    assert.ok(html.includes('data-testid="live-status-pill"'));
+    assert.ok(html.includes("12:55 UTC"));
+    assert.ok(html.includes('data-testid="github-repo-link"'));
+    assert.ok(
+      html.indexOf('data-testid="github-repo-link"') >
+        html.indexOf('data-testid="theme-toggle"'),
+    );
   });
 
   test("renders live 5-min traffic freshness on /insights/ without ever showing Static Feed", () => {

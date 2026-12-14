@@ -68,6 +68,9 @@ const FEED_PATHS = new Set<string>([
 const CANONICAL_PAGE_ALIASES: Readonly<Record<string, string>> = {
   "/": "/",
   "/index.html": "/",
+  "/simulator": "/simulator",
+  "/simulator/": "/simulator",
+  "/simulator/index.html": "/simulator",
   "/insights": "/insights",
   "/insights/": "/insights",
   "/insights/index.html": "/insights",

@@ -40,6 +40,8 @@ test -z \"\$(find /var/www/html -name '.*')\"
 for f in \
   /var/www/html/index.html \
   /var/www/html/index.html.gz \
+  /var/www/html/simulator/index.html \
+  /var/www/html/simulator/index.html.gz \
   /var/www/html/insights/index.html \
   /var/www/html/insights/index.html.gz \
   /var/www/html/llms.txt \
@@ -59,6 +61,7 @@ for f in \
 done
 sudo -u www-data test ! -w /var/www/html
 sudo -u www-data test ! -w /var/www/html/index.html
+sudo -u www-data test ! -w /var/www/html/simulator/index.html
 sudo -u www-data test ! -w /var/www/html/insights/index.html
 sudo -u www-data test ! -w /var/www/html/data
 echo 'locked'
@@ -87,6 +90,8 @@ check_route() {
 }
 
 check_route '/' 'public, max-age=60, stale-while-revalidate=300'
+check_route '/simulator' 'public, max-age=60, stale-while-revalidate=300'
+check_route '/simulator/' 'public, max-age=60, stale-while-revalidate=300'
 check_route '/insights' 'public, max-age=60, stale-while-revalidate=300'
 check_route '/insights/' 'public, max-age=60, stale-while-revalidate=300'
 check_route '/data/summary.json' 'public, max-age=30, stale-while-revalidate=120'

@@ -10,7 +10,7 @@ import type { ThemeMode } from "../lib/prefs.ts";
 const GITHUB_REPO_URL = "https://github.com/rkalla/btc-insights";
 
 export interface HeaderProps {
-  activeRoute: "dashboard" | "insights";
+  activeRoute: "dashboard" | "simulator" | "insights";
   theme: ThemeMode;
   onToggleTheme: () => void;
   live?: LiveDocument | null;
@@ -108,7 +108,7 @@ export function Header({
         <div className="flex min-w-0 items-center gap-1 sm:gap-6">
           <a
             href="/"
-            className="inline-flex min-h-[32px] items-center gap-1 whitespace-nowrap text-[11px] font-semibold tracking-tight no-underline sm:min-h-[36px] sm:gap-2.5 sm:text-base"
+            className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center gap-1 whitespace-nowrap text-[11px] font-semibold tracking-tight no-underline sm:min-h-[36px] sm:justify-start sm:gap-2.5 sm:text-base"
             style={{ color: "var(--text-primary)" }}
           >
             <span
@@ -137,7 +137,7 @@ export function Header({
                 <circle cx="13.8" cy="3.8" r="1.7" fill="var(--accent-brand)" />
               </svg>
             </span>
-            <span>BTC Insights</span>
+            <span className="sr-only sm:not-sr-only">BTC Insights</span>
           </a>
 
           <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
@@ -157,6 +157,23 @@ export function Header({
               }}
             >
               Dashboard
+            </a>
+            <a
+              href="/simulator/"
+              aria-current={activeRoute === "simulator" ? "page" : undefined}
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
+              style={{
+                color:
+                  activeRoute === "simulator"
+                    ? "var(--text-primary)"
+                    : "var(--text-muted)",
+                backgroundColor:
+                  activeRoute === "simulator"
+                    ? "var(--bg-hover)"
+                    : "transparent",
+              }}
+            >
+              Simulator
             </a>
             <a
               href="/insights/"
