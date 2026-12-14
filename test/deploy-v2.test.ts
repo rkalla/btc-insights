@@ -75,6 +75,19 @@ test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
   );
   assert.equal(nginxConf.includes("gzip_static on;"), true);
   assert.equal(nginxConf.includes("limit_req_zone"), true);
+  assert.equal(
+    nginxConf.includes(
+      "limit_req_zone $btc_client_key zone=btc_data_req:10m rate=3r/s;",
+    ),
+    true,
+  );
+  assert.equal(nginxConf.includes("location /data/ {"), true);
+  assert.equal(nginxConf.includes("location = /llms.txt {"), true);
+  assert.equal(
+    nginxConf.includes("limit_req zone=btc_data_req burst=5 nodelay;"),
+    true,
+  );
+  assert.equal(nginxConf.includes("location ^~ /data/"), false);
   assert.equal(nginxConf.includes("limit_conn_zone"), true);
   assert.equal(nginxConf.includes("server_tokens off;"), true);
   assert.equal(nginxConf.includes("autoindex off;"), true);
