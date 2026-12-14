@@ -98,11 +98,11 @@ const WINDOW_PRESETS: ReadonlyArray<{
   label: string;
   startDate: ISODate;
 }> = [
+  { id: "2012", label: "2012", startDate: "2012-01-01" },
+  { id: "2015", label: "2015", startDate: "2015-01-01" },
+  { id: "2017", label: "2017", startDate: "2017-01-01" },
   { id: "2018", label: "2018", startDate: "2018-01-01" },
   { id: "2021", label: "2021", startDate: "2021-01-01" },
-  { id: "2017", label: "2017", startDate: "2017-01-01" },
-  { id: "2015", label: "2015", startDate: "2015-01-01" },
-  { id: "2012", label: "2012", startDate: "2012-01-01" },
 ];
 
 const WEIGHT_PRESETS: ReadonlyArray<{
