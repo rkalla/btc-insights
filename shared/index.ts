@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export * from "./history.ts";
 export * from "./math.ts";
 export * from "./models/power-law.ts";
 export * from "./models/cycle-lows.ts";

@@ -10,6 +10,7 @@ import {
   computeCompositeScore,
   evaluateRegimeBreak,
 } from "../shared/composite.ts";
+import { encodeHistoryDocument } from "../shared/history.ts";
 import {
   addDays,
   diffDays,
@@ -1303,7 +1304,10 @@ export async function runDailyWorker(
       deps.siteDir ?? process.env.SITE_DIR ?? resolve(options.dataDir, "..");
     const llmsPath = resolve(siteDir, "llms.txt");
 
-    writeAtomicFileWithGzip(historyPath, JSON.stringify(built.history));
+    writeAtomicFileWithGzip(
+      historyPath,
+      JSON.stringify(encodeHistoryDocument(built.history)),
+    );
     writeAtomicFileWithGzip(modelsPath, JSON.stringify(built.models));
 
     const livePath = resolve(options.dataDir, "live.json");

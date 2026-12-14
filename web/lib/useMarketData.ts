@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  decodeHistoryDocument,
+  isValidWireHistoryDocument,
+} from "../../shared/history.ts";
 import type {
   HistoryDocument,
   ISODate,
   ISOTimestamp,
   LiveDocument,
   ModelsDocument,
+  WireHistoryDocument,
 } from "../../shared/types.ts";
 
 export const LIVE_POLL_INTERVAL_MS = 60_000;
@@ -18,21 +23,27 @@ export interface MarketDataState {
   models: ModelsDocument | null;
   live: LiveDocument | null;
   loading: boolean;
+  liveLoading: boolean;
+  dailyLoading: boolean;
   error: string | null;
+  liveError: string | null;
+  dailyError: string | null;
   pollError: string | null;
   lastPollAt: number | null;
   isRefreshing: boolean;
   refresh: () => Promise<void>;
 }
 
-export function isValidHistoryDocument(doc: unknown): doc is HistoryDocument {
-  if (!doc || typeof doc !== "object") return false;
-  const d = doc as Partial<HistoryDocument>;
-  return (
-    d.schemaVersion === MARKET_FEED_SCHEMA_VERSION &&
-    Array.isArray(d.rows) &&
-    d.rows.length > 0
-  );
+export function isValidHistoryDocument(doc: unknown): doc is WireHistoryDocument {
+  return isValidWireHistoryDocument(doc);
+}
+
+function parseHistoryDocument(raw: WireHistoryDocument): HistoryDocument {
+  const decoded = decodeHistoryDocument(raw);
+  if (!decoded) {
+    throw new Error("Malformed /data/history.json");
+  }
+  return decoded;
 }
 
 export function isValidModelsDocument(doc: unknown): doc is ModelsDocument {
@@ -170,8 +181,10 @@ export function useMarketData(
   const [history, setHistory] = useState<HistoryDocument | null>(null);
   const [models, setModels] = useState<ModelsDocument | null>(null);
   const [live, setLive] = useState<LiveDocument | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [dailyLoading, setDailyLoading] = useState(true);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [dailyError, setDailyError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [lastPollAt, setLastPollAt] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -179,6 +192,8 @@ export function useMarketData(
   const mountedRef = useRef(true);
   const liveInFlightRef = useRef(false);
   const dailyInFlightRef = useRef(false);
+  const hasLiveRef = useRef(false);
+  const hasDailyRef = useRef(false);
   const lastPollAtRef = useRef<number>(0);
   const lastOnchainAsOfRef = useRef<ISOTimestamp | null>(null);
   const historyEndDateRef = useRef<ISODate | null>(null);
@@ -188,8 +203,8 @@ export function useMarketData(
       if (dailyInFlightRef.current) return;
       dailyInFlightRef.current = true;
       try {
-        const [nextHistory, nextModels] = await Promise.all([
-          fetchJson<HistoryDocument>(HISTORY_FEED_URL, {
+        const [rawHistory, nextModels] = await Promise.all([
+          fetchJson<WireHistoryDocument>(HISTORY_FEED_URL, {
             signal,
             cache: "no-cache",
           }),
@@ -199,20 +214,21 @@ export function useMarketData(
           }),
         ]);
         if (!mountedRef.current) return;
-        const validHistory = isValidHistoryDocument(nextHistory);
+        const nextHistory = decodeHistoryDocument(rawHistory);
         const validModels = isValidModelsDocument(nextModels);
-        if (validHistory) {
+        if (nextHistory) {
+          hasDailyRef.current = validModels;
           setHistory(nextHistory);
           historyEndDateRef.current = nextHistory.endDate;
         }
         if (validModels) {
           setModels(nextModels);
         }
-        if (validHistory && validModels) {
+        if (nextHistory && validModels) {
           if (targetOnchainAsOf) {
             lastOnchainAsOfRef.current = targetOnchainAsOf;
           }
-          setError(null);
+          setDailyError(null);
         }
       } catch {
         // Keep existing daily data intact on background refresh failure;
@@ -277,68 +293,111 @@ export function useMarketData(
       signal?: AbortSignal,
       options: { forceReload?: boolean } = {},
     ) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const dailyCache: RequestCache = options.forceReload
-          ? "reload"
-          : "default";
-        const liveCache: RequestCache = options.forceReload
-          ? "reload"
-          : "no-cache";
-        const [nextHistory, nextModels, nextLive] = await Promise.all([
-          fetchValidatedJson(
-            HISTORY_FEED_URL,
-            isValidHistoryDocument,
-            "Malformed /data/history.json",
-            { signal, cache: dailyCache },
-          ),
-          fetchValidatedJson(
-            MODELS_FEED_URL,
-            isValidModelsDocument,
-            "Malformed /data/models.json",
-            { signal, cache: dailyCache },
-          ),
-          fetchValidatedJson(
-            LIVE_FEED_URL,
-            isValidLiveDocument,
-            "Malformed /data/live.json",
-            { signal, cache: liveCache },
-          ),
-        ]);
-        if (!mountedRef.current) return;
+      const dailyCache: RequestCache = options.forceReload
+        ? "reload"
+        : "default";
+      const liveCache: RequestCache = options.forceReload
+        ? "reload"
+        : "no-cache";
 
-        historyEndDateRef.current = nextHistory.endDate;
-        lastPollAtRef.current = Date.now();
+      if (options.forceReload || !hasLiveRef.current) {
+        setLiveLoading(true);
+        setLiveError(null);
+      }
+      if (options.forceReload || !hasDailyRef.current) {
+        setDailyLoading(true);
+        setDailyError(null);
+      }
 
-        setHistory(nextHistory);
-        setModels(nextModels);
-        setLive(nextLive);
-        setLastPollAt(lastPollAtRef.current);
-        setPollError(null);
+      const livePromise = fetchValidatedJson(
+        LIVE_FEED_URL,
+        isValidLiveDocument,
+        "Malformed /data/live.json",
+        { signal, cache: liveCache },
+      )
+        .then((nextLive) => {
+          if (!mountedRef.current) return null;
+          hasLiveRef.current = true;
+          lastPollAtRef.current = Date.now();
+          setLive(nextLive);
+          setLastPollAt(lastPollAtRef.current);
+          setPollError(null);
+          setLiveError(null);
+          setLiveLoading(false);
+          return nextLive;
+        })
+        .catch((err) => {
+          if (!mountedRef.current) return null;
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return null;
+          }
+          setLiveError(
+            err instanceof Error ? err.message : "Unable to load live market data",
+          );
+          setLiveLoading(false);
+          return null;
+        });
 
-        // If browser cache returned an older history.json than live.asOf.onchainDaily,
-        // immediately revalidate daily feeds with cache: "no-cache".
+      dailyInFlightRef.current = true;
+      const dailyPromise = Promise.all([
+        fetchValidatedJson(
+          HISTORY_FEED_URL,
+          isValidHistoryDocument,
+          "Malformed /data/history.json",
+          { signal, cache: dailyCache },
+        ),
+        fetchValidatedJson(
+          MODELS_FEED_URL,
+          isValidModelsDocument,
+          "Malformed /data/models.json",
+          { signal, cache: dailyCache },
+        ),
+      ])
+        .then(([rawHistory, nextModels]) => {
+          const nextHistory = parseHistoryDocument(rawHistory);
+          if (!mountedRef.current) return null;
+          hasDailyRef.current = true;
+          historyEndDateRef.current = nextHistory.endDate;
+          setHistory(nextHistory);
+          setModels(nextModels);
+          setDailyError(null);
+          setDailyLoading(false);
+          return nextHistory;
+        })
+        .catch((err) => {
+          if (!mountedRef.current) return null;
+          if (err instanceof DOMException && err.name === "AbortError") {
+            return null;
+          }
+          setDailyError(
+            err instanceof Error ? err.message : "Unable to load market data",
+          );
+          setDailyLoading(false);
+          return null;
+        })
+        .finally(() => {
+          dailyInFlightRef.current = false;
+        });
+
+      const [resolvedLive, resolvedHistory] = await Promise.all([
+        livePromise,
+        dailyPromise,
+      ]);
+      if (!mountedRef.current) return;
+
+      // If browser cache returned an older history.json than live.asOf.onchainDaily,
+      // immediately revalidate daily feeds with cache: "no-cache".
+      if (resolvedLive && resolvedHistory) {
         if (
           shouldRefreshDailyFeeds(
             null,
-            nextLive.asOf.onchainDaily,
-            nextHistory.endDate,
+            resolvedLive.asOf.onchainDaily,
+            resolvedHistory.endDate,
           )
         ) {
-          void refreshDailyFeeds(signal, nextLive.asOf.onchainDaily);
+          void refreshDailyFeeds(signal, resolvedLive.asOf.onchainDaily);
         } else {
-          lastOnchainAsOfRef.current = nextLive.asOf.onchainDaily;
-        }
-      } catch (err) {
-        if (!mountedRef.current) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        setError(
-          err instanceof Error ? err.message : "Unable to load market data",
-        );
-      } finally {
-        if (mountedRef.current) {
-          setLoading(false);
+          lastOnchainAsOfRef.current = resolvedLive.asOf.onchainDaily;
         }
       }
     },
@@ -411,12 +470,19 @@ export function useMarketData(
     await pollLive();
   }, [history, models, live, loadAll, pollLive]);
 
+  const loading = liveLoading || dailyLoading;
+  const error = liveError ?? dailyError;
+
   return {
     history,
     models,
     live,
     loading,
+    liveLoading,
+    dailyLoading,
     error,
+    liveError,
+    dailyError,
     pollError,
     lastPollAt,
     isRefreshing,
