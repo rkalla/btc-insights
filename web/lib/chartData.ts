@@ -17,7 +17,7 @@ import {
 import { evaluateCycleLowsFloor } from "../../shared/models/cycle-lows.ts";
 import { buildBearAnaloguePaths } from "../../shared/models/cycle-phase.ts";
 import {
-  DEFAULT_TROUGH_MULTIPLIER,
+  PRE_CONFIRMATION_TROUGH_MULTIPLIER,
   evaluateLogLogPeak,
 } from "../../shared/models/log-log-peaks.ts";
 import { evaluatePowerLaw } from "../../shared/models/power-law.ts";
@@ -352,7 +352,7 @@ export function prepareChartDataset(
     Number.isFinite(models.logLogPeaks.troughMultiplier) &&
     models.logLogPeaks.troughMultiplier > 0
       ? models.logLogPeaks.troughMultiplier
-      : DEFAULT_TROUGH_MULTIPLIER;
+      : PRE_CONFIRMATION_TROUGH_MULTIPLIER;
   const liveLogLogTrough =
     liveLogLogPeak !== null
       ? roundTo(liveLogLogPeak * troughMultiplier, 2)

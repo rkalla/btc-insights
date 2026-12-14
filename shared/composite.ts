@@ -49,7 +49,7 @@ export const MODEL_METADATA: readonly ModelMetadata[] = [
     category: "core",
     weight: CORE_SIGNAL_WEIGHTS["cycle-lows"],
     summary:
-      "Log-log OLS regression across historical bear-market lows against cumulative Block Height (and days-since-Genesis clock variant).",
+      "Log-log OLS regression across historical bear-market lows against cumulative Block Height (and days-since-Genesis clock variant), admitting walk-forward anchors strictly after window closure and >= +100% spot recovery.",
     formula: "log10(P_low) = a + b * log10(BlockHeight)  (b ≈ 5.62, R² ≈ 99.96%)",
     whereItBreaks:
       "Fitted on only 4 historical bear bottoms; a single structural regime shift or deeper-than-trend macro liquidity shock can breach the floor before mean-reversion.",
@@ -61,7 +61,7 @@ export const MODEL_METADATA: readonly ModelMetadata[] = [
     category: "core",
     weight: CORE_SIGNAL_WEIGHTS["log-log-peaks"],
     summary:
-      "Institutional-era power-law anchored to 2017, 2021, and 2025 cycle peaks with a parallel lower trough band to adjust for shrinking bull-peak overshoots.",
+      "Institutional-era power-law anchored to 2017, 2021, and 2025 cycle peaks with a causally updated trough band; walk-forward peaks admit only after window closure and >= 40% drawdown.",
     formula: "P_peak(t) ∝ (days since Genesis)^2.98,  P_trough(t) = k * P_peak(t)",
     whereItBreaks:
       "Anchored to three post-2017 tops; if ETF/sovereign flows re-accelerate volatility or elongate cycles, peaks could exceed or lag the ~2.98 slope.",

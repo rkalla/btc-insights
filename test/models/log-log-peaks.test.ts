@@ -51,4 +51,14 @@ describe("Post-2017 Diminishing-Return Log-Log Model", () => {
     assert.ok(series.points[idx2022].peak !== null);
     assert.ok((series.points[idx2022].score ?? 100) < 20);
   });
+
+  test("records strictly causal confirmDate for every institutional peak anchor", () => {
+    assert.deepEqual(
+      series.anchors.map((a) => a.confirmDate),
+      ["2018-03-01", "2022-01-21", "2026-02-04"],
+    );
+    for (const anchor of series.anchors) {
+      assert.ok(anchor.confirmDate && anchor.confirmDate > anchor.date);
+    }
+  });
 });

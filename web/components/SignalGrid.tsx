@@ -591,7 +591,10 @@ function CalibrationDetails({
                 borderColor: "var(--border-subtle)",
               }}
             >
-              <div style={{ color: "var(--text-dim)" }}>{a.date}</div>
+              <div style={{ color: "var(--text-dim)" }}>
+                {a.date}
+                {a.confirmDate ? ` · conf. ${a.confirmDate}` : ""}
+              </div>
               <div
                 className="font-semibold"
                 style={{ color: "var(--text-primary)" }}
@@ -601,6 +604,14 @@ function CalibrationDetails({
             </div>
           ))}
         </div>
+        <p
+          className="text-[11px] leading-relaxed"
+          style={{ color: "var(--text-dim)" }}
+        >
+          Causal walk-forward rule: each bear low enters historical scoring only
+          once its cycle window closes and spot recovers ≥ +100% off the low
+          (zero look-ahead).
+        </p>
       </div>
     );
   }
@@ -635,6 +646,16 @@ function CalibrationDetails({
             </div>
           ))}
         </div>
+        <p
+          className="text-[11px] leading-relaxed"
+          style={{ color: "var(--text-dim)" }}
+        >
+          Causal walk-forward rule: each peak enters historical scoring only
+          after its cycle window closes and spot draws down ≥ 40% off the peak.
+          Trough multiplier k ({models.logLogPeaks.troughMultiplier.toFixed(3)}{" "}
+          current) is computed causally from the latest confirmed post-2017 bear
+          low against the active peak OLS (0.20 pre-confirmation fallback).
+        </p>
       </div>
     );
   }
