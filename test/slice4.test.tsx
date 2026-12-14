@@ -97,9 +97,13 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
 
     assert.deepEqual(clientSim.summary, directWorker);
     assert.deepEqual(clientSim.summary, workerDca);
-    assert.equal(clientSim.points.length, workerDca.weeks);
+    assert.ok(
+      clientSim.points.length === workerDca.weeks ||
+        clientSim.points.length === workerDca.weeks + 1,
+    );
 
     const lastPt = clientSim.points[clientSim.points.length - 1];
+    assert.equal(lastPt.date, workerDca.endDate);
     assert.ok(
       Math.abs(lastPt.dynamicEffectiveBtc - workerDca.dynamicDcaBtc) < 1e-12,
     );
@@ -107,6 +111,12 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     assert.ok(
       Math.abs(
         clientSim.dynamicFinalValueUsd - workerDca.dynamicDcaBtc * lastPt.price,
+      ) < 1e-6,
+    );
+    assert.ok(
+      Math.abs(
+        clientSim.dynamicFinalValueUsd -
+          (clientSim.actualDynamicBtc * lastPt.price + clientSim.unspentCashUsd),
       ) < 1e-6,
     );
     assert.ok(clientSim.steadyMaxDrawdownPct <= 0);
@@ -555,18 +565,132 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.ok(html.includes("-50%"));
   });
 
-  test("BacktestLab renders controls, custom weights, KPIs, and valid ECharts options in BTC and USD modes", () => {
+  test("W1 & W2: computeLiveCustomComposite preserves exact default score, proportional weights, and warming-up effective share redistribution", () => {
+    // 1. Real seed live snapshot: default & 2x proportional weights match live.composite.score identically
+    const defaultRes = computeLiveCustomComposite(live, DEFAULT_SIGNAL_WEIGHTS);
+    const scaled2x: SignalWeightsMap = {
+      "power-law": 0.4,
+      "onchain-mvrv": 0.4,
+      "technical-sma": 0.4,
+      "macro-liquidity": 0.4,
+      "derivatives-funding": 0.4,
+    };
+    const scaledRes = computeLiveCustomComposite(live, scaled2x);
+    assert.equal(defaultRes.score, Math.round(live.composite.score * 10) / 10);
+    assert.equal(scaledRes.score, defaultRes.score);
+
+    // 2. Rounding-drift guard (12.7 vs 12.8): 1-decimal signal scores average to 12.78 -> 12.8,
+    // while live.composite.score is 12.7; W1 short-circuit must return 12.7 identically.
+    const liveRoundingCase: LiveDocument = {
+      ...live,
+      composite: {
+        ...live.composite,
+        score: 12.7,
+        zoneId: "deep-value",
+        zoneLabel: "Deep Value",
+      },
+      signals: [
+        { ...live.signals[0]!, id: "power-law", score: 10.1, baseWeight: 0.2, effectiveWeight: 0.2 },
+        { ...live.signals[1]!, id: "onchain-mvrv", score: 12.3, baseWeight: 0.2, effectiveWeight: 0.2 },
+        { ...live.signals[2]!, id: "technical-sma", score: 14.5, baseWeight: 0.2, effectiveWeight: 0.2 },
+        { ...live.signals[3]!, id: "macro-liquidity", score: 11.4, baseWeight: 0.2, effectiveWeight: 0.2 },
+        { ...live.signals[4]!, id: "derivatives-funding", score: 15.6, baseWeight: 0.2, effectiveWeight: 0.2 },
+      ],
+    };
+    assert.equal(
+      computeLiveCustomComposite(liveRoundingCase, DEFAULT_SIGNAL_WEIGHTS).score,
+      12.7,
+    );
+    assert.equal(computeLiveCustomComposite(liveRoundingCase, scaled2x).score, 12.7);
+
+    // 3. W2: Warming-up / unavailable pillar (effectiveWeight === 0 && baseWeight > 0)
+    // redistributes weights 25/25/25/25/0 and is surfaced in effectiveWeights + unavailableSignals.
+    const liveWarmup: LiveDocument = {
+      ...live,
+      composite: { ...live.composite, score: 25.0 },
+      signals: live.signals.map((s) =>
+        s.id === "derivatives-funding"
+          ? {
+              ...s,
+              score: 50,
+              baseWeight: 0.2,
+              effectiveWeight: 0,
+              note: "Empirical-CDF warm-up gate (180d) active",
+            }
+          : { ...s, score: 20, baseWeight: 0.2, effectiveWeight: 0.25 },
+      ),
+    };
+    const warmupCustom = computeLiveCustomComposite(liveWarmup, {
+      "power-law": 0.2,
+      "onchain-mvrv": 0.2,
+      "technical-sma": 0.2,
+      "macro-liquidity": 0.2,
+      "derivatives-funding": 0.2,
+    });
+    assert.deepEqual(warmupCustom.unavailableSignals, ["derivatives-funding"]);
+    assert.deepEqual(warmupCustom.effectiveWeights, {
+      "power-law": 0.25,
+      "onchain-mvrv": 0.25,
+      "technical-sma": 0.25,
+      "macro-liquidity": 0.25,
+      "derivatives-funding": 0,
+    });
+
+    const onchainWeighted = computeLiveCustomComposite(liveWarmup, {
+      "power-law": 0.4,
+      "onchain-mvrv": 0.4,
+      "technical-sma": 0.0,
+      "macro-liquidity": 0.0,
+      "derivatives-funding": 0.2,
+    });
+    assert.equal(onchainWeighted.effectiveWeights["power-law"], 0.5);
+    assert.equal(onchainWeighted.effectiveWeights["onchain-mvrv"], 0.5);
+    assert.equal(onchainWeighted.effectiveWeights["derivatives-funding"], 0);
+
+    // BacktestLab renders single Importance -> Live readout & amber adjustment badge when live share diverges
+    const warmupHtml = renderToStaticMarkup(
+      <BacktestLab
+        history={history}
+        models={models}
+        live={liveWarmup}
+        theme="dark"
+        customWeights={{ ...DEFAULT_SIGNAL_WEIGHTS }}
+        onChangeCustomWeights={() => {}}
+        onResetCustomWeights={() => {}}
+      />,
+    );
+    assert.ok(warmupHtml.includes("Importance 20% → Live"));
+    assert.ok(warmupHtml.includes("20.0% base → 25.0% live"));
+    assert.ok(warmupHtml.includes("20.0% base → 0.0% live"));
+  });
+
+  test("BacktestLab renders 3-step plain-English UX, cash reserve KPI, chart modes (usd/btc/btc-actual), and W4 options", () => {
     const sim = simulateDcaEquityCurve(history.rows, { startDate: "2018-01-01" });
-    for (const mode of ["btc", "usd"] as const) {
+    for (const mode of ["usd", "btc", "btc-actual"] as const) {
       for (const theme of ["dark", "light"] as const) {
-        const opt = buildBacktestChartOption(sim, mode, theme);
-        const series = opt.series as Array<{ id?: string }>;
-        assert.ok(series.some((s) => s.id === "bt-dynamic"));
-        assert.ok(series.some((s) => s.id === "bt-steady"));
+        const opt = buildBacktestChartOption(sim, mode, theme, { isMobile: true });
+        assert.deepEqual(opt.legend, { show: false });
+        const xAxis = opt.xAxis as { axisLabel?: { hideOverlap?: boolean } };
+        assert.equal(xAxis.axisLabel?.hideOverlap, true);
+
+        const series = opt.series as Array<{ id?: string; data?: Array<[number, number]> }>;
+        const dyn = series.find((s) => s.id === "bt-dynamic");
+        const steady = series.find((s) => s.id === "bt-steady");
+        assert.ok(dyn && steady);
         assert.equal(
           series.some((s) => s.id === "bt-invested"),
           mode === "usd",
         );
+
+        const lastPt = sim.points[sim.points.length - 1]!;
+        const lastDynVal = dyn.data![dyn.data!.length - 1]![1];
+        if (mode === "btc-actual") {
+          assert.ok(Math.abs(lastDynVal - lastPt.dynamicBtc) < 1e-4);
+        } else if (mode === "btc") {
+          assert.ok(Math.abs(lastDynVal - lastPt.dynamicEffectiveBtc) < 1e-4);
+        } else {
+          assert.ok(Math.abs(lastDynVal - lastPt.dynamicValueUsd) < 0.02);
+        }
       }
     }
 
@@ -582,17 +706,41 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       />,
     );
     assert.ok(html.includes('data-testid="backtest-lab"'));
+    assert.ok(html.includes("Strategy Simulator: Dynamic DCA vs. Steady Weekly Buying"));
+    assert.equal(html.includes("shared/composite.ts"), false);
+    assert.equal(html.includes("shared/backtest.ts"), false);
+    assert.equal(html.includes("Zero API"), false);
+    assert.equal(html.includes('data-testid="backtest-compute-badge"'), false);
+
+    assert.ok(html.includes('data-testid="bt-takeaway-banner"'));
+    assert.ok(html.includes('data-testid="bt-rolling-win-rate"'));
+    assert.ok(html.includes('data-testid="bt-starting-reserve"'));
+    assert.ok(html.includes('data-testid="bt-kpi-cash-reserve"'));
+    assert.ok(html.includes('data-testid="bt-chart-mode-usd"'));
+    assert.ok(html.includes('data-testid="bt-chart-mode-btc"'));
+    assert.ok(html.includes('data-testid="bt-chart-mode-btc-actual"'));
+    assert.ok(html.includes('data-testid="bt-chart-legend"'));
+    assert.ok(html.includes('data-testid="bt-rules-toggle"'));
+    assert.ok(html.includes('data-testid="use-in-sizing-cta"'));
+    assert.ok(html.includes("Use this custom score in Today&#x27;s Sizing Calculator ↓") || html.includes("Use this custom score in Today's Sizing Calculator ↓"));
     assert.ok(html.includes('data-testid="zone-backtest-table"'));
     assert.ok(html.includes('data-testid="zone-backtest-base-rate"'));
     assert.ok(html.includes("Unconditional BTC Base Rate"));
     assert.ok(html.includes('data-testid="bt-window-2012"'));
     assert.ok(html.includes('data-testid="bt-window-2015"'));
     assert.ok(html.includes('data-testid="bt-window-2017"'));
+    assert.ok(html.includes('data-testid="bt-window-2018"'));
     assert.ok(html.includes('data-testid="bt-window-2021"'));
+    assert.ok(html.includes('data-testid="bt-window-1y"'));
     assert.ok(html.includes('data-testid="bt-window-custom"'));
+    assert.ok(html.includes('data-testid="weight-preset-default"'));
+    assert.ok(html.includes('data-testid="weight-preset-onchain"'));
+    assert.ok(html.includes('data-testid="weight-preset-trend"'));
+    assert.ok(html.includes('data-testid="weight-preset-equal"'));
     for (const id of CORE_SIGNAL_IDS) {
       assert.ok(html.includes(`data-testid="weight-slider-${id}"`));
       assert.ok(html.includes(`data-testid="weight-toggle-${id}"`));
+      assert.ok(html.includes(`data-testid="weight-norm-${id}"`));
     }
     assert.ok(html.includes('data-testid="reset-weights-btn"'));
   });
@@ -610,6 +758,9 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     );
     assert.ok(openHtml.includes('data-testid="personal-drawer-content"'));
     assert.ok(openHtml.includes("Browser-Local Only"));
+    const budgetInputMatch = openHtml.match(/<input[^>]*id="sizing-budget-usd"[^>]*>/);
+    assert.ok(budgetInputMatch, "Expected sizing-budget-usd input");
+    assert.ok(budgetInputMatch[0].includes('step="any"'));
     if (live.composite.regimeBreak.active) {
       assert.ok(openHtml.includes('data-testid="sizing-regime-break-notice"'));
       assert.ok(openHtml.includes("Regime-Break Caution"));

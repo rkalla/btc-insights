@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DYNAMIC_DCA_MULTIPLIERS } from "../../shared/backtest.ts";
 import {
   applyRegimeBreakToPostures,
@@ -29,6 +29,13 @@ export interface PersonalDrawerProps {
   live: LiveDocument;
   customCompositeScore?: number | null;
   defaultOpen?: boolean;
+  simulatorWeeklyUsd?: number;
+  onSyncSimulatorWeeklyUsd?: (nextWeeklyUsd: number) => void;
+  externalSyncRequest?: {
+    id: number;
+    weeklyUsd: number;
+    activateCustomScore: boolean;
+  } | null;
 }
 
 export interface SizingPreview {
@@ -149,10 +156,21 @@ function parseNullablePctInput(raw: string): number | null {
   return roundTo(clamp(num, 0, 100), 1);
 }
 
+function formatWholeOrUsd(amount: number): string {
+  if (!Number.isFinite(amount)) return "—";
+  if (Number.isInteger(amount)) {
+    return `$${amount.toLocaleString("en-US")}`;
+  }
+  return formatUsd(amount);
+}
+
 export function PersonalDrawer({
   live,
   customCompositeScore = null,
   defaultOpen = false,
+  simulatorWeeklyUsd,
+  onSyncSimulatorWeeklyUsd,
+  externalSyncRequest = null,
 }: PersonalDrawerProps) {
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [sizing, setSizing] = useState<LocalSizingPrefs>(() =>
@@ -166,6 +184,7 @@ export function PersonalDrawer({
     sizing.dryPowderUsd === null ? "" : String(sizing.dryPowderUsd),
   );
   const [useCustomScore, setUseCustomScore] = useState(false);
+  const lastHandledSyncIdRef = useRef<number>(0);
 
   useEffect(() => {
     if (!hasUserEdited) return;
@@ -177,6 +196,27 @@ export function PersonalDrawer({
       setUseCustomScore(false);
     }
   }, [customCompositeScore]);
+
+  useEffect(() => {
+    if (!externalSyncRequest || externalSyncRequest.id <= 0) return;
+    if (externalSyncRequest.id === lastHandledSyncIdRef.current) return;
+    lastHandledSyncIdRef.current = externalSyncRequest.id;
+    const nextBudget = roundTo(
+      clamp(externalSyncRequest.weeklyUsd, 0, 1_000_000),
+      2,
+    );
+    setIsOpen(true);
+    setUseCustomScore(
+      externalSyncRequest.activateCustomScore && customCompositeScore !== null,
+    );
+    setHasUserEdited(true);
+    setSizing((prev) => ({
+      ...prev,
+      cadence: "weekly",
+      budgetUsd: nextBudget,
+    }));
+    setBudgetDraft(String(nextBudget));
+  }, [externalSyncRequest, customCompositeScore]);
 
   const updateSizing = (
     updater: (prev: LocalSizingPrefs) => LocalSizingPrefs,
@@ -267,6 +307,7 @@ export function PersonalDrawer({
 
   return (
     <section
+      id="personal-drawer"
       aria-label="Local-Only Portfolio Sizing Drawer"
       className="btc-card overflow-hidden rounded-2xl"
       data-testid="personal-drawer"
@@ -366,7 +407,7 @@ export function PersonalDrawer({
                   aria-pressed={useCustomScore}
                   onClick={() => setUseCustomScore((p) => !p)}
                   data-testid="sizing-use-custom-score"
-                  className="btc-btn rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                  className="btc-btn min-h-[44px] rounded-lg px-2.5 py-1 text-[11px] font-medium"
                 >
                   {useCustomScore
                     ? `Using Custom Weights (${customCompositeScore.toFixed(1)})`
@@ -377,7 +418,7 @@ export function PersonalDrawer({
                 type="button"
                 onClick={handleClear}
                 data-testid="clear-sizing-btn"
-                className="btc-btn rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                className="btc-btn min-h-[44px] rounded-lg px-2.5 py-1 text-[11px] font-medium"
               >
                 Clear Local Sizing
               </button>
@@ -403,7 +444,7 @@ export function PersonalDrawer({
                     type="number"
                     min={0}
                     max={1000000}
-                    step={25}
+                    step="any"
                     value={budgetDraft}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -451,7 +492,7 @@ export function PersonalDrawer({
                             updateSizing((prev) => ({ ...prev, cadence: cad }))
                           }
                           data-testid={`sizing-cadence-${cad}`}
-                          className="btc-btn rounded-md border-0 py-1 text-xs font-medium capitalize"
+                          className="btc-btn min-h-[44px] rounded-md border-0 py-1 text-xs font-medium capitalize sm:min-h-[36px]"
                         >
                           {cad}
                         </button>
@@ -460,6 +501,78 @@ export function PersonalDrawer({
                   </div>
                 </div>
               </div>
+
+              {simulatorWeeklyUsd !== undefined ? (
+                <div
+                  className="flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                  data-testid="sizing-simulator-link"
+                >
+                  {sizing.cadence === "weekly" &&
+                  Math.abs(sizing.budgetUsd - simulatorWeeklyUsd) < 0.01 ? (
+                    <span
+                      data-testid="sizing-budget-linked-badge"
+                      className="font-mono-tabular inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--tone-emerald-soft)",
+                        borderColor: "var(--tone-emerald)",
+                        color: "var(--tone-emerald)",
+                      }}
+                    >
+                      Synced with Simulator ({formatWholeOrUsd(simulatorWeeklyUsd)}/wk)
+                    </span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="sizing-sync-simulator-budget"
+                        onClick={() => {
+                          const next = roundTo(
+                            clamp(simulatorWeeklyUsd, 0, 1_000_000),
+                            2,
+                          );
+                          updateSizing((prev) => ({
+                            ...prev,
+                            cadence: "weekly",
+                            budgetUsd: next,
+                          }));
+                          setBudgetDraft(String(next));
+                        }}
+                        className="btc-btn font-mono-tabular min-h-[44px] rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                      >
+                        Match Simulator ({formatWholeOrUsd(simulatorWeeklyUsd)}/wk)
+                      </button>
+                      {sizing.cadence === "weekly" &&
+                      sizing.budgetUsd > 0 &&
+                      onSyncSimulatorWeeklyUsd
+                        ? (() => {
+                            const simulatorTargetBudget = Math.min(
+                              100_000,
+                              Math.max(1, Math.round(sizing.budgetUsd)),
+                            );
+                            return (
+                              <button
+                                type="button"
+                                data-testid="sizing-push-budget-to-sim"
+                                onClick={() =>
+                                  onSyncSimulatorWeeklyUsd(simulatorTargetBudget)
+                                }
+                                className="btc-btn font-mono-tabular min-h-[44px] rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                              >
+                                Update Simulator to $
+                                {simulatorTargetBudget.toLocaleString("en-US")}
+                                /wk
+                              </button>
+                            );
+                          })()
+                        : null}
+                    </>
+                  )}
+                </div>
+              ) : null}
 
               <div>
                 <label

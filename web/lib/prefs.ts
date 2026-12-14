@@ -1,4 +1,8 @@
-import { CORE_SIGNAL_IDS } from "../../shared/composite.ts";
+import {
+  CORE_SIGNAL_IDS,
+  DEFAULT_WEIGHT_TOLERANCE,
+  normalizeSignalWeights,
+} from "../../shared/composite.ts";
 import { addDays, clamp, roundTo } from "../../shared/math.ts";
 import {
   CORE_SIGNAL_WEIGHTS,
@@ -509,8 +513,13 @@ export function sanitizeSignalWeights(
 export function hasCustomSignalWeights(
   weights: Readonly<SignalWeightsMap>,
 ): boolean {
+  const norm = normalizeSignalWeights(weights);
+  if (!norm) return true;
   for (const id of CORE_SIGNAL_IDS) {
-    if (Math.abs(weights[id] - DEFAULT_SIGNAL_WEIGHTS[id]) > 1e-6) {
+    if (
+      Math.abs(norm[id] - DEFAULT_SIGNAL_WEIGHTS[id]) >
+      DEFAULT_WEIGHT_TOLERANCE
+    ) {
       return true;
     }
   }
