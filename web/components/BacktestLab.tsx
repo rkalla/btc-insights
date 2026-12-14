@@ -710,12 +710,12 @@ export function BacktestLab({
         >
           100% Client-Side Simulator
         </p>
-        <h2
+        <h1
           className="mt-0.5 text-xl font-bold tracking-tight sm:text-2xl"
           style={{ color: "var(--text-primary)" }}
         >
           Strategy Simulator: Dynamic DCA vs. Steady Weekly Buying
-        </h2>
+        </h1>
         <p
           className="mt-1 max-w-3xl text-sm"
           style={{ color: "var(--text-muted)" }}
@@ -730,12 +730,12 @@ export function BacktestLab({
       {/* Step 1 · Choose Your Scenario */}
       <div className="btc-inset space-y-4 rounded-xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
+          <h2
             className="font-mono-tabular text-xs font-semibold uppercase tracking-wider"
             style={{ color: "var(--accent-brand)" }}
           >
             Step 1 · Choose Your Scenario
-          </h3>
+          </h2>
           {hasSimulationData ? (
             <span
               className="font-mono-tabular text-[11px]"
@@ -1189,12 +1189,12 @@ export function BacktestLab({
         {/* Step 2 · Compare Outcomes */}
         <div className="min-w-0 space-y-4 lg:col-span-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3
+            <h2
               className="font-mono-tabular text-xs font-semibold uppercase tracking-wider"
               style={{ color: "var(--accent-brand)" }}
             >
               Step 2 · Compare Outcomes
-            </h3>
+            </h2>
           </div>
 
           {/* 4 Human-Readable KPI Cards */}
@@ -1677,12 +1677,12 @@ export function BacktestLab({
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3
+                <h2
                   className="font-mono-tabular text-xs font-semibold uppercase tracking-wider"
                   style={{ color: "var(--accent-brand)" }}
                 >
                   Step 3 · Customize Signal Weights (Optional)
-                </h3>
+                </h2>
                 <p
                   className="mt-0.5 text-[11px]"
                   style={{ color: "var(--text-muted)" }}
@@ -1915,13 +1915,13 @@ export function BacktestLab({
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h3
+            <h2
               className="text-sm font-semibold tracking-tight"
               style={{ color: "var(--text-primary)" }}
             >
               5-Quintile Regime Returns vs. Unconditional BTC Base Rate (
               {zoneBacktestData.baseRate.startDate.slice(0, 4)}–Present)
-            </h3>
+            </h2>
             <p className="text-xs" style={{ color: "var(--text-muted)" }}>
               Primary metric: All-Days Regime Medians with explicit Δ vs Base
               Rate over the exact right-censored domain. Secondary sub-metric:

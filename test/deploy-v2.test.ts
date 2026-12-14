@@ -103,6 +103,11 @@ test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
   assert.equal(nginxConf.includes("location = /visitors {"), true);
   assert.equal(nginxConf.includes("location ^~ /visitors/ {"), true);
   assert.equal(nginxConf.includes("return 301 /insights;"), true);
+  assert.equal(nginxConf.includes("location = /simulator {"), true);
+  assert.equal(
+    nginxConf.includes("try_files /simulator/index.html =404;"),
+    true,
+  );
   assert.equal(nginxConf.includes("location = /insights {"), true);
   assert.equal(
     nginxConf.includes("/data/traffic.json") &&
@@ -225,6 +230,8 @@ test("deploy and host verification scripts enforce read-only permissions, timers
   assert.equal(deploySiteSh.includes("chmod 2750"), true);
   assert.equal(deploySiteSh.includes("chmod 640"), true);
   assert.equal(deploySiteSh.includes("systemctl reload nginx"), true);
+  assert.equal(deploySiteSh.includes("dist/simulator/index.html"), true);
+  assert.equal(deploySiteSh.includes("/var/www/html/simulator/index.html"), true);
   assert.equal(deploySiteSh.includes("echo locked"), true);
 
   assert.equal(deployJobSh.includes("--exclude .env"), true);
@@ -232,6 +239,9 @@ test("deploy and host verification scripts enforce read-only permissions, timers
   assert.equal(deployJobSh.includes("job/traffic.mjs"), true);
   assert.equal(deployJobSh.includes("sha256sum -c data/seed/SHA256SUMS"), true);
 
+  assert.equal(verifyHostSh.includes("/var/www/html/simulator/index.html"), true);
+  assert.equal(verifyHostSh.includes("check_route '/simulator'"), true);
+  assert.equal(verifyHostSh.includes("check_route '/simulator/'"), true);
   assert.equal(verifyHostSh.includes("btc-insights-live.timer"), true);
   assert.equal(verifyHostSh.includes("btc-insights-daily.timer"), true);
   assert.equal(verifyHostSh.includes("btc-insights-traffic.timer"), true);

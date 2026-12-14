@@ -155,7 +155,7 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     expect(consoleErrors).toEqual([]);
   });
 
-  test("passes axe-core accessibility checks in dark and light modes and shares theme on /insights/", async ({
+  test("passes axe-core accessibility checks in dark and light modes and shares theme on /simulator/ and /insights/", async ({
     page,
   }) => {
     await page.goto("/");
@@ -174,6 +174,12 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
       .withTags(["wcag2a", "wcag2aa"])
       .analyze();
     expect(lightResults.violations).toEqual([]);
+
+    await page.goto("/simulator/");
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(
+      "Strategy Simulator",
+    );
 
     await page.goto("/insights/");
     await expect(page.locator("html")).toHaveClass(/light/);

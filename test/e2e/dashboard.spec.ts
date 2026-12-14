@@ -287,7 +287,12 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(details).toContainText("Formula");
     await expect(details).toContainText("Start-Year Sensitivity");
 
-    // 5. Backtest Simulator updates dynamically on custom weights & displays 5-Quintile vs Base Rate table
+    // 5. Strategy Simulator & Personal Drawer live on /simulator/, not /
+    await expect(page.getByTestId("backtest-lab")).toHaveCount(0);
+    await expect(page.getByTestId("personal-drawer")).toHaveCount(0);
+
+    await page.locator('header a[href="/simulator/"]').click();
+    await page.waitForURL("**/simulator/");
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
     await expect(page.getByTestId("bt-chart-mode-usd")).toHaveAttribute(
       "aria-pressed",
@@ -404,7 +409,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     expectCleanTelemetry(telemetry);
   });
 
-  test("desktop (1440x900): /insights traffic analytics + dark/light WCAG axe-core checks on both routes", async ({
+  test("desktop (1440x900): /simulator & /insights routes + dark/light WCAG axe-core checks across all 3 tabs", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -417,6 +422,14 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/light/);
+    await expectWcagClean(page);
+
+    // Navigate to /simulator/ via header nav link -> shares light theme, renders Simulator & PersonalDrawer
+    await page.locator('header a[href="/simulator/"]').click();
+    await page.waitForURL("**/simulator/");
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expect(page.getByTestId("personal-drawer")).toBeVisible();
     await expectWcagClean(page);
 
     // Navigate to /insights/ via header nav link -> shares light theme, renders 24h hourly & daily charts + tables
@@ -464,7 +477,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     expectCleanTelemetry(telemetry);
   });
 
-  test("mobile (390x844): dashboard & /insights render without horizontal overflow and pass dark/light WCAG checks", async ({
+  test("mobile (390x844): dashboard, /simulator, & /insights render without horizontal overflow and pass dark/light WCAG checks", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -477,7 +490,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
       page.getByTestId("master-chart-canvas-wrapper").locator("canvas").first(),
     ).toBeVisible();
 
-    // Switch preset, expand signal cards, and open Personal Drawer on mobile
+    // Switch preset and expand signal cards on mobile Dashboard
     await page.getByTestId("preset-bear-floor-hunter").click();
     await expect(page.getByTestId("subpanel-mvrv")).toHaveAttribute(
       "aria-pressed",
@@ -487,12 +500,6 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(page.getByTestId("signal-details-power-law")).toBeVisible();
     await page.getByTestId("expand-signal-cycle-lows").click();
     await expect(page.getByTestId("signal-details-cycle-lows")).toBeVisible();
-    await page.getByTestId("personal-drawer-toggle").click();
-    await expect(page.getByTestId("personal-drawer")).toBeVisible();
-    await expect(page.getByTestId("custom-weights-toggle")).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
 
     const dashboardOverflow = await page.evaluate(
       () =>
@@ -505,6 +512,27 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expectWcagClean(page);
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/light/);
+    await expectWcagClean(page);
+
+    // Mobile /simulator/ check (light -> dark)
+    await page.goto("/simulator/");
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expect(page.getByTestId("custom-weights-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("personal-drawer")).toBeVisible();
+    const simulatorOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(simulatorOverflow).toBeLessThanOrEqual(1);
+    await expectWcagClean(page);
+    await page.getByTestId("theme-toggle").click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
     await expectWcagClean(page);
 
     // Mobile /insights/ check
@@ -523,10 +551,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     );
     expect(insightsOverflow).toBeLessThanOrEqual(2);
 
-    // Mobile WCAG light & dark on /insights/
+    // Mobile WCAG dark & light on /insights/
     await expectWcagClean(page);
     await page.getByTestId("theme-toggle").click();
-    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expect(page.locator("html")).toHaveClass(/light/);
     await expectWcagClean(page);
 
     expectCleanTelemetry(telemetry);

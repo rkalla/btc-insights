@@ -755,7 +755,25 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       />,
     );
     assert.ok(html.includes('data-testid="backtest-lab"'));
-    assert.ok(html.includes("Strategy Simulator: Dynamic DCA vs. Steady Weekly Buying"));
+    assert.ok(
+      html.includes(
+        "<h1[^>]*>Strategy Simulator: Dynamic DCA vs\\. Steady Weekly Buying</h1>",
+      ) ||
+        /<h1[^>]*>Strategy Simulator: Dynamic DCA vs\. Steady Weekly Buying<\/h1>/.test(
+          html,
+        ),
+    );
+    assert.ok(/<h2[^>]*>Step 1 · Choose Your Scenario<\/h2>/.test(html));
+    assert.ok(/<h2[^>]*>Step 2 · Compare Outcomes<\/h2>/.test(html));
+    assert.ok(
+      /<h2[^>]*>Step 3 · Customize Signal Weights \(Optional\)<\/h2>/.test(html),
+    );
+    assert.ok(
+      /<h2[^>]*>5-Quintile Regime Returns vs\. Unconditional BTC Base Rate/.test(
+        html,
+      ),
+    );
+    assert.equal(html.includes("<h3"), false);
     assert.equal(html.includes("shared/composite.ts"), false);
     assert.equal(html.includes("shared/backtest.ts"), false);
     assert.equal(html.includes("Zero API"), false);
