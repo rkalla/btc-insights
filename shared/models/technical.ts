@@ -29,23 +29,28 @@ export function computeTechnicalSeries(
   const mayerSeries = new SortedSeries();
   const sma200wSeries = new SortedSeries();
 
-  let sum200d = 0;
-  let sum200w = 0;
-
   for (let i = 0; i < rows.length; i += 1) {
     const price = rows[i].priceUsd;
 
-    sum200d += price;
-    if (i >= SMA_200D_WINDOW) {
-      sum200d -= rows[i - SMA_200D_WINDOW].priceUsd;
+    // Exact direct window sums eliminate cumulative IEEE-754 drift across ~6,000 days
+    // and guarantee bit-exact parity with scoreLiveTechnical.
+    let sma200d: number | null = null;
+    if (i >= SMA_200D_WINDOW - 1) {
+      let sum200d = 0;
+      for (let j = i - SMA_200D_WINDOW + 1; j <= i; j += 1) {
+        sum200d += rows[j].priceUsd;
+      }
+      sma200d = sum200d / SMA_200D_WINDOW;
     }
-    const sma200d = i >= SMA_200D_WINDOW - 1 ? sum200d / SMA_200D_WINDOW : null;
 
-    sum200w += price;
-    if (i >= SMA_200W_WINDOW) {
-      sum200w -= rows[i - SMA_200W_WINDOW].priceUsd;
+    let sma200w: number | null = null;
+    if (i >= SMA_200W_WINDOW - 1) {
+      let sum200w = 0;
+      for (let j = i - SMA_200W_WINDOW + 1; j <= i; j += 1) {
+        sum200w += rows[j].priceUsd;
+      }
+      sma200w = sum200w / SMA_200W_WINDOW;
     }
-    const sma200w = i >= SMA_200W_WINDOW - 1 ? sum200w / SMA_200W_WINDOW : null;
 
     const mayerMultiple = sma200d !== null && sma200d > 0 ? price / sma200d : null;
     const sma200wRatio = sma200w !== null && sma200w > 0 ? price / sma200w : null;
@@ -91,9 +96,13 @@ export function scoreLiveTechnical(
   tail200wPrices: readonly number[],
   sortedMayerHistory: readonly number[],
   sortedSma200wHistory: readonly number[],
-  options: { replaceLast?: boolean } = {},
+  options: {
+    replaceLast?: boolean;
+    replacedMayer?: number | null;
+    replacedSma200wRatio?: number | null;
+  } = {},
 ): TechnicalPointResult {
-  // When liveDate === snapshot.asOfDate (replaceLast: true), drop the final daily close
+  // When liveDate <= snapshot.asOfDate (replaceLast: true), drop the final daily close
   // so today's close is replaced rather than double-counted in the rolling SMA windows.
   const base200d = options.replaceLast
     ? tail200dPrices.slice(0, -1)
@@ -126,11 +135,25 @@ export function scoreLiveTechnical(
   const includeValue = !options.replaceLast;
   const mayerPct =
     mayerMultiple !== null
-      ? percentileFromSorted(sortedMayerHistory, mayerMultiple, { includeValue })
+      ? percentileFromSorted(sortedMayerHistory, mayerMultiple, {
+          includeValue,
+          ...(options.replaceLast &&
+          options.replacedMayer !== null &&
+          options.replacedMayer !== undefined
+            ? { replaceValue: options.replacedMayer }
+            : {}),
+        })
       : null;
   const sma200wPct =
     sma200wRatio !== null
-      ? percentileFromSorted(sortedSma200wHistory, sma200wRatio, { includeValue })
+      ? percentileFromSorted(sortedSma200wHistory, sma200wRatio, {
+          includeValue,
+          ...(options.replaceLast &&
+          options.replacedSma200wRatio !== null &&
+          options.replacedSma200wRatio !== undefined
+            ? { replaceValue: options.replacedSma200wRatio }
+            : {}),
+        })
       : null;
 
   let score: number | null = null;

@@ -44,6 +44,9 @@ export function formatUsd(
       if (roundedK >= 1_000) {
         return formatMillions(abs);
       }
+      if (options.decimals === undefined && k < 10 && roundedK >= 10) {
+        return `${sign}$${roundTo(k, 1).toFixed(1)}k`;
+      }
       return `${sign}$${roundedK.toFixed(decimals)}k`;
     }
     if (abs >= 1) {
@@ -56,12 +59,13 @@ export function formatUsd(
     if (abs >= 0.01) {
       return `${sign}$${abs.toFixed(2)}`;
     }
-    return `${sign}$${abs.toFixed(3)}`;
+    const roundedSmallCompact = roundTo(abs, 3);
+    return `${roundedSmallCompact > 0 ? sign : ""}$${roundedSmallCompact.toFixed(3)}`;
   }
 
   if (options.decimals !== undefined) {
     const rounded = roundTo(value, options.decimals);
-    const normalized = Object.is(rounded, -0) ? 0 : value;
+    const normalized = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
     const normSign = normalized < 0 ? "-" : "";
     return `${normSign}$${Math.abs(normalized).toLocaleString("en-US", {
       minimumFractionDigits: options.decimals,
@@ -84,7 +88,8 @@ export function formatUsd(
   if (abs >= 0.01) {
     return `${sign}$${abs.toFixed(2)}`;
   }
-  return `${sign}$${abs.toFixed(4)}`;
+  const roundedSmall = roundTo(abs, 4);
+  return `${roundedSmall > 0 ? sign : ""}$${roundedSmall.toFixed(4)}`;
 }
 
 export function formatSignedPct(

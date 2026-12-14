@@ -1,5 +1,8 @@
 import type { EChartsCoreOption } from "echarts/core";
-import { getCompositeZone } from "../../shared/composite.ts";
+import {
+  getCompositeZone,
+  getCompositeZoneById,
+} from "../../shared/composite.ts";
 import {
   addDays,
   decimalYear,
@@ -18,7 +21,10 @@ import {
   evaluateLogLogPeak,
 } from "../../shared/models/log-log-peaks.ts";
 import { evaluatePowerLaw } from "../../shared/models/power-law.ts";
-import { SMA_200D_WINDOW } from "../../shared/models/technical.ts";
+import {
+  SMA_200D_WINDOW,
+  SMA_200W_WINDOW,
+} from "../../shared/models/technical.ts";
 import {
   evaluateLinearChannel,
   evaluateSemiLogCagr,
@@ -26,6 +32,7 @@ import {
 } from "../../shared/models/volatility.ts";
 import type {
   BearLowAnchor,
+  CompositeZoneId,
   CowenRoadmapPhase,
   HistoryDocument,
   ISODate,
@@ -132,6 +139,7 @@ export interface PreparedChartDataset {
   }>;
   latestSpotPrice: number;
   latestCompositeScore: number;
+  todayZoneId?: CompositeZoneId;
 }
 
 export interface HudModelReading {
@@ -359,12 +367,23 @@ export function prepareChartDataset(
       ? livePrice / liveRealizedPrice
       : lastHist.mvrv;
 
-  const liveSma200w = positiveOrNull(techSig?.modelValue) ?? lastHist.sma200w;
-  const base200dRows = isSameDay ? history.rows.slice(0, -1) : history.rows;
-  const liveSma200d =
-    livePrice > 0 && base200dRows.length >= SMA_200D_WINDOW - 1
+  const baseSmaRows = isSameDay ? history.rows.slice(0, -1) : history.rows;
+  const fallbackSma200w =
+    livePrice > 0 && baseSmaRows.length >= SMA_200W_WINDOW - 1
       ? roundTo(
-          (base200dRows
+          (baseSmaRows
+            .slice(-(SMA_200W_WINDOW - 1))
+            .reduce((acc, r) => acc + r.price, 0) +
+            livePrice) /
+            SMA_200W_WINDOW,
+          2,
+        )
+      : lastHist.sma200w;
+  const liveSma200w = positiveOrNull(techSig?.modelValue) ?? fallbackSma200w;
+  const liveSma200d =
+    livePrice > 0 && baseSmaRows.length >= SMA_200D_WINDOW - 1
+      ? roundTo(
+          (baseSmaRows
             .slice(-(SMA_200D_WINDOW - 1))
             .reduce((acc, r) => acc + r.price, 0) +
             livePrice) /
@@ -396,7 +415,11 @@ export function prepareChartDataset(
           btcGoldSeries.tailRatios,
           btcGoldSeries.lastDownCrossAnchor,
           btcGoldSeries.prevDayClose,
-          { replaceLast: isSameDay },
+          {
+            replaceLast: isSameDay,
+            priorAnchor: btcGoldSeries.priorDayLastDownCrossAnchor,
+            priorPrevClose: btcGoldSeries.priorDayClose,
+          },
         )
       : null;
   const liveBtcGoldZ =
@@ -595,6 +618,7 @@ export function prepareChartDataset(
     volDecayPoints,
     latestSpotPrice: livePrice,
     latestCompositeScore: liveComposite,
+    todayZoneId: live.composite.zoneId,
   };
 }
 
@@ -783,7 +807,10 @@ export function buildHudSnapshotFromPoint(
     compositeScore: point.compositeScore,
     compositeZoneLabel:
       point.compositeScore !== null
-        ? getCompositeZone(roundTo(point.compositeScore, 1)).label
+        ? (
+            (isToday ? getCompositeZoneById(dataset.todayZoneId) : undefined) ??
+            getCompositeZone(roundTo(point.compositeScore, 1))
+          ).label
         : null,
     models,
     mvrv: point.mvrv,

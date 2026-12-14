@@ -204,4 +204,122 @@ describe("BTC / Gold 52-Week Z-Score w/ Gold-Move Decomposition Guard", () => {
       Math.abs((nextDayDoubleCounted.mean52w ?? 0) - (lastDaily.mean52w ?? 0)) > 1e-6,
     );
   });
+
+  test("same-day replaceLast with priorAnchor/priorPrevClose matches daily recomputation on intraday crosses, recoveries, and re-entries", () => {
+    // 1. Intraday downward cross on a day where both prevDay and daily close had z >= 0
+    const crossIdx = btc.findIndex((r) => r.date === "2026-11-13");
+    assert.ok(crossIdx > BTC_GOLD_Z_WINDOW);
+    const sliceBtc = btc.slice(0, crossIdx + 1);
+    const sliceGold = gold.slice(0, crossIdx + 1);
+    const snap = computeBtcGoldSeries(sliceBtc, sliceGold);
+    assert.equal(snap.lastDownCrossAnchor, null);
+    assert.ok((snap.priorDayClose?.zScore ?? -1) >= 0);
+
+    const dropBtc = sliceBtc[crossIdx].priceUsd * 0.95;
+    const surgeGold = sliceGold[crossIdx].closeUsd * 1.3;
+    const expectedCross = computeBtcGoldSeries(
+      sliceBtc.map((r, j) => (j === crossIdx ? { ...r, priceUsd: dropBtc } : r)),
+      sliceGold.map((r, j) => (j === crossIdx ? { ...r, closeUsd: surgeGold } : r)),
+    ).points[crossIdx];
+    const actualCross = scoreLiveBtcGold(
+      dropBtc,
+      surgeGold,
+      snap.tailRatios,
+      snap.lastDownCrossAnchor,
+      snap.prevDayClose,
+      {
+        replaceLast: true,
+        priorAnchor: snap.priorDayLastDownCrossAnchor,
+        priorPrevClose: snap.priorDayClose,
+      },
+    );
+    assert.equal(actualCross.zScore, expectedCross.zScore);
+    assert.equal(actualCross.crossDate, expectedCross.crossDate);
+    assert.equal(actualCross.goldDriven, true);
+    assert.equal(actualCross.goldDriven, expectedCross.goldDriven);
+    assert.equal(actualCross.goldShare, expectedCross.goldShare);
+
+    // 2. Intraday recovery into [0, +0.15] after daily close dipped below 0 must NOT falsely retain asOfDate's cross anchor
+    const dipIdx = series.points.findIndex(
+      (pt, i) =>
+        i > BTC_GOLD_Z_WINDOW &&
+        (series.points[i - 1].zScore ?? -1) >= 0.05 &&
+        series.points[i - 1].crossDate === null &&
+        (pt.zScore ?? 1) < 0 &&
+        pt.crossDate === btc[i - 1].date,
+    );
+    assert.ok(dipIdx > BTC_GOLD_Z_WINDOW);
+    const dipBtc = btc.slice(0, dipIdx + 1);
+    const dipGold = gold.slice(0, dipIdx + 1);
+    const dipSnap = computeBtcGoldSeries(dipBtc, dipGold);
+    assert.equal(dipSnap.lastDownCrossAnchor?.date, btc[dipIdx - 1].date);
+    assert.equal(dipSnap.priorDayLastDownCrossAnchor, null);
+
+    // Construct an intraday price where z lands strictly inside [0, +GOLD_CROSS_TOLERANCE_Z]
+    const dipBaseRatios = dipSnap.tailRatios.slice(0, -1);
+    const baseMean = dipBaseRatios.reduce((a, b) => a + b, 0) / dipBaseRatios.length;
+    const recoverGold = dipGold[dipIdx].closeUsd;
+    const recoverBtc = baseMean * 1.005 * recoverGold;
+    const expectedRecover = computeBtcGoldSeries(
+      dipBtc.map((r, j) => (j === dipIdx ? { ...r, priceUsd: recoverBtc } : r)),
+      dipGold,
+    ).points[dipIdx];
+    assert.ok(
+      (expectedRecover.zScore ?? -1) >= 0 &&
+        (expectedRecover.zScore ?? 1) <= GOLD_CROSS_TOLERANCE_Z,
+    );
+    const actualRecover = scoreLiveBtcGold(
+      recoverBtc,
+      recoverGold,
+      dipSnap.tailRatios,
+      dipSnap.lastDownCrossAnchor,
+      dipSnap.prevDayClose,
+      {
+        replaceLast: true,
+        priorAnchor: dipSnap.priorDayLastDownCrossAnchor,
+        priorPrevClose: dipSnap.priorDayClose,
+      },
+    );
+    assert.equal(actualRecover.crossDate, null);
+    assert.equal(actualRecover.goldDriven, false);
+    assert.equal(actualRecover.zScore, expectedRecover.zScore);
+
+    // 3. Intraday drop back below 0 after daily close spiked > +0.15 (clearing anchor) must restore prior active anchor
+    const spikeIdx = series.points.findIndex(
+      (pt, i) =>
+        i > BTC_GOLD_Z_WINDOW &&
+        series.points[i - 1].crossDate !== null &&
+        (pt.zScore ?? -1) > GOLD_CROSS_TOLERANCE_Z &&
+        pt.crossDate === null,
+    );
+    assert.ok(spikeIdx > BTC_GOLD_Z_WINDOW);
+    const spikeBtc = btc.slice(0, spikeIdx + 1);
+    const spikeGold = gold.slice(0, spikeIdx + 1);
+    const spikeSnap = computeBtcGoldSeries(spikeBtc, spikeGold);
+    assert.equal(spikeSnap.lastDownCrossAnchor, null);
+    assert.ok(spikeSnap.priorDayLastDownCrossAnchor !== null);
+
+    const dropBackBtc = spikeBtc[spikeIdx - 1].priceUsd * 0.8;
+    const dropBackGold = spikeGold[spikeIdx - 1].closeUsd * 1.1;
+    const expectedReentry = computeBtcGoldSeries(
+      spikeBtc.map((r, j) => (j === spikeIdx ? { ...r, priceUsd: dropBackBtc } : r)),
+      spikeGold.map((r, j) => (j === spikeIdx ? { ...r, closeUsd: dropBackGold } : r)),
+    ).points[spikeIdx];
+    const actualReentry = scoreLiveBtcGold(
+      dropBackBtc,
+      dropBackGold,
+      spikeSnap.tailRatios,
+      spikeSnap.lastDownCrossAnchor,
+      spikeSnap.prevDayClose,
+      {
+        replaceLast: true,
+        priorAnchor: spikeSnap.priorDayLastDownCrossAnchor,
+        priorPrevClose: spikeSnap.priorDayClose,
+      },
+    );
+    assert.equal(actualReentry.crossDate, expectedReentry.crossDate);
+    assert.equal(actualReentry.crossDate, spikeSnap.priorDayLastDownCrossAnchor.date);
+    assert.equal(actualReentry.goldDriven, expectedReentry.goldDriven);
+    assert.equal(actualReentry.zScore, expectedReentry.zScore);
+  });
 });

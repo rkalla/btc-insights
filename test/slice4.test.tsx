@@ -612,5 +612,23 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.equal(cliff75.zoneId, "distribution");
     assert.equal(cliff75.multiplier, 0.2);
     assert.ok(cliff75.allocationGuidance.includes("overheated zone"));
+
+    // Explicit zoneId overrides displayScore for overheated allocationGuidance as well
+    const explicitElevated = computeSizingPreview(
+      {
+        budgetUsd: 100,
+        cadence: "weekly",
+        dryPowderUsd: null,
+        targetAllocationPct: 10,
+        currentAllocationPct: 20,
+      },
+      74.96,
+      120_000,
+      "Hold",
+      "elevated",
+    );
+    assert.equal(explicitElevated.zoneId, "elevated");
+    assert.equal(explicitElevated.allocationGuidance.includes("overheated zone"), false);
+    assert.ok(explicitElevated.allocationGuidance.includes("macro zone is Elevated"));
   });
 });

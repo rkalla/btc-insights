@@ -92,12 +92,24 @@ describe("Full-History Power Law", () => {
       lastRow.date,
       series.fullHistoryFit,
       series.sortedResiduals,
-      { replaceLast: true },
+      { replaceLast: true, replacedResidual: lastPt.logResidual },
     );
     assert.ok(Math.abs(sameDay.fairValue - lastPt.fairValue) < 1e-8);
     assert.ok(Math.abs(sameDay.score - lastPt.score) < 1e-10);
 
-    // Extreme low below all historical residuals: virtual mid-rank is 0.5 / (n + 1) * 100 > 0, not 0.
+    // Same-day extreme low below all historical residuals with replacedResidual:
+    // virtual multiset replacement gives 0.5 / n * 100 (NOT 0.0).
+    const sameDayExtremeLow = scoreLivePowerLaw(
+      1,
+      lastRow.date,
+      series.fullHistoryFit,
+      series.sortedResiduals,
+      { replaceLast: true, replacedResidual: lastPt.logResidual },
+    );
+    const expectedSameDayMinPct = (0.5 / series.sortedResiduals.length) * 100;
+    assert.ok(Math.abs(sameDayExtremeLow.score - expectedSameDayMinPct) < 1e-12);
+
+    // Extreme low below all historical residuals on next day: virtual mid-rank is 0.5 / (n + 1) * 100 > 0, not 0.
     const extremeLow = scoreLivePowerLaw(
       1,
       "2026-12-05",

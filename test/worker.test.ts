@@ -866,6 +866,22 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     badPrevClose.btcGoldPrevClose = { date: "2026-12-04", btcPrice: 45_000 };
     assert.equal(isValidDailySnapshot(badPrevClose), false);
 
+    const badPriorCross = structuredClone(validSnap);
+    badPriorCross.btcGoldPriorLastDownCross = { date: "2026-11-01" };
+    assert.equal(isValidDailySnapshot(badPriorCross), false);
+
+    const badPriorPrevClose = structuredClone(validSnap);
+    badPriorPrevClose.btcGoldPriorPrevClose = { date: "2026-12-03", btcPrice: 45_000 };
+    assert.equal(isValidDailySnapshot(badPriorPrevClose), false);
+
+    const badLatestResidual = structuredClone(validSnap);
+    badLatestResidual.latestPowerLawResidual = "corrupt";
+    assert.equal(isValidDailySnapshot(badLatestResidual), false);
+
+    const badLatestMayer = structuredClone(validSnap);
+    badLatestMayer.latestMayerMultiple = -1;
+    assert.equal(isValidDailySnapshot(badLatestMayer), false);
+
     // Gold tie-breaking on same sourceDate: live quote after 21:00Z is kept on GOLD_QUOTE_URL outage (with goldStale=true).
     const postCloseGoldFetch: typeof fetch = async (input) => {
       const url = String(input);

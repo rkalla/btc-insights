@@ -55,7 +55,7 @@ import {
   type VendorEnvConfig,
 } from "./vendors.ts";
 
-export const DAILY_SNAPSHOT_VERSION = 4;
+export const DAILY_SNAPSHOT_VERSION = 5;
 
 /**
  * Canonical settlement timestamp suffix for daily COMEX GC=F closes.
@@ -84,6 +84,7 @@ export interface DailySnapshotState {
   prevDayPriceUsd: number;
   powerLawFit: OlsFitStats;
   powerLawSortedResiduals: number[];
+  latestPowerLawResidual: number;
   cycleLowsBlockFit: OlsFitStats;
   logLogPeakFit: OlsFitStats;
   troughMultiplier: number;
@@ -91,9 +92,13 @@ export interface DailySnapshotState {
   tail200wPrices: number[];
   sortedMayerHistory: number[];
   sortedSma200wHistory: number[];
+  latestMayerMultiple: number | null;
+  latestSma200wRatio: number | null;
   btcGoldTailRatios: number[];
   btcGoldLastDownCross: BtcGoldCrossAnchor | null;
   btcGoldPrevClose: BtcGoldPrevClose | null;
+  btcGoldPriorLastDownCross: BtcGoldCrossAnchor | null;
+  btcGoldPriorPrevClose: BtcGoldPrevClose | null;
   cycleAthDate: ISODate;
   cycleAthPrice: number;
 }
@@ -364,6 +369,8 @@ export function buildDailyArtifacts(
     backtest,
   };
 
+  const latestPlPoint = powerLaw.points[powerLaw.points.length - 1];
+  const latestTechPoint = technical.points[technical.points.length - 1];
   const onchainDailyAsOf = `${asOfDate}T23:59:59.000Z`;
   const snapshot: DailySnapshotState = {
     version: DAILY_SNAPSHOT_VERSION,
@@ -375,6 +382,7 @@ export function buildDailyArtifacts(
     prevDayPriceUsd: prevBtc.priceUsd,
     powerLawFit: powerLaw.fullHistoryFit,
     powerLawSortedResiduals: powerLaw.sortedResiduals,
+    latestPowerLawResidual: latestPlPoint.logResidual,
     cycleLowsBlockFit: cycleLows.blockHeightOls,
     logLogPeakFit: logLogPeaks.peakOls,
     troughMultiplier: logLogPeaks.troughMultiplier,
@@ -382,9 +390,13 @@ export function buildDailyArtifacts(
     tail200wPrices: btcRows.slice(-1400).map((r) => r.priceUsd),
     sortedMayerHistory: technical.sortedMayerHistory,
     sortedSma200wHistory: technical.sortedSma200wHistory,
+    latestMayerMultiple: latestTechPoint.mayerMultiple,
+    latestSma200wRatio: latestTechPoint.sma200wRatio,
     btcGoldTailRatios: btcGold.tailRatios,
     btcGoldLastDownCross: btcGold.lastDownCrossAnchor,
     btcGoldPrevClose: btcGold.prevDayClose,
+    btcGoldPriorLastDownCross: btcGold.priorDayLastDownCrossAnchor,
+    btcGoldPriorPrevClose: btcGold.priorDayClose,
     cycleAthDate,
     cycleAthPrice,
   };

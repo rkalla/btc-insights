@@ -96,7 +96,7 @@ export function computeSizingPreview(
       allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${zone.newCashPosture}`;
     } else if (allocationGapPct > 0.5) {
       allocationGuidance =
-        displayScore >= 75
+        zone.minScore >= 75
           ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${zone.heldCoinsPosture}`
           : `Over target by +${allocationGapPct.toFixed(1)} pp, but macro zone is ${zone.label} — ${heldCoinsPosture}`;
     } else {
