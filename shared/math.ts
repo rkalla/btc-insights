@@ -148,11 +148,14 @@ export class ExpandingOls {
  * - Default (`includeValue: false`): `((less + 0.5 * equal) / n) * 100` for values already in `sorted`.
  * - Live virtual mode (`includeValue: true`): `((less + 0.5 * (equal + 1)) / (n + 1)) * 100`,
  *   matching walk-forward `SortedSeries` as if `value` were inserted as observation `n + 1`.
+ * - Same-day replacement mode (`replaceValue` provided and present in `sorted`):
+ *   virtually removes 1 copy of `replaceValue` and inserts 1 copy of `value` in O(log n),
+ *   matching `(sorted \ {replaceValue}) ∪ {value}` with denominator `n`.
  */
 export function percentileFromSorted(
   sorted: readonly number[],
   value: number,
-  options: { includeValue?: boolean } = {},
+  options: { includeValue?: boolean; replaceValue?: number } = {},
 ): number {
   const n = sorted.length;
   if (n === 0 || Number.isNaN(value)) return 50;
@@ -182,6 +185,34 @@ export function percentileFromSorted(
     }
   }
   const equalCount = uLo - lessCount;
+
+  if (
+    options.replaceValue !== undefined &&
+    Number.isFinite(options.replaceValue)
+  ) {
+    const rv = options.replaceValue;
+    let rLo = 0;
+    let rHi = n;
+    while (rLo < rHi) {
+      const mid = (rLo + rHi) >>> 1;
+      if (sorted[mid] < rv) {
+        rLo = mid + 1;
+      } else {
+        rHi = mid;
+      }
+    }
+    if (rLo < n && sorted[rLo] === rv) {
+      let adjLess = lessCount;
+      let adjEqual = equalCount;
+      if (rv < value) {
+        adjLess -= 1;
+      } else if (rv === value) {
+        adjEqual -= 1;
+      }
+      adjEqual += 1;
+      return clamp(((adjLess + 0.5 * adjEqual) / n) * 100, 0, 100);
+    }
+  }
 
   if (options.includeValue) {
     return clamp(((lessCount + 0.5 * (equalCount + 1)) / (n + 1)) * 100, 0, 100);

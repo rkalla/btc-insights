@@ -84,7 +84,7 @@ export function computeLiveDocuments(
   const liveDate: ISODate = isIsoDateString(spotDateCandidate)
     ? spotDateCandidate
     : generatedAt.slice(0, 10);
-  const isSameDay = liveDate === snapshot.asOfDate;
+  const isSameDay = liveDate <= snapshot.asOfDate;
 
   // 1. Power Law
   const pl = scoreLivePowerLaw(
@@ -92,7 +92,10 @@ export function computeLiveDocuments(
     liveDate,
     snapshot.powerLawFit,
     snapshot.powerLawSortedResiduals,
-    { replaceLast: isSameDay },
+    {
+      replaceLast: isSameDay,
+      replacedResidual: snapshot.latestPowerLawResidual,
+    },
   );
 
   // 2. Cycle Lows
@@ -124,7 +127,11 @@ export function computeLiveDocuments(
     snapshot.tail200wPrices,
     snapshot.sortedMayerHistory,
     snapshot.sortedSma200wHistory,
-    { replaceLast: isSameDay },
+    {
+      replaceLast: isSameDay,
+      replacedMayer: snapshot.latestMayerMultiple,
+      replacedSma200wRatio: snapshot.latestSma200wRatio,
+    },
   );
 
   // 6. BTC / Gold 52w Z-Score + Gold-Move Decomposition Guard
@@ -134,7 +141,11 @@ export function computeLiveDocuments(
     snapshot.btcGoldTailRatios,
     snapshot.btcGoldLastDownCross,
     snapshot.btcGoldPrevClose,
-    { replaceLast: isSameDay },
+    {
+      replaceLast: isSameDay,
+      priorAnchor: snapshot.btcGoldPriorLastDownCross,
+      priorPrevClose: snapshot.btcGoldPriorPrevClose,
+    },
   );
 
   const signalScores = {
@@ -399,13 +410,19 @@ export function isValidDailySnapshot(
 
   if (
     !isFiniteNumberArray(s.powerLawSortedResiduals, { nonEmpty: true }) ||
+    typeof s.latestPowerLawResidual !== "number" ||
+    !Number.isFinite(s.latestPowerLawResidual) ||
     !isFiniteNumberArray(s.tail200dPrices, { positiveOnly: true, nonEmpty: true }) ||
     !isFiniteNumberArray(s.tail200wPrices, { positiveOnly: true, nonEmpty: true }) ||
     !isFiniteNumberArray(s.sortedMayerHistory, { positiveOnly: true }) ||
     !isFiniteNumberArray(s.sortedSma200wHistory, { positiveOnly: true }) ||
+    !isNullablePositiveFinite(s.latestMayerMultiple) ||
+    !isNullablePositiveFinite(s.latestSma200wRatio) ||
     !isFiniteNumberArray(s.btcGoldTailRatios, { positiveOnly: true, nonEmpty: true }) ||
     !isValidCrossAnchor(s.btcGoldLastDownCross) ||
-    !isValidPrevClose(s.btcGoldPrevClose)
+    !isValidPrevClose(s.btcGoldPrevClose) ||
+    !isValidCrossAnchor(s.btcGoldPriorLastDownCross) ||
+    !isValidPrevClose(s.btcGoldPriorPrevClose)
   ) {
     return false;
   }

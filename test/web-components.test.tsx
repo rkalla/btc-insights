@@ -35,6 +35,7 @@ import {
   soloOverlay,
   updatePrefs,
 } from "../web/lib/prefs.ts";
+import { formatUsd } from "../web/lib/format.ts";
 import { isSameLiveSnapshot } from "../web/lib/useMarketData.ts";
 import { isSameTrafficSnapshot } from "../web/lib/useTrafficData.ts";
 
@@ -535,6 +536,72 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     assert.equal(projPoint.volDecayBase, roundTo(expectedDecay.asymptoticGoldFloor, 2));
     assert.equal(projPoint.volDecayUpper, roundTo(expectedDecay.powerLawDecay, 2));
     assert.equal(projPoint.volDecayRaw, roundTo(expectedDecay.rawExponential, 2));
+
+    // Same-day Object.assign branch (liveDate === history.endDate) hydrates in place without appending a duplicate day
+    const sameDayIso = `${history.endDate}T16:00:00.000Z`;
+    const sameDayLive = computeLiveDocuments(
+      snapshot,
+      {
+        spotPriceUsd: 55_432.1,
+        change24hPct: 2.5,
+        spotSource: "coinbase",
+        spotStale: false,
+        spotAsOf: sameDayIso,
+        blockHeight: snapshot.latestBtc.blockHeight + 24,
+        blockHeightSource: "mempool",
+        blockHeightStale: false,
+        blockHeightAsOf: sameDayIso,
+        goldPriceUsd: snapshot.latestGold.closeUsd + 50,
+        goldFilled: false,
+        goldSourceDate: history.endDate,
+        goldSource: "live-gold",
+        goldStale: false,
+        goldAsOf: sameDayIso,
+      },
+      sameDayIso,
+    ).live;
+    const sameDayDataset = prepareChartDataset(history, models, sameDayLive);
+    assert.equal(sameDayDataset.historicalCount, history.rows.length);
+    assert.equal(sameDayDataset.todayPoint.date, history.endDate);
+    assert.equal(sameDayDataset.todayPoint.price, 55_432.1);
+    const sameSigMap = new Map(sameDayLive.signals.map((s) => [s.id, s]));
+    assert.equal(sameDayDataset.todayPoint.sma200w, sameSigMap.get("technical-sma")!.modelValue);
+    assert.equal(sameDayDataset.todayPoint.btcGoldZ, sameSigMap.get("btc-gold")!.gapPct);
+
+    // Partial/empty live.signals fallback computes live sma200w, powerLawFair, cycleLowsFloor, logLogPeak, and btcGoldZ
+    const emptySignalsLive: LiveDocument = {
+      ...sameDayLive,
+      signals: [],
+    };
+    const fallbackDataset = prepareChartDataset(history, models, emptySignalsLive);
+    assert.equal(fallbackDataset.todayPoint.sma200w, sameSigMap.get("technical-sma")!.modelValue);
+    assert.equal(fallbackDataset.todayPoint.powerLawFair, sameSigMap.get("power-law")!.modelValue);
+    assert.equal(fallbackDataset.todayPoint.cycleLowsFloor, sameSigMap.get("cycle-lows")!.modelValue);
+    assert.equal(fallbackDataset.todayPoint.logLogPeak, sameSigMap.get("log-log-peaks")!.modelValue);
+    assert.ok(
+      Math.abs((fallbackDataset.todayPoint.btcGoldZ ?? 0) - (sameSigMap.get("btc-gold")!.gapPct ?? 0)) <
+        0.001,
+    );
+
+    // HUD honors explicit live.composite.zoneId on TODAY (matching HeroSpectrum & PersonalDrawer)
+    const explicitZoneLive: LiveDocument = {
+      ...sameDayLive,
+      composite: {
+        ...sameDayLive.composite,
+        score: 14.96,
+        zoneId: "max-accumulation",
+        zoneLabel: "Maximum Accumulation",
+      },
+    };
+    const explicitDataset = prepareChartDataset(history, models, explicitZoneLive);
+    const explicitHud = lookupHudSnapshot(explicitDataset, null, DEFAULT_PREFS);
+    assert.equal(explicitHud.compositeZoneLabel, "Maximum Accumulation");
+
+    // formatUsd rollover & negative-zero guards
+    assert.equal(formatUsd(-0.00001), "$0.0000");
+    assert.equal(formatUsd(-0.00001, { compact: true }), "$0.000");
+    assert.equal(formatUsd(9_996, { compact: true }), "$10.0k");
+    assert.equal(formatUsd(9_999, { compact: true }), "$10.0k");
   });
 
   test("isSameLiveSnapshot and isSameTrafficSnapshot skip identical 60s polls and detect changes", () => {

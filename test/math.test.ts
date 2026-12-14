@@ -56,6 +56,27 @@ describe("shared/math.ts numerical primitives", () => {
         `Virtual mid-rank mismatch for candidate ${candidate}`,
       );
     }
+
+    // Same-day virtual replacement (`replaceValue`) matches removing 1 copy of replaceValue & inserting candidate
+    for (const replaceValue of [10, 20, 30]) {
+      for (const candidate of [5, 10, 15, 20, 25, 30, 40]) {
+        const replaced = [...base];
+        replaced.splice(replaced.indexOf(replaceValue), 1);
+        const s = new SortedSeries();
+        for (const v of replaced) s.insert(v);
+        s.insert(candidate);
+        assert.equal(
+          percentileFromSorted(base, candidate, { replaceValue }),
+          s.percentileRank(candidate),
+          `replaceValue=${replaceValue} candidate=${candidate} mismatch`,
+        );
+      }
+    }
+    // Defensive fallback when replaceValue is not present in sorted
+    assert.equal(
+      percentileFromSorted(base, 20, { replaceValue: 999 }),
+      percentileFromSorted(base, 20),
+    );
   });
 
   test("fitOls and ExpandingOls agree on linear regression and reject < 2 points", () => {

@@ -248,8 +248,25 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     );
     await expect(page.getByTestId("sizing-suggested-usd")).not.toContainText("NaN");
 
-    await page.getByTestId("sizing-dry-powder-input").fill("10000000");
-    await expect(page.getByTestId("sizing-suggested-usd")).not.toContainText("NaN");
+    // Dry-powder $0 cap vs blank (unconstrained) copy & value continuity
+    await page.getByTestId("sizing-dry-powder-input").fill("0");
+    await page.getByTestId("sizing-dry-powder-input").blur();
+    await expect(page.getByTestId("sizing-dry-powder-input")).toHaveValue("0");
+    await expect(page.getByTestId("personal-drawer-content")).toContainText(
+      "Capped by your $0 dry-powder reserve",
+    );
+    await expect(page.getByTestId("sizing-suggested-usd")).toHaveText("$500");
+
+    await page.getByTestId("sizing-dry-powder-input").fill("");
+    await page.getByTestId("sizing-dry-powder-input").blur();
+    await expect(page.getByTestId("sizing-dry-powder-input")).toHaveValue("");
+    await expect(page.getByTestId("personal-drawer-content")).toContainText(
+      "No dry-powder cap entered — showing unconstrained",
+    );
+
+    // Re-enter explicit $0 reserve and verify it persists cleanly across hard reload
+    await page.getByTestId("sizing-dry-powder-input").fill("0");
+    await page.getByTestId("sizing-dry-powder-input").blur();
 
     // ZERO network requests or errors occurred during any backtest or personal sizing interaction
     expect(postLoadRequests).toEqual([]);
@@ -257,7 +274,7 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     expect(consoleErrors).toEqual([]);
 
     // Hard reload verifies persistence of BOTH custom weights (btc-insights:prefs:v1)
-    // and local sizing (btc-insights:sizing:v1)
+    // and local sizing (btc-insights:sizing:v1) including explicit dryPowderUsd: 0
     await page.reload();
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
     await expect(page.getByTestId("weight-toggle-btc-gold")).not.toBeChecked();
@@ -268,11 +285,27 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await expect(page.getByTestId("weight-toggle-btc-gold")).toBeChecked();
     await expect(page.getByTestId("reset-weights-btn")).toBeDisabled();
 
-    // Personal Drawer re-opens with persisted $500 monthly budget and truly clears localStorage
+    // Personal Drawer re-opens with persisted $500 monthly budget & explicit $0 reserve,
+    // then verifies clearing to blank (null) persists across reload, and Clear resets storage.
     await page.getByTestId("personal-drawer-toggle").click();
     await expect(page.getByTestId("sizing-budget-input")).toHaveValue("500");
+    await expect(page.getByTestId("sizing-dry-powder-input")).toHaveValue("0");
+    await expect(page.getByTestId("personal-drawer-content")).toContainText(
+      "Capped by your $0 dry-powder reserve",
+    );
+
+    await page.getByTestId("sizing-dry-powder-input").fill("");
+    await page.getByTestId("sizing-dry-powder-input").blur();
+    await page.reload();
+    await page.getByTestId("personal-drawer-toggle").click();
+    await expect(page.getByTestId("sizing-dry-powder-input")).toHaveValue("");
+    await expect(page.getByTestId("personal-drawer-content")).toContainText(
+      "No dry-powder cap entered — showing unconstrained",
+    );
+
     await page.getByTestId("clear-sizing-btn").click();
     await expect(page.getByTestId("sizing-budget-input")).toHaveValue("250");
+    await expect(page.getByTestId("sizing-dry-powder-input")).toHaveValue("");
     const clearedStorage = await page.evaluate(() =>
       window.localStorage.getItem("btc-insights:sizing:v1"),
     );

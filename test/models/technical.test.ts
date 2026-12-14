@@ -51,19 +51,44 @@ describe("200-Week SMA & Mayer Multiple", () => {
     const lastPrice = btc[btc.length - 1].priceUsd;
     const lastDaily = series.points[series.points.length - 1];
 
-    // Same-day live tick at last daily close must reproduce daily SMAs (within 1e-8 sliding-sum ULP)
-    // and displayed score without double-counting asOfDate.
+    // Same-day live tick at last daily close must reproduce daily SMAs and score bit-for-bit
+    // without double-counting asOfDate or sliding-sum drift.
     const sameDay = scoreLiveTechnical(
       lastPrice,
       tail200d,
       tail200w,
       series.sortedMayerHistory,
       series.sortedSma200wHistory,
-      { replaceLast: true },
+      {
+        replaceLast: true,
+        replacedMayer: lastDaily.mayerMultiple,
+        replacedSma200wRatio: lastDaily.sma200wRatio,
+      },
     );
-    assert.ok(Math.abs((sameDay.sma200d ?? 0) - (lastDaily.sma200d ?? 0)) < 1e-8);
-    assert.ok(Math.abs((sameDay.sma200w ?? 0) - (lastDaily.sma200w ?? 0)) < 1e-8);
-    assert.ok(Math.abs((sameDay.score ?? 0) - (lastDaily.score ?? 0)) < 0.02);
+    assert.equal(sameDay.sma200d, lastDaily.sma200d);
+    assert.equal(sameDay.sma200w, lastDaily.sma200w);
+    assert.equal(sameDay.score, lastDaily.score);
+
+    // Same-day modified spot price ($50k) must match recomputing computeTechnicalSeries with asOfDate replaced.
+    const modSpot = 50_000;
+    const modDaily = computeTechnicalSeries(
+      btc.map((r, i) => (i === btc.length - 1 ? { ...r, priceUsd: modSpot } : r)),
+    ).points.at(-1)!;
+    const sameDayMod = scoreLiveTechnical(
+      modSpot,
+      tail200d,
+      tail200w,
+      series.sortedMayerHistory,
+      series.sortedSma200wHistory,
+      {
+        replaceLast: true,
+        replacedMayer: lastDaily.mayerMultiple,
+        replacedSma200wRatio: lastDaily.sma200wRatio,
+      },
+    );
+    assert.equal(sameDayMod.sma200d, modDaily.sma200d);
+    assert.equal(sameDayMod.sma200w, modDaily.sma200w);
+    assert.equal(sameDayMod.score, modDaily.score);
 
     // Without replaceLast, appending lastPrice again shifts SMA200d away from daily close.
     const unguarded = scoreLiveTechnical(
