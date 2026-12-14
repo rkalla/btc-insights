@@ -423,6 +423,27 @@ export interface LiveHealthState {
   lastFailureAt: ISOTimestamp | null;
   lastSuccessAt: ISOTimestamp | null;
   lastError: string | null;
+  consecutiveSpotFailures?: number;
+  firstSpotFailureAt?: ISOTimestamp | null;
+  consecutiveBlockFailures?: number;
+  firstBlockFailureAt?: ISOTimestamp | null;
+  consecutiveGoldFailures?: number;
+  firstGoldFailureAt?: ISOTimestamp | null;
+}
+
+function isSustainedFailure(
+  count: number,
+  firstAt: ISOTimestamp | null,
+  nowMs: number,
+): boolean {
+  if (count >= SUSTAINED_LIVE_OUTAGE_THRESHOLD) return true;
+  if (count <= 0 || !firstAt) return false;
+  const firstMs = parseTimestampMs(firstAt);
+  return (
+    Number.isFinite(firstMs) &&
+    Number.isFinite(nowMs) &&
+    nowMs - firstMs >= SUSTAINED_LIVE_OUTAGE_MS
+  );
 }
 
 export async function runLiveWorker(
@@ -440,6 +461,8 @@ export async function runLiveWorker(
   spotSource: string;
   compositeScore: number;
   zoneLabel: string;
+  degraded: boolean;
+  degradedReason?: string;
 }> {
   return withLockfile(options.stateDir, "live", async () => {
     const generatedAt = deps.nowIso ?? new Date().toISOString();
@@ -491,6 +514,21 @@ export async function runLiveWorker(
       deps.siteDir ?? process.env.SITE_DIR ?? resolve(options.dataDir, "..");
     const llmsPath = resolve(siteDir, "llms.txt");
 
+    const resolveModelsForLlms = (): ModelsDocument => {
+      const rawModels = readJsonIfExists<unknown>(modelsPath);
+      if (isUsableModelsDocument(rawModels)) return rawModels;
+      if (rebuiltModels) return rebuiltModels;
+      const seed = loadSeedDataset(deps.seedDir);
+      const cachedRows = options.seedOnly
+        ? null
+        : readJsonIfExists<unknown>(rowsCachePath);
+      const built = isValidPersistedDailyRows(cachedRows, seed)
+        ? buildDailyArtifacts(cachedRows.btc, cachedRows.gold, generatedAt)
+        : buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
+      rebuiltModels = built.models;
+      return built.models;
+    };
+
     const rawExistingLive = options.seedOnly
       ? null
       : readJsonIfExists<unknown>(livePath);
@@ -521,6 +559,8 @@ export async function runLiveWorker(
     let blockFailed = false;
     let goldFailed = false;
     const failureReasons: string[] = [];
+    let degraded = false;
+    let degradedReason: string | undefined;
 
     if (!options.seedOnly) {
       const [s, b, g] = await Promise.all([
@@ -550,24 +590,43 @@ export async function runLiveWorker(
       blockRes = b;
       goldRes = g;
 
+      const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
+      const nowMs = parseTimestampMs(generatedAt);
+
+      const consecutiveSpotFailures = spotFailed
+        ? (priorHealth?.consecutiveSpotFailures ?? 0) + 1
+        : 0;
+      const firstSpotFailureAt = spotFailed
+        ? (priorHealth?.firstSpotFailureAt ?? generatedAt)
+        : null;
+      const consecutiveBlockFailures = blockFailed
+        ? (priorHealth?.consecutiveBlockFailures ?? 0) + 1
+        : 0;
+      const firstBlockFailureAt = blockFailed
+        ? (priorHealth?.firstBlockFailureAt ?? generatedAt)
+        : null;
+      const consecutiveGoldFailures =
+        hasGoldQuoteUrl && goldFailed
+          ? (priorHealth?.consecutiveGoldFailures ?? 0) + 1
+          : 0;
+      const firstGoldFailureAt =
+        hasGoldQuoteUrl && goldFailed
+          ? (priorHealth?.firstGoldFailureAt ?? generatedAt)
+          : null;
+
       // Full vendor outage guard: preserve existing valid live.json/summary.json on brief blips,
       // but explicitly mark stale=true and report sustained-outage once outages persist.
       const goldAttempted = hasGoldQuoteUrl;
       const allAttemptedFailed =
         spotFailed && blockFailed && (!goldAttempted || goldFailed);
       if (allAttemptedFailed && existingLive && existsSync(summaryPath)) {
-        const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
         const consecutiveOutages = (priorHealth?.consecutiveOutages ?? 0) + 1;
         const firstOutageAt = priorHealth?.firstOutageAt ?? generatedAt;
-        const firstOutageMs = parseTimestampMs(firstOutageAt);
-        const nowMs = parseTimestampMs(generatedAt);
-        const outageDurationMs =
-          Number.isFinite(firstOutageMs) && Number.isFinite(nowMs)
-            ? nowMs - firstOutageMs
-            : 0;
-        const isSustained =
-          consecutiveOutages >= SUSTAINED_LIVE_OUTAGE_THRESHOLD ||
-          outageDurationMs >= SUSTAINED_LIVE_OUTAGE_MS;
+        const isSustained = isSustainedFailure(
+          consecutiveOutages,
+          firstOutageAt,
+          nowMs,
+        );
 
         writeAtomicJson(healthPath, {
           consecutiveOutages,
@@ -575,6 +634,12 @@ export async function runLiveWorker(
           lastFailureAt: generatedAt,
           lastSuccessAt: priorHealth?.lastSuccessAt ?? null,
           lastError: failureReasons.join("; ") || "All live vendors failed",
+          consecutiveSpotFailures,
+          firstSpotFailureAt,
+          consecutiveBlockFailures,
+          firstBlockFailureAt,
+          consecutiveGoldFailures,
+          firstGoldFailureAt,
         } satisfies LiveHealthState);
 
         if (!isSustained) {
@@ -587,6 +652,7 @@ export async function runLiveWorker(
             spotSource: existingLive.spot.source,
             compositeScore: existingLive.composite.score,
             zoneLabel: existingLive.composite.zoneLabel,
+            degraded: false,
           };
         }
 
@@ -606,10 +672,35 @@ export async function runLiveWorker(
             filled: existingLive.gold.sourceDate !== liveDate,
             stale:
               hasGoldQuoteUrl ||
-              diffDays(liveDate, existingLive.gold.sourceDate) > 10,
+              diffDays(liveDate, existingLive.gold.sourceDate) > 10 ||
+              existingLive.gold.stale,
           },
         };
         writeAtomicFileWithGzip(livePath, JSON.stringify(staleLive));
+
+        const existingSummary = readJsonIfExists<SummaryDocument>(summaryPath);
+        if (existingSummary && existingSummary.schemaVersion === 2) {
+          writeAtomicFileWithGzip(
+            summaryPath,
+            JSON.stringify({
+              ...existingSummary,
+              generatedAt,
+            } satisfies SummaryDocument),
+          );
+        }
+
+        const modelsForLlms = resolveModelsForLlms();
+        const staleLlmsTxt = formatLlmsTxt({
+          asOfDate: staleLive.asOf.btcSpot.slice(0, 10),
+          generatedAt,
+          live: staleLive,
+          models: modelsForLlms,
+        });
+        writeAtomicFileWithGzip(llmsPath, staleLlmsTxt);
+
+        const outageReason =
+          failureReasons.join("; ") ||
+          `All live vendors failed (${consecutiveOutages} consecutive ticks)`;
         console.error(
           JSON.stringify({
             level: "error",
@@ -627,27 +718,66 @@ export async function runLiveWorker(
           spotSource: staleLive.spot.source,
           compositeScore: staleLive.composite.score,
           zoneLabel: staleLive.composite.zoneLabel,
+          degraded: true,
+          degradedReason: outageReason,
         };
       }
 
-      // Reset consecutive outage counter when at least one vendor succeeded.
-      const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
-      if (priorHealth && priorHealth.consecutiveOutages > 0) {
+      // Track per-subsystem failure streaks even when another live vendor succeeded so
+      // sustained spot/block/gold outages never silently clear health state.
+      const anyFailed = spotFailed || blockFailed || (hasGoldQuoteUrl && goldFailed);
+      const sustainedFeeds: string[] = [];
+      if (isSustainedFailure(consecutiveSpotFailures, firstSpotFailureAt, nowMs)) {
+        sustainedFeeds.push(`spot (${consecutiveSpotFailures}x)`);
+      }
+      if (isSustainedFailure(consecutiveBlockFailures, firstBlockFailureAt, nowMs)) {
+        sustainedFeeds.push(`blockHeight (${consecutiveBlockFailures}x)`);
+      }
+      if (isSustainedFailure(consecutiveGoldFailures, firstGoldFailureAt, nowMs)) {
+        sustainedFeeds.push(`gold (${consecutiveGoldFailures}x)`);
+      }
+
+      const shouldWriteHealth =
+        !priorHealth ||
+        anyFailed ||
+        priorHealth.consecutiveOutages > 0 ||
+        (priorHealth.consecutiveSpotFailures ?? 0) > 0 ||
+        (priorHealth.consecutiveBlockFailures ?? 0) > 0 ||
+        (priorHealth.consecutiveGoldFailures ?? 0) > 0;
+      if (shouldWriteHealth) {
         writeAtomicJson(healthPath, {
           consecutiveOutages: 0,
           firstOutageAt: null,
-          lastFailureAt: priorHealth.lastFailureAt,
+          lastFailureAt: anyFailed
+            ? generatedAt
+            : (priorHealth?.lastFailureAt ?? null),
           lastSuccessAt: generatedAt,
-          lastError: null,
+          lastError: anyFailed ? failureReasons.join("; ") : null,
+          consecutiveSpotFailures,
+          firstSpotFailureAt,
+          consecutiveBlockFailures,
+          firstBlockFailureAt,
+          consecutiveGoldFailures,
+          firstGoldFailureAt,
         } satisfies LiveHealthState);
-      } else if (!priorHealth) {
-        writeAtomicJson(healthPath, {
-          consecutiveOutages: 0,
-          firstOutageAt: null,
-          lastFailureAt: null,
-          lastSuccessAt: generatedAt,
-          lastError: null,
-        } satisfies LiveHealthState);
+      }
+
+      if (sustainedFeeds.length > 0) {
+        degraded = true;
+        degradedReason = `Sustained live vendor failure: ${sustainedFeeds.join(", ")}`;
+        console.error(
+          JSON.stringify({
+            level: "error",
+            worker: "live",
+            event: "sustained-partial-outage",
+            sustainedFeeds,
+            consecutiveSpotFailures,
+            consecutiveBlockFailures,
+            consecutiveGoldFailures,
+            generatedAt,
+            errors: failureReasons,
+          }),
+        );
       }
     }
 
@@ -782,20 +912,16 @@ export async function runLiveWorker(
     writeAtomicFileWithGzip(summaryPath, JSON.stringify(summary));
 
     // Refresh /llms.txt on every live run using cached models.json structural benchmarks
+    // (rebuilding from state/daily-rows.json or seed if models.json is missing/corrupt)
     // so /llms.txt stays strictly in sync with live.json & summary.json.
-    const rawModels = readJsonIfExists<unknown>(modelsPath);
-    const modelsForLlms = isUsableModelsDocument(rawModels)
-      ? rawModels
-      : rebuiltModels;
-    if (modelsForLlms) {
-      const llmsTxt = formatLlmsTxt({
-        asOfDate: live.asOf.btcSpot.slice(0, 10),
-        generatedAt,
-        live,
-        models: modelsForLlms,
-      });
-      writeAtomicFileWithGzip(llmsPath, llmsTxt);
-    }
+    const modelsForLlms = resolveModelsForLlms();
+    const llmsTxt = formatLlmsTxt({
+      asOfDate: live.asOf.btcSpot.slice(0, 10),
+      generatedAt,
+      live,
+      models: modelsForLlms,
+    });
+    writeAtomicFileWithGzip(llmsPath, llmsTxt);
 
     return {
       status: "updated",
@@ -803,6 +929,8 @@ export async function runLiveWorker(
       spotSource: live.spot.source,
       compositeScore: live.composite.score,
       zoneLabel: live.composite.zoneLabel,
+      degraded,
+      ...(degradedReason ? { degradedReason } : {}),
     };
   });
 }

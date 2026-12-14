@@ -81,9 +81,9 @@ async function main(): Promise<void> {
   } else {
     const res = await runLiveWorker(options);
     console.log(
-      `btc-insights worker (live, ${res.status}): spot=$${res.spotPriceUsd} (${res.spotSource}), composite=${res.compositeScore} (${res.zoneLabel})`,
+      `btc-insights worker (live, ${res.status}): spot=$${res.spotPriceUsd} (${res.spotSource}), composite=${res.compositeScore} (${res.zoneLabel})${res.degraded ? ` [DEGRADED: ${res.degradedReason}]` : ""}`,
     );
-    if (res.status === "sustained-outage") {
+    if (res.status === "sustained-outage" || res.degraded) {
       process.exitCode = 1;
     }
   }
