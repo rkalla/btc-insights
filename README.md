@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-3b82f6?style=flat-square)](LICENSE)
 [![Privacy](https://img.shields.io/badge/Privacy-Zero_Cookies_%C2%B7_Zero_Trackers-10b981?style=flat-square)](https://btcinsights.app/insights/)
 
-[**Launch btcinsights.app ↗**](https://btcinsights.app) · [**Live JSON API**](https://btcinsights.app/data/summary.json) · [**Agent Guide (`llms.txt`)**](https://btcinsights.app/llms.txt) · [**Public Traffic**](https://btcinsights.app/insights/)
+[**Launch btcinsights.app ↗**](https://btcinsights.app) · [**Strategy Simulator**](https://btcinsights.app/simulator/) · [**Public Traffic**](https://btcinsights.app/insights/)
 
 </div>
 
@@ -35,7 +35,7 @@
 
 ## Why BTC Insights?
 
-Most Bitcoin dashboards either drown you in disconnected charts or oversell a single back-fitted indicator without ever showing where it breaks. **BTC Insights** is built for investors, quantitative researchers, and AI agents who want transparent, falsifiable market structure in one fast, privacy-first interface:
+Most Bitcoin dashboards either drown you in disconnected charts or oversell a single back-fitted indicator without ever showing where it breaks. **BTC Insights** is built for investors and quantitative researchers who want transparent, falsifiable market structure in one fast, privacy-first interface:
 
 - **One Honest 0–100 Composite Signal** — Combines **5 equal-weight Core Voting Pillars** (60% Valuation, 20% Macro Liquidity, 20% Perpetual Derivatives) normalized with causal, look-ahead-free EWMA empirical percentiles.
 - **Clear Posture & Regime-Break Protection** — Maps every market state into symmetric quintiles (`Deep Value` → `Overheated`) with separate **New Cash (DCA)** and **Held Coins** guidance, plus an explicit **Regime-Break Caution** banner whenever spot breaches structural floors by >20%.
@@ -115,25 +115,6 @@ Kept strictly out of composite voting to avoid collinear double-counting or smal
 
 ---
 
-## Open Data & AI-Agent API
-
-Every dataset powering [btcinsights.app](https://btcinsights.app) is published as a free, unauthenticated, static JSON feed with honest per-feed `asOf` timestamps and pre-compressed `.gz` companions — ready for scripts, dashboards, or LLM agents:
-
-| Endpoint | Description |
-| :--- | :--- |
-| [`/data/summary.json`](https://btcinsights.app/data/summary.json) | Compact ~1.5 KB agent-friendly live snapshot (spot, composite score, zone, postures, signals, `asOf` timestamps) |
-| [`/llms.txt`](https://btcinsights.app/llms.txt) | Plain-text machine-readable guide for AI assistants and agents |
-| [`/data/live.json`](https://btcinsights.app/data/live.json) | Full live snapshot with 24h change, ATH drawdown, Regime-Break status, consensus, and pillar breakdowns |
-| [`/data/history.json`](https://btcinsights.app/data/history.json) | Full daily historical series (`2010-07-18` → latest close) with price, MVRV, realized price, block height, gold, SMAs, vol, and daily model scores |
-| [`/data/models.json`](https://btcinsights.app/data/models.json) | OLS parameters, block-height cycle-low regressions, `2027–2040` projections, volatility decay curves, and walk-forward backtest tables |
-| [`/data/traffic.json`](https://btcinsights.app/data/traffic.json) | Public zero-PII traffic analytics powering [`btcinsights.app/insights/`](https://btcinsights.app/insights/) |
-
-```bash
-curl -s https://btcinsights.app/data/summary.json | jq '{btcSpotUsd, compositeScore, zoneLabel, consensusSummary}'
-```
-
----
-
 ## Architecture
 
 BTC Insights is a **zero-runtime-backend static application** paired with a hardened **Node 24 LTS** background pipeline. Both the background worker and the in-browser strategy simulator import the **exact same zero-dependency TypeScript quantitative engine (`shared/`)**, guaranteeing identical math end to end.
@@ -146,7 +127,6 @@ flowchart LR
     Worker["Node 24 LTS Worker (job/*.mjs)"]
     Static["Hardened Nginx Origin (/data/*.json)"]
     Web["React 19 + ECharts Browser SPA"]
-    Agents["Scripts & AI Agents (/llms.txt)"]
 
     Vendors --> Worker
     Seed --> Worker
@@ -154,7 +134,6 @@ flowchart LR
     Shared --> Web
     Worker --> Static
     Static --> Web
-    Static --> Agents
 ```
 
 ### Repository Layout
