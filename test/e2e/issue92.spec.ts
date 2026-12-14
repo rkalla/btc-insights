@@ -160,6 +160,7 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.getByTestId("insights-page")).toBeVisible();
     await expect(page.getByTestId("kpi-strip")).toBeVisible();
     await expectFullAxeClean(page);
+    await expectTouchTargetsCompliant(page);
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/dark/);
@@ -181,6 +182,7 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.getByTestId("insights-page")).toBeVisible();
     await expect(page.getByTestId("kpi-strip")).toBeVisible();
     await expectFullAxeClean(page);
+    await expectTouchTargetsCompliant(page);
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/dark/);

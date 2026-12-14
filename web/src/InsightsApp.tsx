@@ -6,10 +6,12 @@ import {
   updatePrefs,
   type UserPrefs,
 } from "../lib/prefs.ts";
+import { useTrafficData } from "../lib/useTrafficData.ts";
 import { InsightsPage } from "../pages/InsightsPage.tsx";
 
 export function InsightsApp() {
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefsFromStorage());
+  const traffic = useTrafficData();
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -39,9 +41,12 @@ export function InsightsApp() {
         activeRoute="insights"
         theme={prefs.theme}
         onToggleTheme={handleToggleTheme}
+        traffic={traffic.data}
+        isRefreshing={traffic.isRefreshing}
+        feedError={Boolean(traffic.error && !traffic.data)}
       />
 
-      <InsightsPage theme={prefs.theme} />
+      <InsightsPage theme={prefs.theme} trafficState={traffic} />
 
       <footer
         className="mt-8 border-t py-6"
@@ -55,31 +60,31 @@ export function InsightsApp() {
             BTC Insights · Zero-PII public traffic analytics · Updated every 5
             min · Zero cookies
           </span>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <a
               href="/"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               Dashboard
             </a>
             <a
               href="/data/traffic.json"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               traffic.json
             </a>
             <a
               href="/data/summary.json"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               summary.json
             </a>
             <a
               href="/llms.txt"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               llms.txt

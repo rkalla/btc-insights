@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LiveDocument } from "../../shared/types.ts";
+import type { LiveDocument, TrafficDocument } from "../../shared/types.ts";
 import {
   formatRelativeAge,
   formatUtcTime,
@@ -12,6 +12,8 @@ export interface HeaderProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   live?: LiveDocument | null;
+  traffic?: TrafficDocument | null;
+  feedError?: boolean;
   isRefreshing?: boolean;
   nowMs?: number;
 }
@@ -21,6 +23,8 @@ export function Header({
   theme,
   onToggleTheme,
   live = null,
+  traffic = null,
+  feedError = false,
   isRefreshing = false,
   nowMs: injectedNowMs,
 }: HeaderProps) {
@@ -82,6 +86,12 @@ export function Header({
 
   const statusTitle = live && spotAsOf
     ? `Spot as of ${spotAsOf} (${live.spot.source}) · Daily as of ${live.asOf.onchainDaily.slice(0, 10)} · Gold ${live.gold.sourceDate}${staleReasons.length > 0 ? ` · Stale: ${staleReasons.join(", ")}` : ""}`
+    : undefined;
+
+  const trafficAsOf = traffic?.generatedAt ?? null;
+  const trafficStale = trafficAsOf ? isFeedStale(trafficAsOf, nowMs, 30) : false;
+  const trafficTitle = trafficAsOf
+    ? `Traffic rollup as of ${trafficAsOf} (5-min zero-PII nginx rollup)${trafficStale ? " · Stale: rollup >30m" : ""}`
     : undefined;
 
   return (
@@ -228,6 +238,106 @@ export function Header({
                 </span>
               ) : null}
             </div>
+          ) : activeRoute === "insights" ? (
+            traffic && trafficAsOf ? (
+              <div
+                className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
+                style={{
+                  backgroundColor: trafficStale
+                    ? "var(--tone-amber-soft)"
+                    : "var(--bg-inset)",
+                  borderColor: trafficStale
+                    ? "var(--tone-amber)"
+                    : "var(--border-subtle)",
+                  color: trafficStale
+                    ? "var(--tone-amber)"
+                    : "var(--text-secondary)",
+                }}
+                data-testid="live-status-pill"
+                title={trafficTitle}
+              >
+                <span
+                  className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2 ${
+                    trafficStale ? "" : "animate-pulse-live"
+                  }`}
+                  style={{
+                    backgroundColor: trafficStale
+                      ? "var(--tone-amber)"
+                      : "var(--tone-emerald)",
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {trafficStale ? "Feed Stale" : isRefreshing ? "Syncing" : "Live · 5m"}
+                </span>
+                <span
+                  className={trafficStale ? "hidden sm:inline" : ""}
+                  style={{
+                    color: trafficStale
+                      ? "var(--text-primary)"
+                      : "var(--text-secondary)",
+                  }}
+                >
+                  {formatUtcTime(trafficAsOf)}
+                </span>
+                <span
+                  className="hidden md:inline"
+                  style={{
+                    color: trafficStale
+                      ? "var(--text-secondary)"
+                      : "var(--text-muted)",
+                  }}
+                >
+                  ({formatRelativeAge(trafficAsOf, nowMs)})
+                </span>
+                {trafficStale ? (
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                    style={{
+                      backgroundColor: "var(--tone-amber)",
+                      color: "var(--bg-canvas)",
+                    }}
+                    data-testid="stale-badge"
+                  >
+                    Stale &gt;30m
+                  </span>
+                ) : null}
+              </div>
+            ) : feedError ? (
+              <div
+                className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
+                style={{
+                  backgroundColor: "var(--tone-rose-soft)",
+                  borderColor: "var(--tone-rose)",
+                  color: "var(--tone-rose)",
+                }}
+                data-testid="live-status-pill"
+              >
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2"
+                  style={{ backgroundColor: "var(--tone-rose)" }}
+                  aria-hidden="true"
+                />
+                <span>Feed Offline</span>
+              </div>
+            ) : (
+              <div
+                className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
+                style={{
+                  backgroundColor: "var(--bg-inset)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-secondary)",
+                }}
+                data-testid="live-status-pill"
+              >
+                <span
+                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2 animate-pulse-live"
+                  style={{ backgroundColor: "var(--tone-emerald)" }}
+                  aria-hidden="true"
+                />
+                <span>5m Rollup</span>
+              </div>
+            )
           ) : (
             <div
               className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"

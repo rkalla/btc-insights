@@ -16,7 +16,7 @@ import {
   formatUtcTime,
 } from "../lib/format.ts";
 import type { ThemeMode } from "../lib/prefs.ts";
-import { useTrafficData } from "../lib/useTrafficData.ts";
+import { type TrafficDataState, useTrafficData } from "../lib/useTrafficData.ts";
 
 echarts.use([
   BarChart,
@@ -65,6 +65,7 @@ export interface TrafficKpiSummary {
 
 export interface StatusHealthSummary {
   total: number;
+  validTotal: number;
   s2xx: number;
   s3xx: number;
   s4xx: number;
@@ -74,11 +75,13 @@ export interface StatusHealthSummary {
   p4xx: number;
   p5xx: number;
   healthyPct: number;
+  originHealthPct: number | null;
 }
 
 export interface InsightsPageProps {
   theme: ThemeMode;
   initialData?: TrafficDocument | null;
+  trafficState?: TrafficDataState;
   nowMs?: number;
 }
 
@@ -205,10 +208,12 @@ export function summarizeStatusHealth(
   const s4xx = Math.max(0, counts.s4xx);
   const s5xx = Math.max(0, counts.s5xx);
   const total = s2xx + s3xx + s4xx + s5xx;
+  const validTotal = s2xx + s3xx + s5xx;
 
   if (total === 0) {
     return {
       total: 0,
+      validTotal: 0,
       s2xx: 0,
       s3xx: 0,
       s4xx: 0,
@@ -218,11 +223,13 @@ export function summarizeStatusHealth(
       p4xx: 0,
       p5xx: 0,
       healthyPct: 100,
+      originHealthPct: 100,
     };
   }
 
   return {
     total,
+    validTotal,
     s2xx,
     s3xx,
     s4xx,
@@ -232,6 +239,8 @@ export function summarizeStatusHealth(
     p4xx: (s4xx / total) * 100,
     p5xx: (s5xx / total) * 100,
     healthyPct: ((s2xx + s3xx) / total) * 100,
+    originHealthPct:
+      validTotal > 0 ? ((s2xx + s3xx) / validTotal) * 100 : null,
   };
 }
 
@@ -549,19 +558,19 @@ function RankedTableCard({
                     className="border-b last:border-b-0"
                     style={{ borderColor: "var(--border-subtle)" }}
                   >
-                    <td className="min-w-0 py-2.5 pr-3">
+                    <td className="min-w-0 py-1.5 pr-3">
                       <div className="flex min-w-0 flex-col gap-1">
                         {linkItems && item.key.startsWith("/") ? (
                           <a
                             href={item.key}
-                            className="font-mono-tabular break-words font-medium no-underline [overflow-wrap:anywhere] hover:underline"
+                            className="font-mono-tabular inline-flex min-h-[28px] items-center break-words py-1 font-medium no-underline [overflow-wrap:anywhere] hover:underline"
                             style={{ color: "var(--text-primary)" }}
                           >
                             {item.key}
                           </a>
                         ) : (
                           <span
-                            className="font-mono-tabular break-words font-medium [overflow-wrap:anywhere]"
+                            className="font-mono-tabular inline-flex min-h-[28px] items-center break-words py-1 font-medium [overflow-wrap:anywhere]"
                             style={{ color: "var(--text-primary)" }}
                           >
                             {item.key}
@@ -608,10 +617,15 @@ function RankedTableCard({
 export function InsightsPage({
   theme,
   initialData = null,
+  trafficState,
   nowMs: injectedNowMs,
 }: InsightsPageProps) {
+  const internalTraffic = useTrafficData({
+    initialData,
+    disabled: trafficState !== undefined,
+  });
   const { data, loading, error, pollError, isRefreshing, refresh } =
-    useTrafficData({ initialData });
+    trafficState ?? internalTraffic;
 
   const [timeframe, setTimeframe] = useState<TrafficTimeframe>("24h");
   const [chartMode, setChartMode] = useState<TrafficChartMode>("bar");
@@ -805,7 +819,7 @@ export function InsightsPage({
 
           <div className="flex flex-col items-start gap-2 sm:items-end">
             <div
-              className="font-mono-tabular inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium"
+              className="font-mono-tabular inline-flex max-w-full items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium sm:rounded-full"
               style={{
                 backgroundColor: "var(--tone-emerald-soft)",
                 borderColor: "var(--tone-emerald)",
@@ -814,11 +828,14 @@ export function InsightsPage({
               data-testid="traffic-freshness-badge"
             >
               <span
-                className="inline-block h-2 w-2 rounded-full animate-pulse-live"
+                className="inline-block h-2 w-2 shrink-0 rounded-full animate-pulse-live"
                 style={{ backgroundColor: "var(--tone-emerald)" }}
                 aria-hidden="true"
               />
-              <span>Updated every 5 min · Zero cookies or PII stored</span>
+              <span className="sm:hidden">Updated every 5m · Zero PII</span>
+              <span className="hidden sm:inline">
+                Updated every 5 min · Zero cookies or PII stored
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -836,7 +853,7 @@ export function InsightsPage({
                 type="button"
                 onClick={() => void refresh()}
                 disabled={isRefreshing}
-                className="btc-btn rounded-lg px-2.5 py-1 text-xs font-medium"
+                className="btc-btn min-h-[28px] rounded-lg px-2.5 py-1 text-xs font-medium"
                 data-testid="traffic-refresh-btn"
               >
                 {isRefreshing ? "Refreshing…" : "Refresh"}
@@ -863,7 +880,7 @@ export function InsightsPage({
           <button
             type="button"
             onClick={() => void refresh()}
-            className="underline underline-offset-2"
+            className="inline-flex min-h-[28px] items-center px-1 underline underline-offset-2"
             style={{ cursor: "pointer" }}
           >
             Retry
@@ -915,7 +932,7 @@ export function InsightsPage({
                 className="text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                Today&apos;s Humans
+                Today&apos;s Humans (UTC)
               </p>
               <p
                 className="font-mono-tabular mt-1.5 text-2xl font-semibold tracking-tight"
@@ -940,7 +957,7 @@ export function InsightsPage({
                 className="text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                Unique Visitors
+                Unique Visitors (24h)
               </p>
               <p
                 className="font-mono-tabular mt-1.5 text-2xl font-semibold tracking-tight"
@@ -952,7 +969,7 @@ export function InsightsPage({
                 className="font-mono-tabular mt-1 text-[11px]"
                 style={{ color: "var(--text-dim)" }}
               >
-                24h · 30d: {formatCount(kpis.uniqueVisitors30d)}
+                30d: {formatCount(kpis.uniqueVisitors30d)}
               </p>
             </div>
 
@@ -985,7 +1002,7 @@ export function InsightsPage({
                 className="text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                AI Agents / Bots
+                AI Agents / Bots (24h)
               </p>
               <p
                 className="font-mono-tabular mt-1.5 text-2xl font-semibold tracking-tight"
@@ -1010,7 +1027,7 @@ export function InsightsPage({
                 className="text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                Blocked Scanners
+                Blocked Scanners (24h)
               </p>
               <p
                 className="font-mono-tabular mt-1.5 text-2xl font-semibold tracking-tight"
@@ -1034,7 +1051,7 @@ export function InsightsPage({
                 className="text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                JSON Feed Hits
+                JSON Feed Hits (24h)
               </p>
               <p
                 className="font-mono-tabular mt-1.5 text-2xl font-semibold tracking-tight"
@@ -1135,7 +1152,7 @@ export function InsightsPage({
                     type="button"
                     onClick={() => toggleSeries(spec.key)}
                     aria-pressed={active}
-                    className="btc-btn rounded-full px-2.5 py-1 text-xs font-medium"
+                    className="btc-btn min-h-[28px] rounded-full px-2.5 py-1 text-xs font-medium"
                     data-testid={`series-toggle-${spec.key}`}
                   >
                     <span
@@ -1241,7 +1258,7 @@ export function InsightsPage({
                     type="button"
                     onClick={() => setStatusWindow("24h")}
                     aria-pressed={statusWindow === "24h"}
-                    className="btc-btn rounded-lg px-2.5 py-1 text-xs font-medium"
+                    className="btc-btn min-h-[28px] rounded-lg px-2.5 py-1 text-xs font-medium"
                     data-testid="status-window-24h"
                   >
                     Last 24h
@@ -1250,7 +1267,7 @@ export function InsightsPage({
                     type="button"
                     onClick={() => setStatusWindow("all")}
                     aria-pressed={statusWindow === "all"}
-                    className="btc-btn rounded-lg px-2.5 py-1 text-xs font-medium"
+                    className="btc-btn min-h-[28px] rounded-lg px-2.5 py-1 text-xs font-medium"
                     data-testid="status-window-all"
                   >
                     All Logs
@@ -1259,17 +1276,52 @@ export function InsightsPage({
               </div>
 
               <div className="mt-4">
-                <div className="flex items-baseline justify-between text-xs">
-                  <span style={{ color: "var(--text-muted)" }}>
-                    2xx + 3xx Healthy Delivery
-                  </span>
-                  <span
-                    className="font-mono-tabular font-semibold"
-                    style={{ color: "var(--tone-emerald)" }}
-                    data-testid="status-healthy-pct"
-                  >
-                    {statusSummary.healthyPct.toFixed(1)}%
-                  </span>
+                <div className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-2 text-xs">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      Valid-Request Delivery Health (excl. 4xx probes)
+                    </span>
+                    <span
+                      className="font-mono-tabular font-semibold"
+                      style={{
+                        color:
+                          statusSummary.originHealthPct === null
+                            ? "var(--text-muted)"
+                            : statusSummary.originHealthPct >= 99
+                              ? "var(--tone-emerald)"
+                              : statusSummary.originHealthPct >= 95
+                                ? "var(--tone-amber)"
+                                : "var(--tone-rose)",
+                      }}
+                      data-testid="status-origin-health-pct"
+                    >
+                      {statusSummary.originHealthPct === null
+                        ? "—"
+                        : `${statusSummary.originHealthPct.toFixed(1)}%`}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                    <span style={{ color: "var(--text-dim)" }}>
+                      All-Traffic 2xx + 3xx Share{" "}
+                      {statusSummary.s4xx > 0
+                        ? `(${statusSummary.p4xx.toFixed(1)}% 4xx blocked/client)`
+                        : "(all origin responses)"}
+                    </span>
+                    <span
+                      className="font-mono-tabular font-semibold"
+                      style={{
+                        color:
+                          statusSummary.healthyPct >= 90
+                            ? "var(--tone-emerald)"
+                            : statusSummary.healthyPct >= 50
+                              ? "var(--tone-amber)"
+                              : "var(--text-secondary)",
+                      }}
+                      data-testid="status-healthy-pct"
+                    >
+                      {statusSummary.healthyPct.toFixed(1)}%
+                    </span>
+                  </div>
                 </div>
 
                 {/* Segmented health bar */}
@@ -1347,7 +1399,7 @@ export function InsightsPage({
               access logs and atomically publishes static{" "}
               <a
                 href="/data/traffic.json"
-                className="font-mono-tabular underline underline-offset-2"
+                className="font-mono-tabular inline-flex min-h-[24px] items-center py-0.5 underline underline-offset-2"
                 style={{ color: "var(--text-primary)" }}
               >
                 /data/traffic.json
