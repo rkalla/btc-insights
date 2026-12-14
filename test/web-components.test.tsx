@@ -89,6 +89,15 @@ describe("Header component rendering", () => {
     assert.ok(html.includes("12:55 UTC"));
     assert.ok(html.includes("10m ago"));
     assert.equal(html.includes('data-testid="stale-badge"'), false);
+    assert.ok(html.includes('data-testid="github-repo-link"'));
+    assert.ok(html.includes('href="https://github.com/rkalla/btc-insights"'));
+    assert.ok(html.includes('target="_blank"'));
+    assert.ok(html.includes('rel="noopener noreferrer"'));
+    assert.ok(html.includes('aria-label="View BTC Insights on GitHub"'));
+    assert.ok(
+      html.indexOf('data-testid="github-repo-link"') >
+        html.indexOf('data-testid="theme-toggle"'),
+    );
   });
 
   test("shows Stale >30m badge when spot feed is older than 30 minutes or flagged stale", () => {
@@ -189,6 +198,14 @@ describe("Header component rendering", () => {
     assert.ok(freshInsights.includes("12:55 UTC"));
     assert.ok(freshInsights.includes("10m ago"));
     assert.equal(freshInsights.includes('data-testid="stale-badge"'), false);
+    assert.ok(freshInsights.includes('data-testid="github-repo-link"'));
+    assert.ok(
+      freshInsights.includes('href="https://github.com/rkalla/btc-insights"'),
+    );
+    assert.ok(
+      freshInsights.indexOf('data-testid="github-repo-link"') >
+        freshInsights.indexOf('data-testid="theme-toggle"'),
+    );
 
     const staleInsights = renderToStaticMarkup(
       <Header

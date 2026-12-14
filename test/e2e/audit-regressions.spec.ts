@@ -148,6 +148,24 @@ async function expectNoSubCentZeros(page: Page): Promise<void> {
   expect(bodyText).not.toMatch(/\$0\.0000?/);
 }
 
+async function expectGitHubHeaderLinkRightOfThemeToggle(
+  page: Page,
+): Promise<void> {
+  const githubLink = page.getByTestId("github-repo-link");
+  const themeToggle = page.getByTestId("theme-toggle");
+  await expect(githubLink).toBeVisible();
+  await expect(githubLink).toHaveAttribute(
+    "href",
+    "https://github.com/rkalla/btc-insights",
+  );
+  await expect(githubLink).toHaveAttribute("target", "_blank");
+  await expect(githubLink).toHaveAttribute("rel", "noopener noreferrer");
+
+  const themeBox = (await themeToggle.boundingBox())!;
+  const githubBox = (await githubLink.boundingBox())!;
+  expect(githubBox.x).toBeGreaterThanOrEqual(themeBox.x + themeBox.width - 1);
+}
+
 test.describe("Issue #93 Permanent Audit Regression Suite", () => {
   test("1. Axe WCAG 2.1 AA, <h1>, >=24px touch targets, zero $0.000/$0.0000, and mobile overflow across / and /insights/ in dark & light themes", async ({
     page,
@@ -164,6 +182,7 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/light/);
@@ -176,6 +195,7 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
 
     await page.getByTestId("theme-toggle").click();
     await expect(page.locator("html")).toHaveClass(/dark/);
@@ -190,6 +210,7 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
     const mobileDashOverflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -
@@ -208,6 +229,7 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
     await expectFullAxeAndH1Clean(page);
     await expectTouchTargetsCompliant(page);
     await expectNoSubCentZeros(page);
+    await expectGitHubHeaderLinkRightOfThemeToggle(page);
     const mobileInsightsOverflow = await page.evaluate(
       () =>
         document.documentElement.scrollWidth -
