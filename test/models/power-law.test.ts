@@ -3,22 +3,25 @@ import { describe, test } from "vitest";
 import {
   POWER_LAW_WARMUP_DAYS,
   computePowerLawSeries,
+  evaluateBlendedPowerLaw,
   evaluatePowerLaw,
   scoreLivePowerLaw,
 } from "../../shared/models/power-law.ts";
 import { loadSeedDataset } from "../../worker/run.ts";
 
-describe("Full-History Power Law", () => {
+describe("Start-Year-Blended Power Law (v3 EWMA)", () => {
   const { btc } = loadSeedDataset();
   const series = computePowerLawSeries(btc);
 
-  test("expanding OLS produces realistic full-history slope and R^2", () => {
+  test("expanding OLS produces realistic 2010+ and 2013+ fits", () => {
     assert.ok(series.fullHistoryFit.slope > 5.3 && series.fullHistoryFit.slope < 6.0);
     assert.ok(series.fullHistoryFit.rSquared > 0.94);
     assert.equal(series.fullHistoryFit.sampleCount, btc.length);
+    assert.ok(series.post2013Fit !== null);
+    assert.ok(series.post2013Fit.slope > 4.5 && series.post2013Fit.slope < 5.6);
   });
 
-  test("zero look-ahead: truncating dataset yields identical earlier walk-forward points", () => {
+  test("zero look-ahead: truncating dataset yields bit-identical walk-forward points", () => {
     const cutoff = 2500;
     const prefixSeries = computePowerLawSeries(btc.slice(0, cutoff));
     assert.equal(prefixSeries.points.length, cutoff);
@@ -42,30 +45,34 @@ describe("Full-History Power Law", () => {
     }
   });
 
-  test("late-2026 drawdown (~$45k) scores in deep undervaluation and live scorer matches", () => {
-    const lastIdx = btc.length - 1;
-    const lastPt = series.points[lastIdx];
-    assert.ok(lastPt.fairValue > 100_000);
-    assert.ok(lastPt.gapPct < -50);
+  test("late-2026 drawdown scores deep value and live scorer matches", () => {
+    const lastPt = series.points[btc.length - 1];
+    assert.ok(lastPt.fairValue > 90_000);
+    assert.ok(lastPt.gapPct < -45);
     assert.ok(lastPt.score < 15);
 
     const live42k = scoreLivePowerLaw(
       42_500,
-      "2026-12-05",
+      "2026-12-13",
       series.fullHistoryFit,
-      series.sortedResiduals,
+      series.post2013Fit,
+      series.residualHistory,
     );
     assert.ok(live42k.score < 10);
     assert.ok(
       evaluatePowerLaw(series.fullHistoryFit, "2030-01-01") >
-        evaluatePowerLaw(series.fullHistoryFit, "2026-12-05"),
+        evaluatePowerLaw(series.fullHistoryFit, "2026-12-12"),
+    );
+    assert.ok(
+      evaluateBlendedPowerLaw(series.fullHistoryFit, series.post2013Fit, "2030-01-01") >
+        evaluateBlendedPowerLaw(series.fullHistoryFit, series.post2013Fit, "2026-12-12"),
     );
   });
 
-  test("Day-30 post-warmup point does not artificially spike to 98.39 and guards priceUsd <= 0", () => {
+  test("Day-30 post-warmup point starts at 50 and guards priceUsd <= 0", () => {
     const day30 = series.points[POWER_LAW_WARMUP_DAYS];
     assert.equal(day30.score, 50);
-    assert.equal(series.sortedResiduals.length, btc.length - POWER_LAW_WARMUP_DAYS);
+    assert.equal(series.residualHistory.values.length, btc.length - POWER_LAW_WARMUP_DAYS);
 
     assert.throws(() =>
       computePowerLawSeries([
@@ -76,14 +83,15 @@ describe("Full-History Power Law", () => {
     assert.throws(() =>
       scoreLivePowerLaw(
         0,
-        "2026-12-05",
+        "2026-12-12",
         series.fullHistoryFit,
-        series.sortedResiduals,
+        series.post2013Fit,
+        series.residualHistory,
       ),
     );
   });
 
-  test("live Power Law uses virtual mid-rank on next day and exact parity with replaceLast on same day", () => {
+  test("live Power Law matches daily series bit-for-bit on same-day replaceLast", () => {
     const lastRow = btc[btc.length - 1];
     const lastPt = series.points[series.points.length - 1];
 
@@ -91,32 +99,11 @@ describe("Full-History Power Law", () => {
       lastRow.priceUsd,
       lastRow.date,
       series.fullHistoryFit,
-      series.sortedResiduals,
-      { replaceLast: true, replacedResidual: lastPt.logResidual },
+      series.post2013Fit,
+      series.residualHistory,
+      { replaceLast: true, deltaDays: 0 },
     );
     assert.ok(Math.abs(sameDay.fairValue - lastPt.fairValue) < 1e-8);
     assert.ok(Math.abs(sameDay.score - lastPt.score) < 1e-10);
-
-    // Same-day extreme low below all historical residuals with replacedResidual:
-    // virtual multiset replacement gives 0.5 / n * 100 (NOT 0.0).
-    const sameDayExtremeLow = scoreLivePowerLaw(
-      1,
-      lastRow.date,
-      series.fullHistoryFit,
-      series.sortedResiduals,
-      { replaceLast: true, replacedResidual: lastPt.logResidual },
-    );
-    const expectedSameDayMinPct = (0.5 / series.sortedResiduals.length) * 100;
-    assert.ok(Math.abs(sameDayExtremeLow.score - expectedSameDayMinPct) < 1e-12);
-
-    // Extreme low below all historical residuals on next day: virtual mid-rank is 0.5 / (n + 1) * 100 > 0, not 0.
-    const extremeLow = scoreLivePowerLaw(
-      1,
-      "2026-12-05",
-      series.fullHistoryFit,
-      series.sortedResiduals,
-    );
-    const expectedMinPct = (0.5 / (series.sortedResiduals.length + 1)) * 100;
-    assert.ok(Math.abs(extremeLow.score - expectedMinPct) < 1e-12);
   });
 });

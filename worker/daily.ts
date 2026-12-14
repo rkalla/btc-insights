@@ -3,10 +3,19 @@ import { resolve } from "node:path";
 import { runFullBacktestSuite } from "../shared/backtest.ts";
 import {
   MODEL_METADATA,
+  applyRegimeBreakToPostures,
+  buildLiveOverlayReadings,
   buildLiveSignalReadings,
+  computeArchitectureIndependence,
   computeCompositeScore,
+  evaluateRegimeBreak,
 } from "../shared/composite.ts";
-import { addDays, diffDays, roundTo } from "../shared/math.ts";
+import {
+  addDays,
+  diffDays,
+  roundTo,
+  type EwmaPercentileHistory,
+} from "../shared/math.ts";
 import {
   computeBtcGoldSeries,
   type BtcGoldCrossAnchor,
@@ -15,11 +24,17 @@ import {
 import { computeCycleLowsSeries } from "../shared/models/cycle-lows.ts";
 import {
   COWEN_ROADMAP,
+  COWEN_ROADMAP_TITLE,
   computeCyclePhaseState,
 } from "../shared/models/cycle-phase.ts";
+import { computeFundingSeries } from "../shared/models/funding.ts";
 import { computeLogLogPeaksSeries } from "../shared/models/log-log-peaks.ts";
+import {
+  buildNextMacroDailyRow,
+  computeMacroLiquiditySeries,
+} from "../shared/models/macro-liquidity.ts";
+import { computeMvrvSeries } from "../shared/models/onchain.ts";
 import { computePowerLawSeries } from "../shared/models/power-law.ts";
-import { scoreMvrv } from "../shared/models/onchain.ts";
 import { computeTechnicalSeries } from "../shared/models/technical.ts";
 import {
   LINEAR_CHANNEL_CONFIG,
@@ -31,12 +46,14 @@ import {
 } from "../shared/models/volatility.ts";
 import {
   type BtcDailySeedRow,
+  type FundingDailySeedRow,
   type GoldDailySeedRow,
   type HistoryDailyRow,
   type HistoryDocument,
   type ISODate,
   type ISOTimestamp,
   type LiveDocument,
+  type MacroDailySeedRow,
   type ModelsDocument,
   type OlsFitStats,
   type SummaryDocument,
@@ -44,6 +61,8 @@ import {
 import { loadSeedDataset, type WorkerRunOptions } from "./run.ts";
 import {
   fetchCoinMetricsDailySince,
+  fetchDailyFundingSince,
+  fetchFredMacroMaps,
   fetchYahooGoldDailySince,
   formatNyDate,
   readJsonIfExists,
@@ -51,11 +70,13 @@ import {
   writeAtomicFileWithGzip,
   writeAtomicJson,
   type CoinMetricsDailyBar,
+  type DailyFundingBar,
+  type FredMacroMaps,
   type VendorDeps,
   type VendorEnvConfig,
 } from "./vendors.ts";
 
-export const DAILY_SNAPSHOT_VERSION = 5;
+export const DAILY_SNAPSHOT_VERSION = 6;
 
 /**
  * Canonical settlement timestamp suffix for daily COMEX GC=F closes.
@@ -79,25 +100,32 @@ export interface DailySnapshotState {
   generatedAt: ISOTimestamp;
   asOfDate: ISODate;
   onchainDailyAsOf: ISOTimestamp;
+  macroLiquidityAsOf: ISOTimestamp;
+  derivativesFundingAsOf: ISOTimestamp;
   latestBtc: BtcDailySeedRow;
   latestGold: GoldDailySeedRow;
+  latestMacro: MacroDailySeedRow;
+  latestFunding: FundingDailySeedRow;
   prevDayPriceUsd: number;
   powerLawFit: OlsFitStats;
-  powerLawSortedResiduals: number[];
-  latestPowerLawResidual: number;
+  powerLawPost2013Fit: OlsFitStats | null;
+  powerLawResidualHistory: EwmaPercentileHistory;
+  mvrvHistory: EwmaPercentileHistory;
+  tail200dPrices: number[];
+  tail200wPrices: number[];
+  sma200wHistory: EwmaPercentileHistory;
+  macroYoyHistory: EwmaPercentileHistory;
+  macroNegNfciHistory: EwmaPercentileHistory;
+  fundingHistory: EwmaPercentileHistory;
+  fundingTailDailyRates: Array<number | null>;
   cycleLowsBlockFit: OlsFitStats | null;
   logLogPeakFit: OlsFitStats | null;
   troughMultiplier: number;
-  tail200dPrices: number[];
-  tail200wPrices: number[];
-  sortedMayerHistory: number[];
-  sortedSma200wHistory: number[];
-  latestMayerMultiple: number | null;
-  latestSma200wRatio: number | null;
-  btcGoldTailRatios: number[];
-  btcGoldLastDownCross: BtcGoldCrossAnchor | null;
+  btcGoldTailLogRatios: number[];
+  btcGoldZScoreHistory: EwmaPercentileHistory;
+  btcGoldLastCross: BtcGoldCrossAnchor | null;
   btcGoldPrevClose: BtcGoldPrevClose | null;
-  btcGoldPriorLastDownCross: BtcGoldCrossAnchor | null;
+  btcGoldPriorLastCross: BtcGoldCrossAnchor | null;
   btcGoldPriorPrevClose: BtcGoldPrevClose | null;
   cycleAthDate: ISODate;
   cycleAthPrice: number;
@@ -106,6 +134,8 @@ export interface DailySnapshotState {
 export interface PersistedDailyRows {
   btc: BtcDailySeedRow[];
   gold: GoldDailySeedRow[];
+  macro: MacroDailySeedRow[];
+  funding: FundingDailySeedRow[];
 }
 
 export interface DailyBuildResult {
@@ -132,7 +162,14 @@ export function formatLlmsTxt(params: {
   const sigLines = live.signals
     .map(
       (s) =>
-        `- ${s.name} (${Math.round(s.effectiveWeight * 100)}% eff. weight): ${roundTo(s.score, 1)}/100 [${s.stance}] — ${s.displayReading}${s.goldDriven ? " [GOLD-MOVE GUARD ACTIVE]" : ""}`,
+        `- ${s.name} (${Math.round(s.effectiveWeight * 100)}% eff. weight): ${roundTo(s.score, 1)}/100 [${s.stance}] — ${s.displayReading}`,
+    )
+    .join("\n");
+
+  const overlayLines = (live.overlays ?? [])
+    .map(
+      (o) =>
+        `- ${o.name} (0% non-voting): ${o.displayReading}${o.goldDriven ? " [SYMMETRIC GOLD-MOVE GUARD ACTIVE]" : ""}`,
     )
     .join("\n");
 
@@ -158,36 +195,46 @@ export function formatLlmsTxt(params: {
   if (live.blockHeight.stale) staleFeeds.push("blockHeight");
   if (live.gold.stale) staleFeeds.push("gold");
 
+  const indep = models.independence;
+
   return [
-    "# BTC Insights — Bitcoin Market Intelligence & Quantitative Valuation Feeds",
+    "# BTC Insights — Bitcoin Market Intelligence & Quantitative Valuation Feeds (Schema v3)",
     "",
-    `As-of date: ${asOfDate} (generated ${generatedAt})`,
+    `Schema Version: 3 | As-of date: ${asOfDate} (generated ${generatedAt})`,
     `Spot reference: $${spotFormatted} | Block height: ${live.blockHeight.height} | Gold: $${goldFormatted}`,
     ...(staleFeeds.length > 0
       ? [`Feed status: STALE (${staleFeeds.join(", ")})`]
       : []),
-    `Composite Score: ${roundTo(live.composite.score, 1)}/100 — ${live.composite.zoneLabel}`,
+    `Composite Score: ${roundTo(live.composite.score, 1)}/100 — ${live.composite.zoneLabel} (5-quintile taxonomy)`,
+    ...(live.composite.regimeBreak.active
+      ? [`REGIME-BREAK GUARD ACTIVE: ${live.composite.regimeBreak.caveat}`]
+      : []),
     `New Cash Posture: ${live.composite.newCashPosture}`,
     `Held Coins Posture: ${live.composite.heldCoinsPosture}`,
     `Model Consensus: ${live.composite.consensus.summary}`,
+    `Factor Architecture: 5 Core Voting Pillars (60% Valuation / 20% Macro Liquidity / 20% Perp Funding) + 6 Non-Voting Context Overlays`,
+    `Empirical Breadth: 5-pillar PCA N_eff=${indep.pillars5Levels.pcaNeff}/5 (30d changes ${indep.pillars5Changes30d.pcaNeff}/5); 3-factor-block Minimum-Torsion Meucci ENB=${indep.factorBlocks3Levels.meucciMinTorsionEnb}/3`,
     "",
-    "## Core Voting Signals (0 = deep value, 100 = extreme overheating)",
+    "## 5 Core Voting Pillars (20% Equal Base Weight; 0 = deep value, 100 = overheated)",
     sigLines,
+    "",
+    "## Non-Voting Context Overlays (0% Composite Weight)",
+    overlayLines,
     "",
     "## Cycle & Structural Benchmarks",
     `- Cycle Phase: Cycle ${live.cyclePhase.currentCycle}, ${live.cyclePhase.daysSinceHalving}d post-halving, ${live.cyclePhase.daysUntilNextHalving}d to next halving`,
     `- ATH Drawdown: ${roundTo(live.cyclePhase.drawdownFromAthPct, 1)}% from $${Math.round(live.cyclePhase.cycleAthPrice).toLocaleString("en-US")} (${live.cyclePhase.cycleAthDate} daily close)`,
-    `- Cowen Roadmap Window: ${live.cyclePhase.cowenCurrentPhase}`,
+    `- Cowen Roadmap (${COWEN_ROADMAP_TITLE}): ${live.cyclePhase.cowenCurrentPhase}`,
     `- Cycle Lows Block-Height OLS: slope ${roundTo(models.cycleLows.blockHeightOls.slope, 3)}, R² ${roundTo(models.cycleLows.blockHeightOls.rSquared * 100, 3)}%`,
     `- Diminishing-Return Log-Log Slope: ${roundTo(models.logLogPeaks.peakOls.slope, 3)}`,
     targetLines,
     "",
-    "## Public JSON Feeds (Zero-Auth, Gzip-Enabled)",
-    "- /data/summary.json — Compact live headline score, zone & postures",
-    "- /data/live.json — Full live telemetry, per-signal scores & cycle phase",
-    "- /data/models.json — Fitted OLS curves, 2027-2040 projections, vol decay & backtests",
-    "- /data/history.json — Complete daily 2010-present walk-forward series",
-    "- /data/traffic.json — Zero-PII aggregate site & feed traffic analytics",
+    "## Public JSON Feeds (Schema v3, Zero-Auth, Gzip-Enabled)",
+    "- /data/summary.json — Compact live headline score, quintile zone, regime-break status & postures",
+    "- /data/live.json — Full live telemetry, 5 core voting pillars, non-voting overlays & cycle phase",
+    "- /data/models.json — Fitted curves, independence metrics, 2027-2040 projections, vol decay & window-matched backtests",
+    "- /data/history.json — Complete daily 2010-present causal walk-forward series",
+    "- /data/traffic.json — Zero-PII aggregate site & feed traffic analytics (schemaVersion: 2)",
     "",
     "Disclaimer: Quantitative historical models for educational research only; not financial advice.",
     "",
@@ -195,24 +242,38 @@ export function formatLlmsTxt(params: {
 }
 
 /**
- * Pure deterministic builder taking aligned daily BTC and Gold rows and producing
- * history.json, models.json, daily-snapshot.json, llms.txt, and initial live/summary docs.
+ * Pure deterministic builder taking aligned daily BTC, Gold, FRED Macro, and Funding rows
+ * and producing schemaVersion 3 history.json, models.json, daily-snapshot.json, llms.txt,
+ * and initial live/summary docs.
  */
 export function buildDailyArtifacts(
   btcRows: readonly BtcDailySeedRow[],
   goldRows: readonly GoldDailySeedRow[],
+  macroRows: readonly MacroDailySeedRow[],
+  fundingRows: readonly FundingDailySeedRow[],
   generatedAt: ISOTimestamp = new Date().toISOString(),
 ): DailyBuildResult {
-  if (btcRows.length === 0 || btcRows.length !== goldRows.length) {
+  if (
+    btcRows.length === 0 ||
+    btcRows.length !== goldRows.length ||
+    btcRows.length !== macroRows.length ||
+    btcRows.length !== fundingRows.length
+  ) {
     throw new Error(
-      `Invalid daily dataset lengths: btc=${btcRows.length}, gold=${goldRows.length}`,
+      `Invalid daily dataset lengths: btc=${btcRows.length}, gold=${goldRows.length}, macro=${macroRows.length}, funding=${fundingRows.length}`,
     );
   }
 
+  // 5 Core Voting Pillars (causal EWMA empirical percentiles)
   const powerLaw = computePowerLawSeries(btcRows);
+  const mvrvSeries = computeMvrvSeries(btcRows);
+  const technical = computeTechnicalSeries(btcRows);
+  const macroLiquidity = computeMacroLiquiditySeries(macroRows);
+  const fundingSeries = computeFundingSeries(fundingRows);
+
+  // Non-Voting Quantitative Context Overlays (preserved on chart & SignalGrid)
   const cycleLows = computeCycleLowsSeries(btcRows);
   const logLogPeaks = computeLogLogPeaksSeries(btcRows);
-  const technical = computeTechnicalSeries(btcRows);
   const btcGold = computeBtcGoldSeries(btcRows, goldRows);
   const volatility = computeRealizedVolatilitySeries(btcRows);
 
@@ -221,11 +282,10 @@ export function buildDailyArtifacts(
   let cycleAthPrice = btcRows[0].priceUsd;
   let latestRawSignalScores = {
     "power-law": 50,
-    "cycle-lows": null as number | null,
-    "log-log-peaks": null as number | null,
     "onchain-mvrv": null as number | null,
     "technical-sma": null as number | null,
-    "btc-gold": null as number | null,
+    "macro-liquidity": null as number | null,
+    "derivatives-funding": null as number | null,
   };
 
   for (let i = 0; i < btcRows.length; i += 1) {
@@ -237,37 +297,40 @@ export function buildDailyArtifacts(
     }
 
     const pl = powerLaw.points[i];
+    const mv = mvrvSeries.points[i];
+    const tech = technical.points[i];
+    const mac = macroLiquidity.points[i];
+    const fun = fundingSeries.points[i];
     const cl = cycleLows.points[i];
     const ll = logLogPeaks.points[i];
-    const tech = technical.points[i];
     const bg = btcGold.points[i];
     const lin = evaluateLinearChannel(btc.date);
-    const mvrvScore = scoreMvrv(btc.mvrv);
 
     const rawSignalScores = {
       "power-law": pl.score,
-      "cycle-lows": cl.score,
-      "log-log-peaks": ll.score,
-      "onchain-mvrv": mvrvScore,
+      "onchain-mvrv": mv.score,
       "technical-sma": tech.score,
-      "btc-gold": bg.score,
+      "macro-liquidity": mac.score,
+      "derivatives-funding": fun.score,
     };
     latestRawSignalScores = rawSignalScores;
 
-    // Store 1-decimal signal and composite scores matching displayed/live precision
-    // so historical zone and stance classifications never hit rounding-cliff contradictions.
     const signalScores = {
       "power-law": roundTo(pl.score, 1),
+      "onchain-mvrv": roundNullable(mv.score, 1),
+      "technical-sma": roundNullable(tech.score, 1),
+      "macro-liquidity": roundNullable(mac.score, 1),
+      "derivatives-funding": roundNullable(fun.score, 1),
+    };
+
+    const overlayScores = {
       "cycle-lows": roundNullable(cl.score, 1),
       "log-log-peaks": roundNullable(ll.score, 1),
-      "onchain-mvrv": roundNullable(mvrvScore, 1),
-      "technical-sma": roundNullable(tech.score, 1),
       "btc-gold": roundNullable(bg.score, 1),
     };
 
-    const composite = computeCompositeScore(rawSignalScores, {
-      goldDriven: bg.goldDriven,
-    });
+    const composite = computeCompositeScore(rawSignalScores);
+    const z4y = roundNullable(bg.zScore, 3);
 
     historyRows.push({
       date: btc.date,
@@ -281,6 +344,10 @@ export function buildDailyArtifacts(
       sma200w: roundNullable(tech.sma200w, 2),
       vol90: roundNullable(volatility.vol90[i], 2),
       vol365: roundNullable(volatility.vol365[i], 2),
+      netLiquidityMillions: roundNullable(mac.netLiquidityMillions, 2),
+      netLiquidityYoYPct: roundNullable(mac.netLiquidityYoYPct, 2),
+      nfci: roundNullable(mac.nfci, 4),
+      funding30dAnnPct: roundNullable(fun.rolling30dAnnualizedPct, 2),
       compositeScore: roundTo(composite.score, 1),
       models: {
         powerLawFair: roundTo(pl.fairValue, 2),
@@ -296,19 +363,23 @@ export function buildDailyArtifacts(
         logLogPeaksPct: roundNullable(ll.gapPct, 2),
         sma200wRatio: roundNullable(tech.sma200wRatio, 4),
         mayerMultiple: roundNullable(tech.mayerMultiple, 4),
-        btcGoldZ52w: roundNullable(bg.zScore, 3),
+        btcGoldZ4y: z4y,
+        btcGoldZ52w: z4y,
       },
       signalScores,
+      overlayScores,
     });
   }
 
   const latestBtc = btcRows[btcRows.length - 1];
   const latestGold = goldRows[goldRows.length - 1];
+  const latestMacro = macroRows[macroRows.length - 1];
+  const latestFunding = fundingRows[fundingRows.length - 1];
   const prevBtc = btcRows[Math.max(0, btcRows.length - 2)];
   const asOfDate = latestBtc.date;
 
   const history: HistoryDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     startDate: historyRows[0].date,
     endDate: asOfDate,
@@ -321,20 +392,24 @@ export function buildDailyArtifacts(
     latestDate: asOfDate,
     latestBlockHeight: latestBtc.blockHeight,
     powerLawFit: powerLaw.fullHistoryFit,
+    powerLawPost2013Fit: powerLaw.post2013Fit,
     cycleLowsBlockFit: cycleLows.blockHeightOls,
     logLogPeakFit: logLogPeaks.peakOls,
     troughMultiplier: logLogPeaks.troughMultiplier,
   });
 
+  const independence = computeArchitectureIndependence(historyRows);
   const backtest = runFullBacktestSuite(historyRows);
 
   const models: ModelsDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     asOfDate,
     metadata: [...MODEL_METADATA],
+    independence,
     powerLaw: {
       fullHistory: powerLaw.fullHistoryFit,
+      post2013: powerLaw.post2013Fit,
       startYearSensitivity: powerLaw.startYearSensitivity,
     },
     cycleLows: {
@@ -369,44 +444,60 @@ export function buildDailyArtifacts(
     backtest,
   };
 
-  const latestPlPoint = powerLaw.points[powerLaw.points.length - 1];
-  const latestTechPoint = technical.points[technical.points.length - 1];
   const onchainDailyAsOf = `${asOfDate}T23:59:59.000Z`;
+  const macroLiquidityAsOf = `${latestMacro.walclDate}T21:00:00.000Z`;
+  const derivativesFundingAsOf = `${asOfDate}T23:59:59.000Z`;
+
   const snapshot: DailySnapshotState = {
     version: DAILY_SNAPSHOT_VERSION,
     generatedAt,
     asOfDate,
     onchainDailyAsOf,
+    macroLiquidityAsOf,
+    derivativesFundingAsOf,
     latestBtc,
     latestGold,
+    latestMacro,
+    latestFunding,
     prevDayPriceUsd: prevBtc.priceUsd,
     powerLawFit: powerLaw.fullHistoryFit,
-    powerLawSortedResiduals: powerLaw.sortedResiduals,
-    latestPowerLawResidual: latestPlPoint.logResidual,
+    powerLawPost2013Fit: powerLaw.post2013Fit,
+    powerLawResidualHistory: powerLaw.residualHistory,
+    mvrvHistory: mvrvSeries.mvrvHistory,
+    tail200dPrices: btcRows.slice(-200).map((r) => r.priceUsd),
+    tail200wPrices: btcRows.slice(-1400).map((r) => r.priceUsd),
+    sma200wHistory: technical.sma200wHistory,
+    macroYoyHistory: macroLiquidity.yoyHistory,
+    macroNegNfciHistory: macroLiquidity.negNfciHistory,
+    fundingHistory: fundingSeries.fundingHistory,
+    fundingTailDailyRates: fundingSeries.tailDailyRates,
     cycleLowsBlockFit: cycleLows.activeBlockHeightOls,
     logLogPeakFit: logLogPeaks.activePeakOls,
     troughMultiplier: logLogPeaks.activeTroughMultiplier,
-    tail200dPrices: btcRows.slice(-200).map((r) => r.priceUsd),
-    tail200wPrices: btcRows.slice(-1400).map((r) => r.priceUsd),
-    sortedMayerHistory: technical.sortedMayerHistory,
-    sortedSma200wHistory: technical.sortedSma200wHistory,
-    latestMayerMultiple: latestTechPoint.mayerMultiple,
-    latestSma200wRatio: latestTechPoint.sma200wRatio,
-    btcGoldTailRatios: btcGold.tailRatios,
-    btcGoldLastDownCross: btcGold.lastDownCrossAnchor,
+    btcGoldTailLogRatios: btcGold.tailLogRatios,
+    btcGoldZScoreHistory: btcGold.zScoreHistory,
+    btcGoldLastCross: btcGold.lastCrossAnchor,
     btcGoldPrevClose: btcGold.prevDayClose,
-    btcGoldPriorLastDownCross: btcGold.priorDayLastDownCrossAnchor,
+    btcGoldPriorLastCross: btcGold.priorDayLastCrossAnchor,
     btcGoldPriorPrevClose: btcGold.priorDayClose,
     cycleAthDate,
     cycleAthPrice,
   };
 
-  // Build seed-anchored initial live + summary so `--seed-only` initializes all feeds cleanly.
   const latestRow = historyRows[historyRows.length - 1];
   const latestBg = btcGold.points[btcGold.points.length - 1];
-  const latestComp = computeCompositeScore(latestRawSignalScores, {
-    goldDriven: latestBg.goldDriven,
+  const latestFun = fundingSeries.points[fundingSeries.points.length - 1];
+  const latestComp = computeCompositeScore(latestRawSignalScores);
+
+  const sma200wGapPct =
+    latestRow.gaps.sma200wRatio !== null
+      ? (latestRow.gaps.sma200wRatio - 1) * 100
+      : null;
+  const regimeBreak = evaluateRegimeBreak({
+    sma200wGapPct,
+    cycleLowsGapPct: latestRow.gaps.cycleLowsPct,
   });
+  const postures = applyRegimeBreakToPostures(latestComp.zone, regimeBreak);
 
   const liveSignals = buildLiveSignalReadings({
     scores: latestRawSignalScores,
@@ -414,14 +505,6 @@ export function buildDailyArtifacts(
     powerLaw: {
       fairValue: latestRow.models.powerLawFair,
       gapPct: latestRow.gaps.powerLawPct,
-    },
-    cycleLows: {
-      floor: latestRow.models.cycleLowsFloor,
-      gapPct: latestRow.gaps.cycleLowsPct,
-    },
-    logLogPeaks: {
-      peak: latestRow.models.logLogPeak,
-      gapPct: latestRow.gaps.logLogPeaksPct,
     },
     mvrv: {
       mvrv: latestRow.mvrv,
@@ -432,11 +515,35 @@ export function buildDailyArtifacts(
       sma200wRatio: latestRow.gaps.sma200wRatio,
       mayerMultiple: latestRow.gaps.mayerMultiple,
     },
+    macroLiquidity: {
+      netLiquidityMillions: latestRow.netLiquidityMillions,
+      netLiquidityYoYPct: latestRow.netLiquidityYoYPct,
+      nfci: latestRow.nfci,
+    },
+    funding: {
+      rolling30dAnnualizedPct: latestFun.rolling30dAnnualizedPct,
+      source: latestFunding.source,
+    },
+  });
+
+  const liveOverlays = buildLiveOverlayReadings({
+    cycleLows: {
+      floor: latestRow.models.cycleLowsFloor,
+      gapPct: latestRow.gaps.cycleLowsPct,
+      score: latestRow.overlayScores["cycle-lows"],
+    },
+    logLogPeaks: {
+      peak: latestRow.models.logLogPeak,
+      gapPct: latestRow.gaps.logLogPeaksPct,
+      score: latestRow.overlayScores["log-log-peaks"],
+    },
     btcGold: {
       goldPriceUsd: latestGold.closeUsd,
-      zScore: latestRow.gaps.btcGoldZ52w,
+      zScore: latestRow.gaps.btcGoldZ4y,
+      score: latestRow.overlayScores["btc-gold"],
       ratio: latestBg.ratio,
       goldDriven: latestBg.goldDriven,
+      goldDirection: latestBg.goldDirection,
       goldShare: latestBg.goldShare,
       btcLegPct: latestBg.btcLegPct,
       goldLegPct: latestBg.goldLegPct,
@@ -459,10 +566,12 @@ export function buildDailyArtifacts(
     blockHeight: onchainDailyAsOf,
     gold: `${latestGold.sourceDate}${COMEX_GOLD_SETTLEMENT_UTC_SUFFIX}`,
     onchainDaily: onchainDailyAsOf,
+    macroLiquidity: macroLiquidityAsOf,
+    derivativesFunding: derivativesFundingAsOf,
   };
 
   const initialLive: LiveDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     asOf,
     spot: {
@@ -487,16 +596,18 @@ export function buildDailyArtifacts(
       score: roundTo(latestComp.score, 1),
       zoneId: latestComp.zone.id,
       zoneLabel: latestComp.zone.label,
-      newCashPosture: latestComp.zone.newCashPosture,
-      heldCoinsPosture: latestComp.zone.heldCoinsPosture,
+      newCashPosture: postures.newCashPosture,
+      heldCoinsPosture: postures.heldCoinsPosture,
+      regimeBreak,
       consensus: latestComp.consensus,
     },
     signals: liveSignals,
+    overlays: liveOverlays,
     cyclePhase,
   };
 
   const initialSummary: SummaryDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     btcSpotUsd: initialLive.spot.priceUsd,
     change24hPct: initialLive.spot.change24hPct,
@@ -508,13 +619,14 @@ export function buildDailyArtifacts(
     zoneLabel: initialLive.composite.zoneLabel,
     newCashPosture: initialLive.composite.newCashPosture,
     heldCoinsPosture: initialLive.composite.heldCoinsPosture,
+    regimeBreakActive: regimeBreak.active,
+    ...(regimeBreak.active ? { regimeBreakCaveat: regimeBreak.caveat } : {}),
     consensusSummary: initialLive.composite.consensus.summary,
     signals: liveSignals.map((s) => ({
       id: s.id,
       score: s.score,
       stance: s.stance,
       gapPct: s.gapPct,
-      ...(s.goldDriven ? { goldDriven: true } : {}),
     })),
     asOf,
   };
@@ -555,7 +667,7 @@ export function isUsableLiveDocument(value: unknown): value is LiveDocument {
   const composite = d.composite as Record<string, unknown> | undefined;
   const cyclePhase = d.cyclePhase as Record<string, unknown> | undefined;
   return (
-    d.schemaVersion === 2 &&
+    d.schemaVersion === 3 &&
     typeof d.generatedAt === "string" &&
     Boolean(spot && typeof spot.priceUsd === "number" && Number.isFinite(spot.priceUsd) && spot.priceUsd > 0) &&
     Boolean(blockHeight && typeof blockHeight.height === "number" && Number.isFinite(blockHeight.height) && blockHeight.height > 0) &&
@@ -570,13 +682,15 @@ export function isUsableLiveDocument(value: unknown): value is LiveDocument {
 export function isUsableModelsDocument(value: unknown): value is ModelsDocument {
   if (!value || typeof value !== "object") return false;
   const m = value as Record<string, unknown>;
-  if (m.schemaVersion !== 2) return false;
+  if (m.schemaVersion !== 3) return false;
   const cycleLows = m.cycleLows as Record<string, unknown> | undefined;
   const clOls = cycleLows?.blockHeightOls as Record<string, unknown> | undefined;
   const logLogPeaks = m.logLogPeaks as Record<string, unknown> | undefined;
   const llOls = logLogPeaks?.peakOls as Record<string, unknown> | undefined;
+  const independence = m.independence as Record<string, unknown> | undefined;
   return Boolean(
-    clOls &&
+    independence &&
+      clOls &&
       typeof clOls.slope === "number" &&
       Number.isFinite(clOls.slope) &&
       typeof clOls.rSquared === "number" &&
@@ -593,14 +707,25 @@ export function isValidPersistedDailyRows(
   seed: {
     btc: readonly BtcDailySeedRow[];
     gold: readonly GoldDailySeedRow[];
+    macro: readonly MacroDailySeedRow[];
+    funding: readonly FundingDailySeedRow[];
   },
 ): value is PersistedDailyRows {
   if (!value || typeof value !== "object") return false;
   const rows = value as Partial<PersistedDailyRows>;
-  if (!Array.isArray(rows.btc) || !Array.isArray(rows.gold)) return false;
+  if (
+    !Array.isArray(rows.btc) ||
+    !Array.isArray(rows.gold) ||
+    !Array.isArray(rows.macro) ||
+    !Array.isArray(rows.funding)
+  ) {
+    return false;
+  }
   if (
     rows.btc.length < seed.btc.length ||
     rows.btc.length !== rows.gold.length ||
+    rows.btc.length !== rows.macro.length ||
+    rows.btc.length !== rows.funding.length ||
     rows.btc.length === 0
   ) {
     return false;
@@ -619,11 +744,17 @@ export function isValidPersistedDailyRows(
   for (let i = 0; i < rows.btc.length; i += 1) {
     const b = rows.btc[i];
     const g = rows.gold[i];
+    const m = rows.macro[i];
+    const f = rows.funding[i];
     if (
       !b ||
       !g ||
+      !m ||
+      !f ||
       !isIsoDate(b.date) ||
       b.date !== g.date ||
+      b.date !== m.date ||
+      b.date !== f.date ||
       typeof b.priceUsd !== "number" ||
       !Number.isFinite(b.priceUsd) ||
       b.priceUsd <= 0 ||
@@ -643,7 +774,13 @@ export function isValidPersistedDailyRows(
       !Number.isFinite(g.closeUsd) ||
       g.closeUsd <= 0 ||
       typeof g.filled !== "boolean" ||
-      !isIsoDate(g.sourceDate)
+      !isIsoDate(g.sourceDate) ||
+      typeof m.netLiquidityMillions !== "number" ||
+      !Number.isFinite(m.netLiquidityMillions) ||
+      typeof m.nfci !== "number" ||
+      !Number.isFinite(m.nfci) ||
+      (f.annualizedPct !== null &&
+        (typeof f.annualizedPct !== "number" || !Number.isFinite(f.annualizedPct)))
     ) {
       return false;
     }
@@ -651,11 +788,6 @@ export function isValidPersistedDailyRows(
   return true;
 }
 
-/**
- * Backfills recent forward-filled gold rows once finalized COMEX daily closes
- * appear (e.g. when a 03:30 UTC run happened before NY midnight and 06:30 UTC
- * catches the finalized bar, or after a transient Yahoo GC=F outage).
- */
 export function backfillFilledGoldRows(
   goldRows: readonly GoldDailySeedRow[],
   newGoldMap: ReadonlyMap<ISODate, number>,
@@ -709,21 +841,38 @@ export function mergeDailyRows(
   newBtcBars: readonly CoinMetricsDailyBar[],
   newGoldMap: ReadonlyMap<ISODate, number>,
   todayUtc?: ISODate,
+  extra: {
+    fredMaps?: FredMacroMaps | null;
+    fundingMap?: ReadonlyMap<ISODate, DailyFundingBar>;
+  } = {},
 ): {
   merged: PersistedDailyRows;
   appendedCount: number;
   haltReason?: "coinmetrics-gap" | "gold-fill-cap-exceeded";
 } {
-  if (base.btc.length === 0 || base.btc.length !== base.gold.length) {
+  if (
+    base.btc.length === 0 ||
+    base.btc.length !== base.gold.length ||
+    base.btc.length !== base.macro.length ||
+    base.btc.length !== base.funding.length
+  ) {
     throw new Error(
-      `Invalid base daily rows: btc=${base.btc.length}, gold=${base.gold.length}`,
+      `Invalid base daily rows: btc=${base.btc.length}, gold=${base.gold.length}, macro=${base.macro.length}, funding=${base.funding.length}`,
     );
   }
   const btc = [...base.btc];
   const gold = [...base.gold];
+  const macro = [...base.macro];
+  const funding = [...base.funding];
+
+  const netLiqByDate = new Map<ISODate, number>();
+  for (const m of macro) {
+    netLiqByDate.set(m.date, m.netLiquidityMillions);
+  }
 
   let lastBtc = btc[btc.length - 1];
   let lastGold = gold[gold.length - 1];
+  let lastMacro = macro[macro.length - 1];
   let appendedCount = 0;
   let haltReason: "coinmetrics-gap" | "gold-fill-cap-exceeded" | undefined;
 
@@ -741,11 +890,19 @@ export function mergeDailyRows(
     lastBtc.date,
   );
 
+  const emptyFred: FredMacroMaps = {
+    walclByRelease: new Map(),
+    wtregenByRelease: new Map(),
+    rrpByRelease: new Map(),
+    nfciByRelease: new Map(),
+  };
+  const fredMaps = extra.fredMaps ?? emptyFred;
+  const fundingMap = extra.fundingMap ?? new Map<ISODate, DailyFundingBar>();
+
   let cursorDate = addDays(lastBtc.date, 1);
   while (cursorDate <= maxDate) {
     const bar = barMap.get(cursorDate);
     if (!bar) {
-      // Only append strictly consecutive daily Coin Metrics bars to preserve alignment.
       haltReason = "coinmetrics-gap";
       break;
     }
@@ -772,7 +929,6 @@ export function mergeDailyRows(
     } else {
       const lag = diffDays(cursorDate, lastGold.sourceDate);
       if (lag > 10) {
-        // Carry forward with honest cap or stop appending if gold feed is broken >10 days.
         haltReason = "gold-fill-cap-exceeded";
         break;
       }
@@ -784,16 +940,46 @@ export function mergeDailyRows(
       };
     }
 
+    const priorYearNetLiq = netLiqByDate.get(addDays(cursorDate, -365)) ?? null;
+    const nextMacro = buildNextMacroDailyRow({
+      date: cursorDate,
+      prevRow: lastMacro,
+      priorYearNetLiquidityMillions: priorYearNetLiq,
+      walclByRelease: fredMaps.walclByRelease,
+      wtregenByRelease: fredMaps.wtregenByRelease,
+      rrpByRelease: fredMaps.rrpByRelease,
+      nfciByRelease: fredMaps.nfciByRelease,
+    });
+    netLiqByDate.set(cursorDate, nextMacro.netLiquidityMillions);
+
+    const fundBar = fundingMap.get(cursorDate);
+    const nextFunding: FundingDailySeedRow = fundBar
+      ? {
+          date: cursorDate,
+          annualizedPct: fundBar.annualizedPct,
+          sampleHours: fundBar.sampleHours,
+          source: fundBar.source,
+        }
+      : {
+          date: cursorDate,
+          annualizedPct: null,
+          sampleHours: 0,
+          source: null,
+        };
+
     btc.push(nextBtc);
     gold.push(nextGold);
+    macro.push(nextMacro);
+    funding.push(nextFunding);
     lastBtc = nextBtc;
     lastGold = nextGold;
+    lastMacro = nextMacro;
     appendedCount += 1;
     cursorDate = addDays(cursorDate, 1);
   }
 
   return {
-    merged: { btc, gold },
+    merged: { btc, gold, macro, funding },
     appendedCount,
     ...(haltReason ? { haltReason } : {}),
   };
@@ -831,7 +1017,12 @@ export async function runDailyWorker(
       seed,
     )
       ? cachedRows
-      : { btc: seed.btc, gold: seed.gold };
+      : {
+          btc: seed.btc,
+          gold: seed.gold,
+          macro: seed.macro,
+          funding: seed.funding,
+        };
 
     const generatedAt = deps.nowIso ?? new Date().toISOString();
     const parsedNowMs = Date.parse(generatedAt);
@@ -883,6 +1074,28 @@ export async function runDailyWorker(
           return new Map<ISODate, number>();
         });
 
+        const fredPromise = needsBtcUpdate
+          ? fetchFredMacroMaps(vendorDeps).catch((err) => {
+              console.warn(
+                `[daily] FRED macro CSV update failed (${err instanceof Error ? err.message : String(err)}); carrying forward prior FRED levels`,
+              );
+              return null;
+            })
+          : Promise.resolve(null);
+
+        const fundingPromise = needsBtcUpdate
+          ? fetchDailyFundingSince(
+              fetchStart,
+              addDays(todayUtc, -1),
+              vendorDeps,
+            ).catch((err) => {
+              console.warn(
+                `[daily] Perpetual funding update failed (${err instanceof Error ? err.message : String(err)}); continuing without new daily funding bars`,
+              );
+              return new Map<ISODate, DailyFundingBar>();
+            })
+          : Promise.resolve(new Map<ISODate, DailyFundingBar>());
+
         let newBars: CoinMetricsDailyBar[] = [];
         if (needsBtcUpdate) {
           try {
@@ -908,12 +1121,16 @@ export async function runDailyWorker(
           }
         }
 
-        const newGoldMap = await goldPromise;
+        const [newGoldMap, fredMaps, fundingMap] = await Promise.all([
+          goldPromise,
+          fredPromise,
+          fundingPromise,
+        ]);
 
         if (needsGoldBackfill && newGoldMap.size > 0) {
           const bf = backfillFilledGoldRows(currentRows.gold, newGoldMap);
           if (bf.backfilledCount > 0) {
-            currentRows = { btc: currentRows.btc, gold: bf.gold };
+            currentRows = { ...currentRows, gold: bf.gold };
             backfilledGoldCount = bf.backfilledCount;
           }
         }
@@ -924,6 +1141,7 @@ export async function runDailyWorker(
             newBars,
             newGoldMap,
             todayUtc,
+            { fredMaps, fundingMap },
           );
           currentRows = merged.merged;
           appendedCount = merged.appendedCount;
@@ -948,6 +1166,8 @@ export async function runDailyWorker(
     const built = buildDailyArtifacts(
       currentRows.btc,
       currentRows.gold,
+      currentRows.macro,
+      currentRows.funding,
       generatedAt,
     );
 
@@ -960,7 +1180,6 @@ export async function runDailyWorker(
     writeAtomicFileWithGzip(historyPath, JSON.stringify(built.history));
     writeAtomicFileWithGzip(modelsPath, JSON.stringify(built.models));
 
-    // Initialize live.json & summary.json if not yet present (or in --seed-only mode).
     const livePath = resolve(options.dataDir, "live.json");
     const summaryPath = resolve(options.dataDir, "summary.json");
     const rawExistingLive = options.seedOnly
@@ -975,8 +1194,6 @@ export async function runDailyWorker(
       writeAtomicFileWithGzip(summaryPath, JSON.stringify(built.initialSummary));
       writeAtomicFileWithGzip(llmsPath, built.llmsTxt);
     } else {
-      // Preserve strict /llms.txt parity with the active live.json on disk while
-      // picking up refreshed models.json structural benchmarks.
       const llmsTxt = formatLlmsTxt({
         asOfDate: existingLive.asOf.btcSpot.slice(0, 10),
         generatedAt: existingLive.generatedAt,

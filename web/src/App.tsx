@@ -176,10 +176,12 @@ export function App() {
       const overlayByModel: Readonly<Record<AllModelId, ChartOverlayKey | null>> =
         {
           "power-law": "powerLaw",
-          "cycle-lows": "cycleLows",
-          "log-log-peaks": "logLogPeaks",
           "onchain-mvrv": "realizedPrice",
           "technical-sma": "sma200w",
+          "macro-liquidity": null,
+          "derivatives-funding": null,
+          "cycle-lows": "cycleLows",
+          "log-log-peaks": "logLogPeaks",
           "btc-gold": null,
           "cycle-phase": "cowenMilestones",
           "linear-channel": "linearChannel",
@@ -197,12 +199,6 @@ export function App() {
           case "power-law":
             nextOverlays.powerLaw = true;
             break;
-          case "cycle-lows":
-            nextOverlays.cycleLows = true;
-            break;
-          case "log-log-peaks":
-            nextOverlays.logLogPeaks = true;
-            break;
           case "onchain-mvrv":
             nextOverlays.realizedPrice = true;
             patch.subPanel = "mvrv";
@@ -210,6 +206,16 @@ export function App() {
           case "technical-sma":
             nextOverlays.sma200w = true;
             nextOverlays.sma200d = true;
+            break;
+          case "macro-liquidity":
+          case "derivatives-funding":
+            patch.subPanel = "composite";
+            break;
+          case "cycle-lows":
+            nextOverlays.cycleLows = true;
+            break;
+          case "log-log-peaks":
+            nextOverlays.logLogPeaks = true;
             break;
           case "btc-gold":
             patch.subPanel = "btc-gold";
@@ -368,6 +374,7 @@ export function App() {
             />
             <BacktestLab
               history={history}
+              models={models}
               live={live}
               theme={prefs.theme}
               customWeights={prefs.customSignalWeights}

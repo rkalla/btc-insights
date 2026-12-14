@@ -338,7 +338,7 @@ export const SUB_PANEL_OPTIONS: ReadonlyArray<{
   { id: "mvrv", label: "MVRV Ratio (Price / RP)", shortLabel: "MVRV" },
   {
     id: "btc-gold",
-    label: "BTC / Gold 52w Z-Score",
+    label: "BTC / Gold 4Y Valuation Z-Score",
     shortLabel: "BTC / Gold",
   },
   { id: "hidden", label: "Hidden", shortLabel: "Hidden" },

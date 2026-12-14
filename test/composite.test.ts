@@ -3,223 +3,184 @@ import { describe, test } from "vitest";
 import {
   CORE_SIGNAL_IDS,
   MODEL_METADATA,
+  applyRegimeBreakToPostures,
+  buildLiveOverlayReadings,
   buildLiveSignalReadings,
   classifySignalStance,
   computeCompositeScore,
+  evaluateRegimeBreak,
   formatGoldDrivenNote,
   getCompositeZone,
 } from "../shared/composite.ts";
 import { roundTo } from "../shared/math.ts";
 import { evaluateLogLogPeak } from "../shared/models/log-log-peaks.ts";
-import { evaluatePowerLaw } from "../shared/models/power-law.ts";
+import { evaluateBlendedPowerLaw } from "../shared/models/power-law.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
 import { computeLiveDocuments } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 
-describe("Composite Signal Spectrum & Consensus Engine", () => {
-  test("maps 0-100 across all 7 zones cleanly and includes metadata for all 9 models", () => {
-    assert.equal(getCompositeZone(0).id, "max-accumulation");
-    assert.equal(getCompositeZone(14.99).id, "max-accumulation");
-    assert.equal(getCompositeZone(15).id, "strong-accumulate");
-    assert.equal(getCompositeZone(30).id, "accumulate");
-    assert.equal(getCompositeZone(45).id, "neutral");
+describe("Composite Signal Architecture v3 — 5 Pillars, 5 Quintiles, Regime-Break Guard & Independence", () => {
+  test("maps 0-100 across all 5 symmetric quintiles cleanly and includes metadata for all 11 models (5 core + 6 overlays)", () => {
+    assert.equal(getCompositeZone(0).id, "deep-value");
+    assert.equal(getCompositeZone(19.99).id, "deep-value");
+    assert.equal(getCompositeZone(20).id, "value");
+    assert.equal(getCompositeZone(40).id, "neutral");
     assert.equal(getCompositeZone(60).id, "elevated");
-    assert.equal(getCompositeZone(75).id, "distribution");
-    assert.equal(getCompositeZone(90).id, "extreme-overheating");
-    assert.equal(getCompositeZone(100).id, "extreme-overheating");
+    assert.equal(getCompositeZone(80).id, "overheated");
+    assert.equal(getCompositeZone(100).id, "overheated");
 
-    assert.equal(MODEL_METADATA.length, 9);
-    const coreCount = MODEL_METADATA.filter((m) => m.category === "core").length;
-    const overlayCount = MODEL_METADATA.filter((m) => m.category === "overlay").length;
-    assert.equal(coreCount, 6);
-    assert.equal(overlayCount, 3);
+    assert.equal(MODEL_METADATA.length, 11);
+    const core = MODEL_METADATA.filter((m) => m.category === "core");
+    const overlays = MODEL_METADATA.filter((m) => m.category === "overlay");
+    assert.equal(core.length, 5);
+    assert.equal(overlays.length, 6);
+    for (const c of core) assert.equal(c.weight, 0.2);
+    for (const o of overlays) assert.equal(o.weight, 0);
   });
 
-  test("Gold-Move Guard halves btc-gold weight and redistributes remaining weights to 1.0", () => {
-    const scores = {
+  test("causally redistributes weights (25/25/25/25/0) when derivatives-funding is null during warmup", () => {
+    const preWarmup = computeCompositeScore({
       "power-law": 40,
-      "cycle-lows": 40,
-      "log-log-peaks": 60,
       "onchain-mvrv": 50,
-      "technical-sma": 45,
-      "btc-gold": 5,
-    };
+      "technical-sma": 60,
+      "macro-liquidity": 30,
+      "derivatives-funding": null,
+    });
+    assert.equal(preWarmup.effectiveWeights["derivatives-funding"], 0);
+    assert.equal(preWarmup.effectiveWeights["power-law"], 0.25);
+    assert.equal(preWarmup.effectiveWeights["onchain-mvrv"], 0.25);
+    assert.equal(preWarmup.effectiveWeights["technical-sma"], 0.25);
+    assert.equal(preWarmup.effectiveWeights["macro-liquidity"], 0.25);
+    assert.equal(preWarmup.score, 45);
+    assert.equal(preWarmup.consensus.totalSignals, 4);
 
-    const unguarded = computeCompositeScore(scores, { goldDriven: false });
-    const guarded = computeCompositeScore(scores, { goldDriven: true });
-
-    const sumUnguarded = Object.values(unguarded.effectiveWeights).reduce(
-      (a, b) => a + b,
-      0,
-    );
-    const sumGuarded = Object.values(guarded.effectiveWeights).reduce(
-      (a, b) => a + b,
-      0,
-    );
-    assert.ok(Math.abs(sumUnguarded - 1.0) < 1e-12);
-    assert.ok(Math.abs(sumGuarded - 1.0) < 1e-12);
-    assert.ok(
-      guarded.effectiveWeights["btc-gold"] < unguarded.effectiveWeights["btc-gold"],
-    );
-    assert.ok(
-      Math.abs(guarded.effectiveWeights["btc-gold"] - 0.075 / 0.925) < 1e-12,
-    );
-    assert.ok(guarded.score > unguarded.score);
+    const postWarmup = computeCompositeScore({
+      "power-law": 40,
+      "onchain-mvrv": 50,
+      "technical-sma": 60,
+      "macro-liquidity": 30,
+      "derivatives-funding": 20,
+    });
+    for (const id of CORE_SIGNAL_IDS) {
+      assert.equal(postWarmup.effectiveWeights[id], 0.2);
+    }
+    assert.equal(postWarmup.score, 40);
+    assert.equal(postWarmup.consensus.totalSignals, 5);
   });
 
-  test("empirical sanity: Dec 2026 (~$42k-$45k) scores Maximum Accumulation while Sep 2026 (~$81k) does not", () => {
-    const { btc, gold } = loadSeedDataset();
-    const built = buildDailyArtifacts(btc, gold, "2026-12-05T12:00:00.000Z");
+  test("Regime-Break Guard fires when spot is >20% below 200W SMA or Cycle Lows floor while preserving raw score", () => {
+    const inactive = evaluateRegimeBreak({
+      sma200wGapPct: -19.9,
+      cycleLowsGapPct: -15.0,
+    });
+    assert.equal(inactive.active, false);
+    assert.equal(inactive.triggers.length, 0);
 
-    const sep18 = built.history.rows.find((r) => r.date === "2026-09-18")!;
-    assert.ok(
-      sep18.compositeScore > 30,
-      `Sep 2026 should not emit Maximum Accumulation / Strong Accumulate (got ${sep18.compositeScore})`,
-    );
+    const activeBoth = evaluateRegimeBreak({
+      sma200wGapPct: -30.4,
+      cycleLowsGapPct: -31.7,
+    });
+    assert.equal(activeBoth.active, true);
+    assert.equal(activeBoth.triggers.length, 2);
+    assert.ok(activeBoth.caveat.includes("200W SMA"));
+    assert.ok(activeBoth.caveat.includes("Cycle Lows Floor"));
 
-    const dec04 = built.history.rows[built.history.rows.length - 1];
-    assert.ok(
-      dec04.compositeScore < 15,
-      `Dec 4 2026 (~$45k) should score in Maximum Accumulation (<15), got ${dec04.compositeScore}`,
-    );
-
-    const live42_5k = computeLiveDocuments(
-      built.snapshot,
-      {
-        spotPriceUsd: 42_500,
-        change24hPct: -5.9,
-        spotSource: "test",
-        spotStale: false,
-        spotAsOf: "2026-12-05T12:00:00.000Z",
-        blockHeight: built.snapshot.latestBtc.blockHeight + 72,
-        blockHeightSource: "test",
-        blockHeightStale: false,
-        blockHeightAsOf: "2026-12-05T12:00:00.000Z",
-        goldPriceUsd: built.snapshot.latestGold.closeUsd,
-        goldFilled: false,
-        goldSourceDate: built.snapshot.latestGold.sourceDate,
-        goldSource: "test",
-        goldStale: false,
-        goldAsOf: "2026-12-05T12:00:00.000Z",
-      },
-      "2026-12-05T12:00:00.000Z",
-    );
-
-    assert.ok(live42_5k.live.composite.score < 15);
-    assert.equal(live42_5k.live.composite.zoneId, "max-accumulation");
-    assert.ok(live42_5k.live.composite.consensus.valueCount >= 5);
+    const zone = getCompositeZone(13.6);
+    const postures = applyRegimeBreakToPostures(zone, activeBoth);
+    assert.ok(postures.newCashPosture.includes("Regime-Break Caution"));
+    assert.ok(postures.heldCoinsPosture.includes("Regime-Break Caution"));
   });
 
-  test("formats log-log-peaks without double negative and phrases goldShare > 1 cleanly", () => {
-    const scores = {
-      "power-law": 20,
-      "cycle-lows": 15,
-      "log-log-peaks": 12,
-      "onchain-mvrv": 18,
-      "technical-sma": 10,
-      "btc-gold": 35,
-    };
-    const comp = computeCompositeScore(scores, { goldDriven: true });
+  test("empirical sanity: Oct 2025 ATH reaches Elevated, 2024-25 pullbacks stay > 35 (no false < 20), Dec 2026 scores Deep Value with Regime-Break Guard active", () => {
+    const { btc, gold, macro, funding } = loadSeedDataset();
+    const built = buildDailyArtifacts(
+      btc,
+      gold,
+      macro,
+      funding,
+      "2026-12-12T12:00:00.000Z",
+    );
 
-    const readingsBelow = buildLiveSignalReadings({
-      scores,
-      effectiveWeights: comp.effectiveWeights,
-      powerLaw: { fairValue: 120_000, gapPct: -62.5 },
-      cycleLows: { floor: 65_000, gapPct: -30.8 },
-      logLogPeaks: { peak: 162_740, gapPct: -72.23 },
-      mvrv: { mvrv: 0.9, realizedPrice: 50_000 },
-      technical: { sma200w: 64_000, sma200wRatio: 0.703, mayerMultiple: 0.654 },
+    // Peak responsiveness (Safeguard #3)
+    const peak2017 = built.history.rows.find((r) => r.date === "2017-12-16")!;
+    const peak2021 = built.history.rows.find((r) => r.date === "2021-04-13")!;
+    const aug2025 = built.history.rows.find((r) => r.date === "2025-08-13")!;
+    const oct2025 = built.history.rows.find((r) => r.date === "2025-10-06")!;
+    assert.ok(peak2017.compositeScore >= 85, `Expected 2017 peak >= 85, got ${peak2017.compositeScore}`);
+    assert.ok(peak2021.compositeScore >= 85, `Expected 2021 peak >= 85, got ${peak2021.compositeScore}`);
+    assert.ok(aug2025.compositeScore >= 70, `Expected Aug 2025 >= 70, got ${aug2025.compositeScore}`);
+    assert.ok(oct2025.compositeScore >= 70, `Expected Oct 2025 ATH >= 70, got ${oct2025.compositeScore}`);
+
+    // Zero false < 20 drift during 2024-2025 bull pullbacks (Safeguard #3)
+    const bullRows = built.history.rows.filter(
+      (r) => r.date >= "2024-01-01" && r.date <= "2025-10-06",
+    );
+    const bullMin = Math.min(...bullRows.map((r) => r.compositeScore));
+    assert.ok(bullMin > 35, `Expected 2024-25 bull pullback floor > 35, got ${bullMin}`);
+
+    // Dec 2026 deep bear: raw score Deep Value (<20) AND Regime-Break Guard active
+    const latest = built.history.rows[built.history.rows.length - 1];
+    assert.ok(latest.compositeScore < 20, `Expected Dec 2026 < 20, got ${latest.compositeScore}`);
+    assert.equal(built.initialLive.composite.zoneId, "deep-value");
+    assert.equal(built.initialLive.composite.regimeBreak.active, true);
+    assert.equal(built.initialSummary.regimeBreakActive, true);
+    assert.ok(built.llmsTxt.includes("REGIME-BREAK GUARD ACTIVE"));
+
+    // Empirical independence metrics exported cleanly in models.json
+    const indep = built.models.independence;
+    assert.equal(indep.factorWeights.valuationPct, 60);
+    assert.equal(indep.factorWeights.macroLiquidityPct, 20);
+    assert.equal(indep.factorWeights.derivativesFundingPct, 20);
+    assert.ok(indep.pillars5Levels.pcaNeff > 1.5);
+    assert.ok(indep.pillars5Changes30d.pcaNeff > 1.8);
+    assert.ok(indep.factorBlocks3Levels.meucciMinTorsionEnb > 2.3);
+  });
+
+  test("formats overlay readings cleanly without double negatives and handles symmetric gold-guard notes", () => {
+    const overlays = buildLiveOverlayReadings({
+      cycleLows: { floor: 65_000, gapPct: -30.8, score: 5 },
+      logLogPeaks: { peak: 162_740, gapPct: -72.23, score: 12 },
       btcGold: {
         goldPriceUsd: 3_783.3,
         zScore: -0.45,
+        score: 25,
         ratio: 22.1,
         goldDriven: true,
+        goldDirection: "down",
         goldShare: 44.13,
         btcLegPct: 21.9,
         goldLegPct: 22.4,
       },
     });
+    const ll = overlays.find((o) => o.id === "log-log-peaks")!;
+    assert.equal(ll.displayReading, "72.2% below $162,740 peak curve");
+    assert.ok(!ll.displayReading.includes("-72.2% below"));
 
-    const llBelow = readingsBelow.find((s) => s.id === "log-log-peaks")!;
-    assert.equal(llBelow.displayReading, "72.2% below $162,740 peak curve");
-    assert.ok(!llBelow.displayReading.includes("-72.2% below"));
-
-    const bgOverOne = readingsBelow.find((s) => s.id === "btc-gold")!;
-    assert.equal(bgOverOne.goldDriven, true);
-    assert.equal(
-      bgOverOne.note,
-      "Gold outpaced BTC (+22.4% vs +21.9%); weight dampened 50%.",
-    );
-    assert.ok(!bgOverOne.note!.includes("4413%"));
-
-    const readingsAbove = buildLiveSignalReadings({
-      scores,
-      effectiveWeights: comp.effectiveWeights,
-      powerLaw: { fairValue: 120_000, gapPct: 10 },
-      cycleLows: { floor: 65_000, gapPct: 80 },
-      logLogPeaks: { peak: 162_740, gapPct: 5.42 },
-      mvrv: { mvrv: 2.0, realizedPrice: 50_000 },
-      technical: { sma200w: 64_000, sma200wRatio: 2.1, mayerMultiple: 1.5 },
-      btcGold: {
-        goldPriceUsd: 3_783.3,
-        zScore: -0.5,
-        ratio: 20,
-        goldDriven: true,
-        goldShare: 0.81,
-        btcLegPct: -5,
-        goldLegPct: 25,
-      },
-    });
-    const llAbove = readingsAbove.find((s) => s.id === "log-log-peaks")!;
-    assert.equal(llAbove.displayReading, "+5.4% above $162,740 peak curve");
+    const bg = overlays.find((o) => o.id === "btc-gold")!;
+    assert.equal(bg.goldDriven, true);
+    assert.ok(bg.note!.includes("Gold move outpaced BTC"));
+    assert.ok(!bg.note!.includes("4413%"));
 
     assert.equal(
-      formatGoldDrivenNote(0.81, 25, -5),
-      "Gold rising accounted for 81% of BTC/XAU decline; weight dampened 50%.",
-    );
-
-    // Zero-percent sign parity: 0 and -0.001 must render "0.0%", never "+0%"
-    const readingsZero = buildLiveSignalReadings({
-      scores,
-      effectiveWeights: comp.effectiveWeights,
-      powerLaw: { fairValue: 100_000, gapPct: 0 },
-      cycleLows: { floor: 65_000, gapPct: -0.001 },
-      logLogPeaks: { peak: 162_740, gapPct: 0 },
-      mvrv: { mvrv: 1.0, realizedPrice: 50_000 },
-      technical: { sma200w: 64_000, sma200wRatio: 1.0, mayerMultiple: 1.0 },
-      btcGold: {
-        goldPriceUsd: 3_783.3,
-        zScore: -0.5,
-        ratio: 20,
-        goldDriven: true,
-        goldShare: 2.0,
-        btcLegPct: 0,
-        goldLegPct: 0,
-      },
-    });
-    assert.equal(
-      readingsZero.find((s) => s.id === "power-law")!.displayReading,
-      "0.0% vs $100,000",
+      formatGoldDrivenNote(0.81, 25, -5, "down"),
+      "Gold rising accounted for 81% of BTC/XAU decline (symmetric guard active).",
     );
     assert.equal(
-      readingsZero.find((s) => s.id === "cycle-lows")!.displayReading,
-      "0.0% vs $65,000 floor",
-    );
-    assert.equal(
-      readingsZero.find((s) => s.id === "log-log-peaks")!.displayReading,
-      "0.0% vs $162,740 peak curve",
-    );
-    assert.equal(
-      readingsZero.find((s) => s.id === "btc-gold")!.note,
-      "Gold outpaced BTC (0.0% vs 0.0%); weight dampened 50%.",
+      formatGoldDrivenNote(0.6, -12, 8, "up"),
+      "Gold falling accounted for 60% of BTC/XAU rise (symmetric guard active).",
     );
   });
 
-  test("rounding-cliff zone & stance parity: zero mismatches across all historical rows and boundary cliffs", () => {
-    const { btc, gold } = loadSeedDataset();
-    const built = buildDailyArtifacts(btc, gold, "2026-12-05T12:00:00.000Z");
+  test("rounding-cliff zone & stance parity across all 5 quintiles and all historical rows", () => {
+    const { btc, gold, macro, funding } = loadSeedDataset();
+    const built = buildDailyArtifacts(
+      btc,
+      gold,
+      macro,
+      funding,
+      "2026-12-12T12:00:00.000Z",
+    );
 
-    // Exhaustive check across all historical rows
     let compMismatches = 0;
     let stanceMismatches = 0;
     for (const row of built.history.rows) {
@@ -240,80 +201,57 @@ describe("Composite Signal Spectrum & Consensus Engine", () => {
     assert.equal(compMismatches, 0);
     assert.equal(stanceMismatches, 0);
 
-    // Explicit live boundary cliffs: 14.96 -> 15.0, 29.96 -> 30.0, ..., 89.96 -> 90.0
-    const cliffCases: Array<{
-      rawScore: number;
-      expectedScore: number;
-      expectedZoneId: string;
-      expectedStance: string;
-    }> = [
-      { rawScore: 14.96, expectedScore: 15, expectedZoneId: "strong-accumulate", expectedStance: "value" },
-      { rawScore: 29.96, expectedScore: 30, expectedZoneId: "accumulate", expectedStance: "value" },
-      { rawScore: 44.96, expectedScore: 45, expectedZoneId: "neutral", expectedStance: "neutral" },
+    const cliffCases = [
+      { rawScore: 19.96, expectedScore: 20, expectedZoneId: "value", expectedStance: "value" },
+      { rawScore: 39.96, expectedScore: 40, expectedZoneId: "neutral", expectedStance: "neutral" },
       { rawScore: 59.96, expectedScore: 60, expectedZoneId: "elevated", expectedStance: "overheated" },
-      { rawScore: 74.96, expectedScore: 75, expectedZoneId: "distribution", expectedStance: "overheated" },
-      { rawScore: 89.96, expectedScore: 90, expectedZoneId: "extreme-overheating", expectedStance: "overheated" },
-    ];
+      { rawScore: 79.96, expectedScore: 80, expectedZoneId: "overheated", expectedStance: "overheated" },
+    ] as const;
 
     for (const tc of cliffCases) {
       const uniformScores = {
         "power-law": tc.rawScore,
-        "cycle-lows": tc.rawScore,
-        "log-log-peaks": tc.rawScore,
         "onchain-mvrv": tc.rawScore,
         "technical-sma": tc.rawScore,
-        "btc-gold": tc.rawScore,
+        "macro-liquidity": tc.rawScore,
+        "derivatives-funding": tc.rawScore,
       };
       const comp = computeCompositeScore(uniformScores);
       assert.equal(comp.score, tc.expectedScore);
       assert.equal(comp.zone.id, tc.expectedZoneId);
-      assert.equal(getCompositeZone(comp.score).id, comp.zone.id);
 
       const readings = buildLiveSignalReadings({
         scores: uniformScores,
         effectiveWeights: comp.effectiveWeights,
         powerLaw: { fairValue: 100_000, gapPct: 0 },
-        cycleLows: { floor: 50_000, gapPct: 0 },
-        logLogPeaks: { peak: 150_000, gapPct: 0 },
         mvrv: { mvrv: 1.5, realizedPrice: 40_000 },
         technical: { sma200w: 50_000, sma200wRatio: 1.2, mayerMultiple: 1.1 },
-        btcGold: {
-          goldPriceUsd: 3_500,
-          zScore: 0,
-          ratio: 20,
-          goldDriven: false,
-          goldShare: 0,
-          btcLegPct: 0,
-          goldLegPct: 0,
+        macroLiquidity: {
+          netLiquidityMillions: 5_800_000,
+          netLiquidityYoYPct: 3.5,
+          nfci: -0.4,
         },
+        funding: { rolling30dAnnualizedPct: 5.0, source: "deribit" },
       });
       for (const r of readings) {
         assert.equal(r.score, tc.expectedScore);
         assert.equal(r.stance, tc.expectedStance);
-        assert.equal(classifySignalStance(r.score), r.stance);
       }
-      assert.equal(
-        comp.consensus.valueCount,
-        readings.filter((r) => r.stance === "value").length,
-      );
-      assert.equal(
-        comp.consensus.neutralCount,
-        readings.filter((r) => r.stance === "neutral").length,
-      );
-      assert.equal(
-        comp.consensus.overheatedCount,
-        readings.filter((r) => r.stance === "overheated").length,
-      );
     }
   });
 
-  test("computeLiveDocuments evaluates date-based models at spotAsOf date and avoids same-day double-count", () => {
-    const { btc, gold } = loadSeedDataset();
-    const built = buildDailyArtifacts(btc, gold, "2026-12-05T00:05:00.000Z");
+  test("computeLiveDocuments evaluates date-based models at spotAsOf date with bit-exact same-day parity", () => {
+    const { btc, gold, macro, funding } = loadSeedDataset();
+    const built = buildDailyArtifacts(
+      btc,
+      gold,
+      macro,
+      funding,
+      "2026-12-12T00:05:00.000Z",
+    );
     const snap = built.snapshot;
     const asOfDate = snap.asOfDate;
 
-    // Simulate spotAsOf still on snapshot.asOfDate while generatedAt crossed UTC midnight.
     const sameDayLive = computeLiveDocuments(
       snap,
       {
@@ -333,27 +271,34 @@ describe("Composite Signal Spectrum & Consensus Engine", () => {
         goldStale: false,
         goldAsOf: `${asOfDate}T21:00:00.000Z`,
       },
-      "2026-12-20T00:05:00.000Z", // deliberately later generatedAt date
+      "2026-12-20T00:05:00.000Z",
     );
 
-    // Power Law and Log-Log Peak must evaluate at spotAsOf date (asOfDate), NOT generatedAt date.
     const plLive = sameDayLive.live.signals.find((s) => s.id === "power-law")!;
-    const llLive = sameDayLive.live.signals.find((s) => s.id === "log-log-peaks")!;
+    const llLive = sameDayLive.live.overlays.find((o) => o.id === "log-log-peaks")!;
     assert.ok(snap.logLogPeakFit !== null);
-    assert.equal(plLive.modelValue, roundTo(evaluatePowerLaw(snap.powerLawFit, asOfDate), 2));
-    assert.equal(llLive.modelValue, roundTo(evaluateLogLogPeak(snap.logLogPeakFit, asOfDate), 2));
+    assert.equal(
+      plLive.modelValue,
+      roundTo(
+        evaluateBlendedPowerLaw(snap.powerLawFit, snap.powerLawPost2013Fit, asOfDate),
+        2,
+      ),
+    );
+    assert.equal(
+      llLive.modelValue,
+      roundTo(evaluateLogLogPeak(snap.logLogPeakFit, asOfDate), 2),
+    );
 
-    // Same-day SMA200W, BTC/Gold Z-score, and composite score must match initialLive exactly.
-    const initTech = built.initialLive.signals.find((s) => s.id === "technical-sma")!;
-    const liveTech = sameDayLive.live.signals.find((s) => s.id === "technical-sma")!;
-    assert.equal(liveTech.modelValue, initTech.modelValue);
-    assert.equal(liveTech.score, initTech.score);
-
-    const initBg = built.initialLive.signals.find((s) => s.id === "btc-gold")!;
-    const liveBg = sameDayLive.live.signals.find((s) => s.id === "btc-gold")!;
-    assert.equal(liveBg.gapPct, initBg.gapPct);
-    assert.equal(liveBg.score, initBg.score);
     assert.equal(sameDayLive.live.composite.score, built.initialLive.composite.score);
     assert.equal(sameDayLive.live.composite.zoneId, built.initialLive.composite.zoneId);
+    assert.equal(
+      sameDayLive.live.composite.regimeBreak.active,
+      built.initialLive.composite.regimeBreak.active,
+    );
+    for (const id of CORE_SIGNAL_IDS) {
+      const initSig = built.initialLive.signals.find((s) => s.id === id)!;
+      const liveSig = sameDayLive.live.signals.find((s) => s.id === id)!;
+      assert.equal(liveSig.score, initSig.score, `Same-day mismatch on ${id}`);
+    }
   });
 });

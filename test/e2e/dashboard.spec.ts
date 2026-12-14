@@ -75,28 +75,30 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
 
     await page.goto("/");
 
-    // 1. Hero Spectrum: live spot, 0–100 score, 7-zone badge, consensus count, New Cash & Held Coins posture
+    // 1. Hero Spectrum: live spot, 0–100 score, 5-quintile badge, regime-break caution banner, consensus count, New Cash & Held Coins posture
     const hero = page.getByTestId("hero-spectrum");
     await expect(hero).toBeVisible();
     await expect(hero).toContainText(/\d+(?:\.\d)? \/ 100/);
+    await expect(page.getByTestId("five-zone-spectrum")).toBeVisible();
+    await expect(page.getByTestId("regime-break-banner")).toBeVisible();
     await expect(page.getByTestId("telemetry-spot-price")).toContainText(/\$\d/);
     await expect(page.getByTestId("active-zone-badge")).toContainText(
-      /Maximum Accumulation|High-Conviction Accumulation|Value Accumulation|Neutral \/ Hold|Caution \/ Trim|High Euphoria|Extreme Overheating/,
+      /Deep Value|Value|Neutral|Elevated|Overheated/,
     );
     await expect(page.getByTestId("telemetry-consensus-pill")).toContainText(
-      /\d+ of 6 Core Signals/,
+      /\d+ of 5 Core Signals/,
     );
     await expect(page.getByTestId("new-cash-posture")).toContainText(
       "New Cash Posture",
     );
     await expect(page.getByTestId("new-cash-posture")).toContainText(
-      /Accumulation|DCA|Hold|Pause|Reserve|Deploy|Trim|Sell/i,
+      /Deep Value|Value|Neutral|Elevated|Overheated|DCA|Accumulat|Deploy|Hold|Pause/i,
     );
     await expect(page.getByTestId("held-coins-posture")).toContainText(
       "Held Coins Posture",
     );
     await expect(page.getByTestId("held-coins-posture")).toContainText(
-      /Hold|Trim|Take|Structural|Core|Protect/i,
+      /Hold|Rebalanc|Risk|Core|Accumulat|Review/i,
     );
 
     // MasterChart canvas renders with desktop dimensions
@@ -266,16 +268,18 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
       );
     }
 
-    // 4. Signal cards expand with backtest/Wilson floors & "Where This Model Breaks"
+    // 4. Signal cards expand with window-matched base-rate backtest strips, independence metrics & "Where This Model Breaks"
     await expect(page.getByTestId("signal-grid")).toBeVisible();
+    await expect(page.getByTestId("independence-metrics-strip")).toBeVisible();
     await expect(page.getByTestId("breaks-box-power-law")).toContainText(
       "Where This Model Breaks",
     );
     const backtestStrip = page.getByTestId("backtest-strip-power-law");
-    await expect(backtestStrip).toContainText("W90 floor");
-    await expect(backtestStrip).toContainText("1Y Med");
-    await expect(backtestStrip).toContainText("2Y Med");
-    await expect(backtestStrip).toContainText("4Y Med");
+    await expect(backtestStrip).toContainText("Base Rate");
+    await expect(backtestStrip).toContainText("1Y (Δ Base)");
+    await expect(backtestStrip).toContainText("2Y (Δ Base)");
+    await expect(backtestStrip).toContainText("4Y (Δ Base)");
+    await expect(backtestStrip).toContainText("W90");
     await page.getByTestId("expand-signal-power-law").click();
     const details = page.getByTestId("signal-details-power-law");
     await expect(details).toBeVisible();
@@ -283,17 +287,18 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(details).toContainText("Formula");
     await expect(details).toContainText("Start-Year Sensitivity");
 
-    // 5. Backtest Simulator updates dynamically on custom weights
+    // 5. Backtest Simulator updates dynamically on custom weights & displays 5-Quintile vs Base Rate table
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expect(page.getByTestId("zone-backtest-table")).toBeVisible();
     const initialNormPowerLaw = await page
       .getByTestId("weight-norm-power-law")
       .textContent();
     const initialDynamicBtc = await page
       .getByTestId("bt-kpi-dynamic-btc")
       .textContent();
-    await page.getByTestId("weight-toggle-btc-gold").uncheck();
+    await page.getByTestId("weight-toggle-derivatives-funding").uncheck();
     await page.getByTestId("weight-slider-power-law").fill("50");
-    await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
+    await expect(page.getByTestId("weight-norm-derivatives-funding")).toHaveText("0.0%");
     const updatedNormPowerLaw = await page
       .getByTestId("weight-norm-power-law")
       .textContent();

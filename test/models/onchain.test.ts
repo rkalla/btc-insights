@@ -3,28 +3,41 @@ import { describe, test } from "vitest";
 import {
   classifyMvrvZone,
   computeMvrvBands,
-  scoreMvrv,
+  computeMvrvSeries,
+  scoreLiveMvrv,
 } from "../../shared/models/onchain.ts";
+import { loadSeedDataset } from "../../worker/run.ts";
 
-describe("Realized Price & MVRV Ratio", () => {
-  test("calibrates deep capitulation, cost basis, elevated, and euphoric zones monotonically", () => {
-    const sCap = scoreMvrv(0.75)!;
-    const sCost = scoreMvrv(1.0)!;
-    const sMid = scoreMvrv(1.5)!;
-    const sElev = scoreMvrv(2.5)!;
-    const sEuph = scoreMvrv(3.5)!;
+describe("Realized Price & MVRV Ratio (v3 Causal EWMA)", () => {
+  const { btc } = loadSeedDataset();
+  const series = computeMvrvSeries(btc);
 
-    assert.equal(sCap, 10);
-    assert.equal(sCost, 25);
-    assert.equal(sElev, 72);
-    assert.equal(sEuph, 90);
-    assert.ok(sCap < sCost && sCost < sMid && sMid < sElev && sElev < sEuph);
+  test("scores cycle peaks high (including Oct 2025) and capitulation lows low without static-knot compression", () => {
+    const idx2017 = btc.findIndex((r) => r.date === "2017-12-16");
+    const idx2021 = btc.findIndex((r) => r.date === "2021-04-13");
+    const idx2022 = btc.findIndex((r) => r.date === "2022-11-09");
+    const idx2025 = btc.findIndex((r) => r.date === "2025-10-06");
+    const idx2026 = btc.length - 1;
+
+    assert.ok((series.points[idx2017].score ?? 0) > 90);
+    assert.ok((series.points[idx2021].score ?? 0) > 90);
+    assert.ok((series.points[idx2025].score ?? 0) > 75);
+    assert.ok((series.points[idx2022].score ?? 100) < 10);
+    assert.ok((series.points[idx2026].score ?? 100) < 15);
   });
 
-  test("handles null/invalid MVRV gracefully and computes realized price bands", () => {
-    assert.equal(scoreMvrv(null), null);
-    assert.equal(scoreMvrv(-1), null);
-    assert.equal(scoreMvrv(Number.NaN), null);
+  test("handles null/invalid MVRV gracefully, preserves bands/zones, and matches live scorer bit-for-bit", () => {
+    assert.equal(scoreLiveMvrv(null, series.mvrvHistory), null);
+    assert.equal(scoreLiveMvrv(-1, series.mvrvHistory), null);
+    assert.equal(scoreLiveMvrv(Number.NaN, series.mvrvHistory), null);
+
+    const lastRow = btc[btc.length - 1];
+    const lastPt = series.points[series.points.length - 1];
+    const liveSameDay = scoreLiveMvrv(lastRow.mvrv, series.mvrvHistory, {
+      replaceLast: true,
+      deltaDays: 0,
+    });
+    assert.ok(Math.abs((liveSameDay ?? 0) - (lastPt.score ?? 0)) < 1e-10);
 
     const bands = computeMvrvBands(50_000);
     assert.equal(bands.deepCapitulation, 37_500);

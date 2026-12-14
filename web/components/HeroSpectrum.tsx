@@ -82,7 +82,7 @@ function GaugeArc({
           strokeWidth="12"
           strokeLinecap="round"
         />
-        {/* 7 colored zone arcs */}
+        {/* 5 colored quintile zone arcs */}
         {COMPOSITE_ZONES.map((zone) => {
           const isActive = zone.id === activeZoneId;
           return (
@@ -150,7 +150,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
   const athCompact = formatUsd(live.cyclePhase.cycleAthPrice, { compact: true });
   const monthsPostPeak = formatMonthsPostPeak(live.cyclePhase.daysSinceAth);
   const consensusHeadline = formatConsensusHeadline(live.composite.consensus);
-  const goldDrivenSignal = live.signals.find((s) => s.goldDriven);
+  const regimeBreak = live.composite.regimeBreak;
 
   return (
     <section
@@ -158,6 +158,48 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
       className="btc-card rounded-2xl p-4 sm:p-6"
       data-testid="hero-spectrum"
     >
+      {/* Regime-Break / Structural Floor Breach Caution Banner */}
+      {regimeBreak?.active ? (
+        <div
+          role="alert"
+          data-testid="regime-break-banner"
+          className="mb-4 rounded-xl border p-3.5"
+          style={{
+            backgroundColor: "var(--tone-amber-soft)",
+            borderColor: "var(--tone-amber)",
+            borderLeftWidth: "4px",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span
+              className="font-mono-tabular text-xs font-bold uppercase tracking-wider"
+              style={{ color: "var(--tone-amber)" }}
+            >
+              Regime-Break Caution · Structural Floor Breach (&gt;20% Below Floor)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {regimeBreak.triggers.map((t) => (
+                <span
+                  key={t.benchmark}
+                  className="font-mono-tabular rounded px-2 py-0.5 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    color: "var(--tone-rose)",
+                  }}
+                >
+                  {t.label}: {t.gapPct.toFixed(1)}%
+                </span>
+              ))}
+            </div>
+          </div>
+          <p
+            className="mt-1.5 text-xs leading-relaxed"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {regimeBreak.caveat}
+          </p>
+        </div>
+      ) : null}
       {/* Top Row: Gauge + Action Postures */}
       <div className="grid gap-5 lg:grid-cols-12 lg:items-center">
         {/* Composite Gauge & Active Zone */}
@@ -261,20 +303,20 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
       </div>
 
-      {/* 7-Zone Composite Spectrum Bar */}
-      <div className="mt-5" data-testid="seven-zone-spectrum">
+      {/* 5-Quintile Composite Spectrum Bar */}
+      <div className="mt-5" data-testid="five-zone-spectrum">
         <div className="mb-2 flex items-center justify-between text-[11px]">
           <span
             className="font-mono-tabular uppercase tracking-wider"
             style={{ color: "var(--text-muted)" }}
           >
-            7-Zone Composite Spectrum
+            5-Quintile Composite Spectrum
           </span>
           <span
             className="font-mono-tabular"
             style={{ color: "var(--text-dim)" }}
           >
-            0 Deep Value → 100 Extreme Euphoria
+            0 Deep Value → 100 Overheated
           </span>
         </div>
 
@@ -343,11 +385,11 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
             className="font-mono-tabular mt-1.5 flex justify-between text-[10px]"
             style={{ color: "var(--text-dim)" }}
           >
-            <span>0 · Max Accum</span>
-            <span className="hidden sm:inline">30 · Accum</span>
-            <span>50 · Neutral</span>
-            <span className="hidden sm:inline">75 · Dist Risk</span>
-            <span>100 · Overheated</span>
+            <span>0 · Deep Value</span>
+            <span className="hidden sm:inline">20 · Value</span>
+            <span>40–60 · Neutral</span>
+            <span className="hidden sm:inline">60 · Elevated</span>
+            <span>80–100 · Overheated</span>
           </div>
         </div>
       </div>
@@ -470,18 +512,12 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
             >
               Model Consensus
             </span>
-            {goldDrivenSignal ? (
-              <span
-                className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-medium"
-                style={{
-                  backgroundColor: "var(--tone-amber-soft)",
-                  color: "var(--tone-amber)",
-                }}
-                title={goldDrivenSignal.note}
-              >
-                Gold-Guard 50%
-              </span>
-            ) : null}
+            <span
+              className="font-mono-tabular text-[10px]"
+              style={{ color: "var(--text-dim)" }}
+            >
+              60/20/20 Multi-Factor
+            </span>
           </div>
           <div className="mt-1.5">
             <span
@@ -543,9 +579,10 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
           <p
             className="font-mono-tabular mt-1.5 truncate text-[11px]"
             style={{ color: "var(--text-dim)" }}
-            title={`Cowen roadmap phase: ${live.cyclePhase.cowenCurrentPhase}`}
+            title={`Last halving ${live.cyclePhase.lastHalvingDate}; next estimated ${live.cyclePhase.nextHalvingEstimateDate}`}
           >
-            {live.cyclePhase.cowenCurrentPhase}
+            Halving {formatMonthYear(live.cyclePhase.lastHalvingDate)} → ~
+            {formatMonthYear(live.cyclePhase.nextHalvingEstimateDate)}
           </p>
         </div>
       </div>

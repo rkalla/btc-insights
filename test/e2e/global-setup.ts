@@ -109,7 +109,13 @@ export default async function globalSetup(): Promise<void> {
   const seed = loadSeedDataset();
   const now = new Date();
   const nowIso = now.toISOString();
-  const built = buildDailyArtifacts(seed.btc, seed.gold, nowIso);
+  const built = buildDailyArtifacts(
+    seed.btc,
+    seed.gold,
+    seed.macro,
+    seed.funding,
+    nowIso,
+  );
 
   const live = {
     ...built.initialLive,

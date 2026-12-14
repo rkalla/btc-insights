@@ -1,4 +1,9 @@
-import { GENESIS_DATE, type ISODate, type OlsFitStats } from "./types.ts";
+import {
+  GENESIS_DATE,
+  type ISODate,
+  type IndependenceStats,
+  type OlsFitStats,
+} from "./types.ts";
 
 export const MS_PER_DAY = 86_400_000;
 export const GENESIS_EPOCH_MS = Date.parse(`${GENESIS_DATE}T00:00:00Z`);
@@ -291,4 +296,404 @@ export function wilsonLowerBound(
   const center = p + z2 / (2 * total);
   const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total);
   return clamp((center - margin) / denom, 0, 1);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Causal EWMA-Weighted Empirical Percentiles (Zero Look-Ahead)               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Compact causal history state for exact EWMA-weighted empirical percentile evaluation.
+ * `indices[k]` is the 0-based daily index (relative to series start) of `values[k]`.
+ */
+export interface EwmaPercentileHistory {
+  halfLifeDays: number;
+  lastSeriesIndex: number;
+  values: number[];
+  indices: number[];
+}
+
+/**
+ * Computes strictly causal EWMA-weighted mid-rank empirical percentiles in [0, 100]
+ * across an aligned daily series (zero look-ahead, zero rectangular drop-off cliff).
+ * Observation `s <= t` receives weight `0.5^((t - s) / halfLifeDays)`.
+ * Returns `null` while fewer than `minValidCount` finite observations have occurred.
+ */
+export function computeEwmaPercentileSeries(
+  values: readonly (number | null)[],
+  halfLifeDays: number,
+  minValidCount = 1,
+): {
+  scores: Array<number | null>;
+  history: EwmaPercentileHistory;
+} {
+  const n = values.length;
+  const safeHalfLife = Math.max(1, halfLifeDays);
+  const lambda = Math.pow(0.5, 1 / safeHalfLife);
+  const powCache = new Float64Array(n + 1);
+  powCache[0] = 1;
+  for (let k = 1; k <= n; k += 1) {
+    powCache[k] = powCache[k - 1] * lambda;
+  }
+
+  const scores = new Array<number | null>(n).fill(null);
+  const histValues: number[] = [];
+  const histIndices: number[] = [];
+  let validCount = 0;
+
+  for (let t = 0; t < n; t += 1) {
+    const v = values[t];
+    if (v === null || !Number.isFinite(v)) continue;
+    histValues.push(v);
+    histIndices.push(t);
+    validCount += 1;
+    if (validCount < minValidCount) continue;
+
+    let totalW = 0;
+    let lessW = 0;
+    let equalW = 0;
+    for (let k = 0; k < histValues.length; k += 1) {
+      const w = powCache[t - histIndices[k]];
+      totalW += w;
+      const hv = histValues[k];
+      if (hv < v) {
+        lessW += w;
+      } else if (hv === v) {
+        equalW += w;
+      }
+    }
+    scores[t] =
+      totalW > 0 ? clamp(((lessW + 0.5 * equalW) / totalW) * 100, 0, 100) : 50;
+  }
+
+  return {
+    scores,
+    history: {
+      halfLifeDays: safeHalfLife,
+      lastSeriesIndex: Math.max(0, n - 1),
+      values: histValues,
+      indices: histIndices,
+    },
+  };
+}
+
+/**
+ * Evaluates a live value against a persisted `EwmaPercentileHistory` with exact
+ * parity to `computeEwmaPercentileSeries`:
+ * - Same-day replacement (`replaceLast: true`): virtually replaces the observation at
+ *   `history.lastSeriesIndex` (if present) with `value`, matching day-end daily scoring bit-for-bit.
+ * - Next-day live (`replaceLast: false`, `deltaDays >= 1`): advances the clock by `deltaDays`
+ *   and virtually inserts `value` at age `0`.
+ */
+export function ewmaPercentileFromHistory(
+  history: EwmaPercentileHistory,
+  value: number,
+  options: {
+    replaceLast?: boolean;
+    deltaDays?: number;
+    minValidCount?: number;
+  } = {},
+): number | null {
+  if (!Number.isFinite(value)) return null;
+  const minValidCount = options.minValidCount ?? 1;
+  const len = history.values.length;
+  const hasLastAtEnd =
+    len > 0 && history.indices[len - 1] === history.lastSeriesIndex;
+  const replace = Boolean(options.replaceLast && hasLastAtEnd);
+  const effectiveCount = replace ? len : len + 1;
+  if (effectiveCount < minValidCount) return null;
+
+  const safeHalfLife = Math.max(1, history.halfLifeDays);
+  const lambda = Math.pow(0.5, 1 / safeHalfLife);
+  const deltaDays = replace ? 0 : Math.max(1, Math.round(options.deltaDays ?? 1));
+  const currentIndex = history.lastSeriesIndex + deltaDays;
+
+  let totalW = 1; // new/replaced live observation at age 0 has weight 1.0
+  let lessW = 0;
+  let equalW = 1; // live observation equals itself
+
+  const stopIdx = replace ? len - 1 : len;
+  for (let k = 0; k < stopIdx; k += 1) {
+    const age = Math.max(0, currentIndex - history.indices[k]);
+    const w = Math.pow(lambda, age);
+    totalW += w;
+    const hv = history.values[k];
+    if (hv < value) {
+      lessW += w;
+    } else if (hv === value) {
+      equalW += w;
+    }
+  }
+
+  return totalW > 0 ? clamp(((lessW + 0.5 * equalW) / totalW) * 100, 0, 100) : 50;
+}
+
+/* -------------------------------------------------------------------------- */
+/* PCA N_eff & Minimum-Torsion Meucci ENB (Meucci, Santangelo & Deguest 2013) */
+/* -------------------------------------------------------------------------- */
+
+function matMul(a: readonly number[][], b: readonly number[][]): number[][] {
+  const m = a.length;
+  const k = b.length;
+  const n = b[0]?.length ?? 0;
+  const out = Array.from({ length: m }, () => new Array<number>(n).fill(0));
+  for (let i = 0; i < m; i += 1) {
+    for (let j = 0; j < n; j += 1) {
+      let s = 0;
+      for (let l = 0; l < k; l += 1) {
+        s += a[i][l] * b[l][j];
+      }
+      out[i][j] = s;
+    }
+  }
+  return out;
+}
+
+function matTranspose(a: readonly number[][]): number[][] {
+  const m = a.length;
+  const n = a[0]?.length ?? 0;
+  return Array.from({ length: n }, (_, j) =>
+    Array.from({ length: m }, (_, i) => a[i][j]),
+  );
+}
+
+/**
+ * Classical Jacobi eigenvalue solver for real symmetric matrices.
+ */
+export function jacobiEigenSymmetric(matrix: readonly number[][]): {
+  values: number[];
+  vectors: number[][];
+} {
+  const n = matrix.length;
+  const M = matrix.map((row) => [...row]);
+  const V: number[][] = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j): number => (i === j ? 1 : 0)),
+  );
+  if (n <= 1) {
+    return { values: n === 1 ? [M[0][0]] : [], vectors: V };
+  }
+
+  const maxIter = Math.max(200, 200 * n * n);
+  for (let iter = 0; iter < maxIter; iter += 1) {
+    let p = 0;
+    let q = 1;
+    let maxOff = 0;
+    for (let i = 0; i < n; i += 1) {
+      for (let j = i + 1; j < n; j += 1) {
+        const absVal = Math.abs(M[i][j]);
+        if (absVal > maxOff) {
+          maxOff = absVal;
+          p = i;
+          q = j;
+        }
+      }
+    }
+    if (maxOff < 1e-13) break;
+
+    const app = M[p][p];
+    const aqq = M[q][q];
+    const apq = M[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t =
+      tau >= 0
+        ? 1 / (tau + Math.sqrt(1 + tau * tau))
+        : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+
+    for (let i = 0; i < n; i += 1) {
+      if (i !== p && i !== q) {
+        const mip = M[i][p];
+        const miq = M[i][q];
+        M[i][p] = c * mip - s * miq;
+        M[p][i] = M[i][p];
+        M[i][q] = s * mip + c * miq;
+        M[q][i] = M[i][q];
+      }
+    }
+    M[p][p] = app - t * apq;
+    M[q][q] = aqq + t * apq;
+    M[p][q] = 0;
+    M[q][p] = 0;
+
+    for (let i = 0; i < n; i += 1) {
+      const vip = V[i][p];
+      const viq = V[i][q];
+      V[i][p] = c * vip - s * viq;
+      V[i][q] = s * vip + c * viq;
+    }
+  }
+
+  return {
+    values: M.map((row, i) => row[i]),
+    vectors: V,
+  };
+}
+
+function symmetricMatrixPower(matrix: readonly number[][], power: number): number[][] {
+  const { values, vectors } = jacobiEigenSymmetric(matrix);
+  const n = matrix.length;
+  const diag = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j) =>
+      i === j ? Math.pow(Math.max(1e-12, values[i]), power) : 0,
+    ),
+  );
+  return matMul(matMul(vectors, diag), matTranspose(vectors));
+}
+
+/**
+ * Exact Minimum-Torsion Effective Number of Bets (Meucci, Santangelo & Deguest 2013, Table 2).
+ * Computes the unique variance-preserving linear decorrelation `t_MT` minimizing tracking error
+ * to the original factors, then evaluates Shannon entropy `exp(-sum(p_k ln p_k))` over factor
+ * risk contributions `p_k`.
+ */
+export function computeMeucciMinTorsionEnb(
+  covariance: readonly number[][],
+  weights: readonly number[],
+): { enb: number; riskContributions: number[] } {
+  const n = covariance.length;
+  if (n === 0 || weights.length !== n) {
+    return { enb: 0, riskContributions: [] };
+  }
+  if (n === 1) {
+    return { enb: 1, riskContributions: [1] };
+  }
+
+  const sigma = covariance.map((row, i) => Math.sqrt(Math.max(1e-12, row[i])));
+  const corr = covariance.map((row, i) =>
+    row.map((val, j) => clamp(val / (sigma[i] * sigma[j]), -1, 1)),
+  );
+  const c = symmetricMatrixPower(corr, 0.5);
+
+  let d = new Array<number>(n).fill(1);
+  let q: number[][] = Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j): number => (i === j ? 1 : 0)),
+  );
+
+  for (let iter = 0; iter < 500; iter += 1) {
+    const U = corr.map((row, i) => row.map((val, j) => d[i] * val * d[j]));
+    const piInv = symmetricMatrixPower(U, -0.5);
+    const dC = c.map((row, i) => row.map((val) => d[i] * val));
+    q = matMul(piInv, dC);
+    const qc = matMul(q, c);
+    let maxDiff = 0;
+    const nextD = qc.map((row, i) => Math.max(1e-8, row[i]));
+    for (let i = 0; i < n; i += 1) {
+      maxDiff = Math.max(maxDiff, Math.abs(nextD[i] - d[i]));
+    }
+    d = nextD;
+    if (maxDiff < 1e-12) break;
+  }
+
+  // Factor exposures w_F = (t_MT^-1)^T w = diag(1/sigma) * q * c * diag(sigma) * w
+  const qc = matMul(q, c);
+  const contrib = new Array<number>(n).fill(0);
+  let totalVar = 0;
+  for (let i = 0; i < n; i += 1) {
+    let s = 0;
+    for (let j = 0; j < n; j += 1) {
+      s += qc[i][j] * sigma[j] * weights[j];
+    }
+    const varTerm = s * s; // (w_F[i] * sigma[i])^2
+    contrib[i] = varTerm;
+    totalVar += varTerm;
+  }
+
+  if (totalVar <= 1e-15) {
+    const uniform = new Array<number>(n).fill(1 / n);
+    return { enb: n, riskContributions: uniform };
+  }
+
+  const p = contrib.map((v) => v / totalVar);
+  let entropy = 0;
+  for (const pk of p) {
+    if (pk > 1e-15) {
+      entropy -= pk * Math.log(pk);
+    }
+  }
+  return {
+    enb: Math.exp(entropy),
+    riskContributions: p,
+  };
+}
+
+/**
+ * Computes empirical correlation-matrix PCA N_eff (participation ratio 1 / sum(p_i^2))
+ * AND Minimum-Torsion Meucci ENB over an aligned observation matrix.
+ */
+export function computeIndependenceStats(
+  observations: readonly (readonly number[])[],
+  labels: readonly string[],
+  weights: readonly number[],
+  startDate: ISODate,
+  endDate: ISODate,
+): IndependenceStats {
+  const k = labels.length;
+  const m = observations.length;
+  if (k === 0 || m < 3) {
+    const zeroMap: Record<string, number> = {};
+    for (const label of labels) zeroMap[label] = 0;
+    return {
+      sampleCount: m,
+      startDate,
+      endDate,
+      pc1VariancePct: 0,
+      pc12VariancePct: 0,
+      pcaNeff: 0,
+      meucciMinTorsionEnb: 0,
+      factorRiskContributionsPct: zeroMap,
+    };
+  }
+
+  const means = new Array<number>(k).fill(0);
+  for (const row of observations) {
+    for (let j = 0; j < k; j += 1) {
+      means[j] += row[j] / m;
+    }
+  }
+
+  const cov = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const row of observations) {
+    for (let a = 0; a < k; a += 1) {
+      const da = row[a] - means[a];
+      for (let b = 0; b < k; b += 1) {
+        cov[a][b] += (da * (row[b] - means[b])) / (m - 1);
+      }
+    }
+  }
+
+  const sds = cov.map((row, i) => Math.sqrt(Math.max(1e-12, row[i])));
+  const corr = cov.map((row, i) =>
+    row.map((val, j) => clamp(val / (sds[i] * sds[j]), -1, 1)),
+  );
+
+  const { values: eigRaw } = jacobiEigenSymmetric(corr);
+  const eigSorted = [...eigRaw].sort((a, b) => b - a);
+  const sumEig = eigSorted.reduce((acc, e) => acc + Math.max(0, e), 0);
+  const pEig =
+    sumEig > 0
+      ? eigSorted.map((e) => Math.max(0, e) / sumEig)
+      : eigSorted.map(() => 1 / k);
+  const sumSq = pEig.reduce((acc, p) => acc + p * p, 0);
+  const pcaNeff = sumSq > 0 ? 1 / sumSq : 0;
+
+  const mt = computeMeucciMinTorsionEnb(cov, weights);
+  const factorRiskContributionsPct: Record<string, number> = {};
+  for (let i = 0; i < k; i += 1) {
+    factorRiskContributionsPct[labels[i]] = roundTo(
+      (mt.riskContributions[i] ?? 0) * 100,
+      1,
+    );
+  }
+
+  return {
+    sampleCount: m,
+    startDate,
+    endDate,
+    pc1VariancePct: roundTo((pEig[0] ?? 0) * 100, 1),
+    pc12VariancePct: roundTo(((pEig[0] ?? 0) + (pEig[1] ?? 0)) * 100, 1),
+    pcaNeff: roundTo(pcaNeff, 2),
+    meucciMinTorsionEnb: roundTo(mt.enb, 2),
+    factorRiskContributionsPct,
+  };
 }

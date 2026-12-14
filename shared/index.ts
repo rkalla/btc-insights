@@ -5,6 +5,8 @@ export * from "./models/cycle-lows.ts";
 export * from "./models/log-log-peaks.ts";
 export * from "./models/onchain.ts";
 export * from "./models/technical.ts";
+export * from "./models/macro-liquidity.ts";
+export * from "./models/funding.ts";
 export * from "./models/btc-gold.ts";
 export * from "./models/cycle-phase.ts";
 export * from "./models/volatility.ts";

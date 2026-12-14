@@ -50,7 +50,9 @@ beforeAll(() => {
   const built = buildDailyArtifacts(
     seed.btc,
     seed.gold,
-    "2026-12-05T13:00:00.000Z",
+    seed.macro,
+    seed.funding,
+    "2026-12-12T13:00:00.000Z",
   );
   history = built.history;
   models = built.models;
@@ -170,19 +172,23 @@ describe("Header component rendering", () => {
 });
 
 describe("HeroSpectrum component rendering", () => {
-  test("renders 0-100 gauge, all 7 zones, both separate action lines, and full telemetry strip", () => {
+  test("renders 0-100 gauge, all 5 quintile zones, regime-break caution banner, both separate action lines, and full telemetry strip without Cowen roadmap", () => {
     const html = renderToStaticMarkup(<HeroSpectrum live={live} />);
 
     assert.ok(html.includes('data-testid="hero-spectrum"'));
+    assert.ok(html.includes('data-testid="regime-break-banner"'));
+    const decodeEntities = (s: string) =>
+      s.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&").replace(/&#x27;/g, "'");
+    const decodedHtml = decodeEntities(html);
     assert.ok(html.includes('data-testid="new-cash-posture"'));
     assert.ok(html.includes('data-testid="held-coins-posture"'));
-    assert.ok(html.includes(live.composite.newCashPosture));
-    assert.ok(html.includes(live.composite.heldCoinsPosture));
+    assert.ok(decodedHtml.includes(live.composite.newCashPosture));
+    assert.ok(decodedHtml.includes(live.composite.heldCoinsPosture));
 
     for (const zone of COMPOSITE_ZONES) {
       assert.ok(
         html.includes(`data-zone="${zone.id}"`),
-        `Expected zone ${zone.id} in 7-zone spectrum bar`,
+        `Expected zone ${zone.id} in 5-quintile spectrum bar`,
       );
     }
 
@@ -193,6 +199,8 @@ describe("HeroSpectrum component rendering", () => {
     assert.ok(html.includes('data-testid="telemetry-consensus-pill"'));
     assert.ok(html.includes('data-testid="telemetry-cycle-badge"'));
     assert.ok(html.includes(`Cycle ${live.cyclePhase.currentCycle}`));
+    // Cowen roadmap must NOT appear inside HeroSpectrum strip
+    assert.equal(html.includes("Cowen roadmap phase"), false);
   });
 
   test("handles boundary scores (0 and 100) and null 24h delta cleanly", () => {
@@ -202,12 +210,12 @@ describe("HeroSpectrum component rendering", () => {
       composite: {
         ...live.composite,
         score: 0,
-        zoneId: "max-accumulation",
-        zoneLabel: "Maximum Accumulation",
+        zoneId: "deep-value",
+        zoneLabel: "Deep Value",
       },
     };
     const lowHtml = renderToStaticMarkup(<HeroSpectrum live={extremeLow} />);
-    assert.ok(lowHtml.includes('data-zone="max-accumulation" data-active="true"'));
+    assert.ok(lowHtml.includes('data-zone="deep-value" data-active="true"'));
     assert.ok(lowHtml.includes("24h —"));
 
     const extremeHigh: LiveDocument = {
@@ -215,30 +223,27 @@ describe("HeroSpectrum component rendering", () => {
       composite: {
         ...live.composite,
         score: 100,
-        zoneId: "extreme-overheating",
-        zoneLabel: "Extreme Overheating",
+        zoneId: "overheated",
+        zoneLabel: "Overheated",
       },
     };
     const highHtml = renderToStaticMarkup(<HeroSpectrum live={extremeHigh} />);
-    assert.ok(
-      highHtml.includes('data-zone="extreme-overheating" data-active="true"'),
-    );
+    assert.ok(highHtml.includes('data-zone="overheated" data-active="true"'));
 
-    // Rounding-cliff parity: 14.96 rounds to 15.0 -> Strong Accumulate active zone matches zoneId & badge
+    // Rounding-cliff parity: 20.0 -> Value active zone matches zoneId & badge
     const cliffLive: LiveDocument = {
       ...live,
       composite: {
         ...live.composite,
-        score: 15,
-        zoneId: "strong-accumulate",
-        zoneLabel: "Strong Accumulate",
+        score: 20,
+        zoneId: "value",
+        zoneLabel: "Value",
       },
     };
     const cliffHtml = renderToStaticMarkup(<HeroSpectrum live={cliffLive} />);
-    assert.ok(cliffHtml.includes('data-zone="strong-accumulate" data-active="true"'));
-    assert.ok(cliffHtml.includes('data-zone="max-accumulation" data-active="false"'));
-    assert.ok(cliffHtml.includes("Strong Accumulate"));
-    assert.ok(cliffHtml.includes("15.0 / 100"));
+    assert.ok(cliffHtml.includes('data-zone="value" data-active="true"'));
+    assert.ok(cliffHtml.includes('data-zone="deep-value" data-active="false"'));
+    assert.ok(cliffHtml.includes("20.0 / 100"));
   });
 });
 
@@ -463,28 +468,29 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     const hydratedDataset = prepareChartDataset(history, models, shiftedLive);
     const tp = hydratedDataset.todayPoint;
     const sigMap = new Map(shiftedLive.signals.map((s) => [s.id, s]));
+    const ovMap = new Map(shiftedLive.overlays.map((o) => [o.id, o]));
 
     assert.equal(tp.date, nextDate);
     assert.equal(tp.price, shiftedLive.spot.priceUsd);
     assert.equal(tp.blockHeight, shiftedLive.blockHeight.height);
     assert.equal(tp.compositeScore, shiftedLive.composite.score);
 
-    // Exact cent-level parity against live.json signals
+    // Exact cent-level parity against live.json signals & overlays
     assert.equal(tp.powerLawFair, sigMap.get("power-law")!.modelValue);
-    assert.equal(tp.cycleLowsFloor, sigMap.get("cycle-lows")!.modelValue);
-    assert.equal(tp.logLogPeak, sigMap.get("log-log-peaks")!.modelValue);
+    assert.equal(tp.cycleLowsFloor, ovMap.get("cycle-lows")!.modelValue);
+    assert.equal(tp.logLogPeak, ovMap.get("log-log-peaks")!.modelValue);
     assert.equal(
       tp.logLogTrough,
       roundTo(
-        sigMap.get("log-log-peaks")!.modelValue! *
+        ovMap.get("log-log-peaks")!.modelValue! *
           models.logLogPeaks.troughMultiplier,
         2,
       ),
     );
     assert.equal(tp.realizedPrice, sigMap.get("onchain-mvrv")!.modelValue);
     assert.equal(tp.sma200w, sigMap.get("technical-sma")!.modelValue);
-    assert.equal(tp.btcGoldZ, sigMap.get("btc-gold")!.gapPct);
-    assert.equal(tp.goldDriven, Boolean(sigMap.get("btc-gold")!.goldDriven));
+    assert.equal(tp.btcGoldZ, ovMap.get("btc-gold")!.gapPct);
+    assert.equal(tp.goldDriven, Boolean(ovMap.get("btc-gold")!.goldDriven));
 
     // Must not remain stale at previous historical close values
     const prevHist = hydratedDataset.timeline[hydratedDataset.historicalCount - 2];
@@ -514,11 +520,11 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     );
     assert.equal(
       hud.models.find((m) => m.key === "cycleLows")!.primaryValue,
-      sigMap.get("cycle-lows")!.modelValue,
+      ovMap.get("cycle-lows")!.modelValue,
     );
     assert.equal(
       hud.models.find((m) => m.key === "logLogPeaks")!.primaryValue,
-      sigMap.get("log-log-peaks")!.modelValue,
+      ovMap.get("log-log-peaks")!.modelValue,
     );
     assert.equal(
       hud.models.find((m) => m.key === "logLogPeaks")!.secondaryValue,
@@ -528,7 +534,7 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
       hud.models.find((m) => m.key === "sma200w")!.primaryValue,
       sigMap.get("technical-sma")!.modelValue,
     );
-    assert.equal(hud.btcGoldZ, sigMap.get("btc-gold")!.gapPct);
+    assert.equal(hud.btcGoldZ, ovMap.get("btc-gold")!.gapPct);
 
     // Future projection volatility decay uses exact decimalYear(date), not approximate (month - 1) / 12
     const projPoint = hydratedDataset.timeline.find((p) => p.date === "2030-03-01")!;
@@ -565,21 +571,23 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     assert.equal(sameDayDataset.todayPoint.date, history.endDate);
     assert.equal(sameDayDataset.todayPoint.price, 55_432.1);
     const sameSigMap = new Map(sameDayLive.signals.map((s) => [s.id, s]));
+    const sameOvMap = new Map(sameDayLive.overlays.map((o) => [o.id, o]));
     assert.equal(sameDayDataset.todayPoint.sma200w, sameSigMap.get("technical-sma")!.modelValue);
-    assert.equal(sameDayDataset.todayPoint.btcGoldZ, sameSigMap.get("btc-gold")!.gapPct);
+    assert.equal(sameDayDataset.todayPoint.btcGoldZ, sameOvMap.get("btc-gold")!.gapPct);
 
-    // Partial/empty live.signals fallback computes live sma200w, powerLawFair, cycleLowsFloor, logLogPeak, and btcGoldZ
+    // Partial/empty live.signals & live.overlays fallback computes live curves cleanly
     const emptySignalsLive: LiveDocument = {
       ...sameDayLive,
       signals: [],
+      overlays: [],
     };
     const fallbackDataset = prepareChartDataset(history, models, emptySignalsLive);
     assert.equal(fallbackDataset.todayPoint.sma200w, sameSigMap.get("technical-sma")!.modelValue);
     assert.equal(fallbackDataset.todayPoint.powerLawFair, sameSigMap.get("power-law")!.modelValue);
-    assert.equal(fallbackDataset.todayPoint.cycleLowsFloor, sameSigMap.get("cycle-lows")!.modelValue);
-    assert.equal(fallbackDataset.todayPoint.logLogPeak, sameSigMap.get("log-log-peaks")!.modelValue);
+    assert.equal(fallbackDataset.todayPoint.cycleLowsFloor, sameOvMap.get("cycle-lows")!.modelValue);
+    assert.equal(fallbackDataset.todayPoint.logLogPeak, sameOvMap.get("log-log-peaks")!.modelValue);
     assert.ok(
-      Math.abs((fallbackDataset.todayPoint.btcGoldZ ?? 0) - (sameSigMap.get("btc-gold")!.gapPct ?? 0)) <
+      Math.abs((fallbackDataset.todayPoint.btcGoldZ ?? 0) - (sameOvMap.get("btc-gold")!.gapPct ?? 0)) <
         0.001,
     );
 
@@ -589,13 +597,13 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
       composite: {
         ...sameDayLive.composite,
         score: 14.96,
-        zoneId: "max-accumulation",
-        zoneLabel: "Maximum Accumulation",
+        zoneId: "deep-value",
+        zoneLabel: "Deep Value",
       },
     };
     const explicitDataset = prepareChartDataset(history, models, explicitZoneLive);
     const explicitHud = lookupHudSnapshot(explicitDataset, null, DEFAULT_PREFS);
-    assert.equal(explicitHud.compositeZoneLabel, "Maximum Accumulation");
+    assert.equal(explicitHud.compositeZoneLabel, "Deep Value");
 
     // formatUsd rollover & negative-zero guards
     assert.equal(formatUsd(-0.00001), "$0.0000");

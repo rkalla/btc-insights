@@ -7,7 +7,9 @@ import {
   computeLogLogPeaksSeries,
   computeTroughMultiplier,
 } from "../../shared/models/log-log-peaks.ts";
-import { scoreMvrv } from "../../shared/models/onchain.ts";
+import { computeFundingSeries } from "../../shared/models/funding.ts";
+import { computeMacroLiquiditySeries } from "../../shared/models/macro-liquidity.ts";
+import { computeMvrvSeries } from "../../shared/models/onchain.ts";
 import { computePowerLawSeries } from "../../shared/models/power-law.ts";
 import { computeTechnicalSeries } from "../../shared/models/technical.ts";
 import { buildDailyArtifacts } from "../../worker/daily.ts";
@@ -16,16 +18,25 @@ import { loadSeedDataset } from "../../worker/run.ts";
 import { prepareChartDataset } from "../../web/lib/chartData.ts";
 
 describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
-  const { btc, gold } = loadSeedDataset();
+  const { btc, gold, macro, funding } = loadSeedDataset();
   const fullCycleLows = computeCycleLowsSeries(btc);
   const fullCycleLowsWithCurrent = computeCycleLowsSeries(btc, {
     includeCurrentCycleLow: true,
   });
   const fullLogLogPeaks = computeLogLogPeaksSeries(btc);
   const fullPowerLaw = computePowerLawSeries(btc);
+  const fullMvrv = computeMvrvSeries(btc);
   const fullTechnical = computeTechnicalSeries(btc);
+  const fullMacro = computeMacroLiquiditySeries(macro);
+  const fullFunding = computeFundingSeries(funding);
   const fullBtcGold = computeBtcGoldSeries(btc, gold);
-  const fullDaily = buildDailyArtifacts(btc, gold, "2026-12-13T00:00:00.000Z");
+  const fullDaily = buildDailyArtifacts(
+    btc,
+    gold,
+    macro,
+    funding,
+    "2026-12-13T00:00:00.000Z",
+  );
 
   // Comprehensive sample spanning every cycle, exact bottom/ATH dates,
   // pre/post window closures, and pre/post causal confirmation boundaries.
@@ -127,12 +138,14 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
     }
   });
 
-  test("all 6 core signals and full daily composite are bit-identical on history[0..t] vs full history[0..N]", () => {
+  test("all 5 core voting pillars, 3 quantitative overlays, and full daily composite are bit-identical on history[0..t] vs full history[0..N]", () => {
     const compositeCheckDates = [
       "2015-01-14",
       "2015-12-31",
       "2018-12-15",
       "2019-06-01",
+      "2019-11-18", // day before 180d funding warmup gate
+      "2019-11-19", // exact funding warmup gate activation
       "2021-11-08",
       "2022-01-21",
       "2022-11-09",
@@ -148,6 +161,8 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
 
       const prefixBtc = btc.slice(0, t + 1);
       const prefixGold = gold.slice(0, t + 1);
+      const prefixMacro = macro.slice(0, t + 1);
+      const prefixFunding = funding.slice(0, t + 1);
 
       assert.deepStrictEqual(
         computePowerLawSeries(prefixBtc).points[t],
@@ -155,24 +170,36 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
         `power-law prefix mismatch on ${date}`,
       );
       assert.deepStrictEqual(
+        computeMvrvSeries(prefixBtc).points[t],
+        fullMvrv.points[t],
+        `onchain-mvrv prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
         computeTechnicalSeries(prefixBtc).points[t],
         fullTechnical.points[t],
         `technical-sma prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
+        computeMacroLiquiditySeries(prefixMacro).points[t],
+        fullMacro.points[t],
+        `macro-liquidity prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
+        computeFundingSeries(prefixFunding).points[t],
+        fullFunding.points[t],
+        `derivatives-funding prefix mismatch on ${date}`,
       );
       assert.deepStrictEqual(
         computeBtcGoldSeries(prefixBtc, prefixGold).points[t],
         fullBtcGold.points[t],
         `btc-gold prefix mismatch on ${date}`,
       );
-      assert.strictEqual(
-        scoreMvrv(prefixBtc[t].mvrv),
-        scoreMvrv(btc[t].mvrv),
-        `onchain-mvrv mismatch on ${date}`,
-      );
 
       const prefixDaily = buildDailyArtifacts(
         prefixBtc,
         prefixGold,
+        prefixMacro,
+        prefixFunding,
         "2026-12-13T00:00:00.000Z",
       );
       const prefixRow = prefixDaily.history.rows[t];
@@ -187,6 +214,11 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
         prefixRow.signalScores,
         fullRow.signalScores,
         `signalScores prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
+        prefixRow.overlayScores,
+        fullRow.overlayScores,
+        `overlayScores prefix mismatch on ${date}`,
       );
       assert.deepStrictEqual(
         prefixRow.models,
@@ -344,8 +376,16 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
       assert.ok(t >= 0, `Missing date ${date}`);
       const prefixBtc = btc.slice(0, t + 1);
       const prefixGold = gold.slice(0, t + 1);
+      const prefixMacro = macro.slice(0, t + 1);
+      const prefixFunding = funding.slice(0, t + 1);
       const ts = `${date}T12:00:00.000Z`;
-      const daily = buildDailyArtifacts(prefixBtc, prefixGold, ts);
+      const daily = buildDailyArtifacts(
+        prefixBtc,
+        prefixGold,
+        prefixMacro,
+        prefixFunding,
+        ts,
+      );
       assert.strictEqual(
         isValidDailySnapshot(daily.snapshot),
         true,
@@ -383,22 +423,17 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
       );
 
       for (const id of ["cycle-lows", "log-log-peaks"] as const) {
-        const initSig = daily.initialLive.signals.find((s) => s.id === id)!;
-        const liveSig = live.signals.find((s) => s.id === id)!;
+        const initOv = daily.initialLive.overlays.find((o) => o.id === id)!;
+        const liveOv = live.overlays.find((o) => o.id === id)!;
         assert.strictEqual(
-          liveSig.score,
-          initSig.score,
+          liveOv.score,
+          initOv.score,
           `${id} live score mismatch on ${date}`,
         );
         assert.strictEqual(
-          liveSig.modelValue,
-          initSig.modelValue,
+          liveOv.modelValue,
+          initOv.modelValue,
           `${id} live modelValue mismatch on ${date}`,
-        );
-        assert.strictEqual(
-          liveSig.effectiveWeight,
-          initSig.effectiveWeight,
-          `${id} live effectiveWeight mismatch on ${date}`,
         );
       }
 

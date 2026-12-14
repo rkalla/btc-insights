@@ -1,8 +1,11 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  applyRegimeBreakToPostures,
+  buildLiveOverlayReadings,
   buildLiveSignalReadings,
   computeCompositeScore,
+  evaluateRegimeBreak,
 } from "../shared/composite.ts";
 import { diffDays, roundTo } from "../shared/math.ts";
 import { scoreLiveBtcGold } from "../shared/models/btc-gold.ts";
@@ -14,11 +17,13 @@ import {
   getCowenPhaseForDate,
   resolveHalvingCycleInfo,
 } from "../shared/models/cycle-phase.ts";
+import { scoreLiveFunding } from "../shared/models/funding.ts";
 import {
   evaluateLogLogPeak,
   scoreLogLogPeaks,
 } from "../shared/models/log-log-peaks.ts";
-import { scoreMvrv } from "../shared/models/onchain.ts";
+import { scoreLiveMacroLiquidity } from "../shared/models/macro-liquidity.ts";
+import { scoreLiveMvrv } from "../shared/models/onchain.ts";
 import { scoreLivePowerLaw } from "../shared/models/power-law.ts";
 import { scoreLiveTechnical } from "../shared/models/technical.ts";
 import {
@@ -43,6 +48,7 @@ import {
 import { loadSeedDataset, type WorkerRunOptions } from "./run.ts";
 import {
   fetchLiveBtcSpot,
+  fetchLiveFundingRate,
   fetchLiveGoldQuote,
   fetchMempoolBlockHeight,
   readJsonIfExists,
@@ -71,6 +77,10 @@ export interface LiveTelemetryInputs {
   goldSource: string;
   goldStale: boolean;
   goldAsOf: ISOTimestamp;
+
+  fundingAnnualizedPct?: number | null;
+  fundingSource?: string | null;
+  fundingAsOf?: ISOTimestamp;
 }
 
 export function computeLiveDocuments(
@@ -78,27 +88,70 @@ export function computeLiveDocuments(
   inputs: LiveTelemetryInputs,
   generatedAt: ISOTimestamp = new Date().toISOString(),
 ): { live: LiveDocument; summary: SummaryDocument } {
-  // Align date-based model evaluation with the spot quote's UTC date (`asOf.btcSpot`)
-  // so worker and frontend evaluate Power Law, Log-Log Peaks, and Cycle Phase on the exact same date.
   const spotDateCandidate = inputs.spotAsOf.slice(0, 10);
   const liveDate: ISODate = isIsoDateString(spotDateCandidate)
     ? spotDateCandidate
     : generatedAt.slice(0, 10);
   const isSameDay = liveDate <= snapshot.asOfDate;
+  const deltaDays = isSameDay ? 0 : Math.max(1, diffDays(liveDate, snapshot.asOfDate));
 
-  // 1. Power Law
+  // 1. Power Law (causal 2010+/2013+ geometric blend + 3Y EWMA percentile)
   const pl = scoreLivePowerLaw(
     inputs.spotPriceUsd,
     liveDate,
     snapshot.powerLawFit,
-    snapshot.powerLawSortedResiduals,
-    {
-      replaceLast: isSameDay,
-      replacedResidual: snapshot.latestPowerLawResidual,
-    },
+    snapshot.powerLawPost2013Fit,
+    snapshot.powerLawResidualHistory,
+    { replaceLast: isSameDay, deltaDays },
   );
 
-  // 2. Cycle Lows (strictly causal: evaluate only when >= 2 confirmed bear-low anchors exist)
+  // 2. Realized Price & MVRV (3Y EWMA percentile)
+  const realizedPrice = snapshot.latestBtc.realizedPrice;
+  const liveMvrv =
+    realizedPrice !== null && realizedPrice > 0
+      ? inputs.spotPriceUsd / realizedPrice
+      : snapshot.latestBtc.mvrv;
+  const mvrvScore = scoreLiveMvrv(liveMvrv, snapshot.mvrvHistory, {
+    replaceLast: isSameDay,
+    deltaDays,
+  });
+
+  // 3. Pure 200W SMA Macro Floor (3Y EWMA percentile; 200D Mayer retained as metadata)
+  const tech = scoreLiveTechnical(
+    inputs.spotPriceUsd,
+    snapshot.tail200dPrices,
+    snapshot.tail200wPrices,
+    snapshot.sma200wHistory,
+    { replaceLast: isSameDay, deltaDays },
+  );
+
+  // 4. Macro Liquidity (FRED Net Liquidity YoY + -NFCI, 2.5Y EWMA percentile)
+  const mac = scoreLiveMacroLiquidity(
+    snapshot.latestMacro.netLiquidityYoYPct,
+    snapshot.latestMacro.nfci,
+    snapshot.macroYoyHistory,
+    snapshot.macroNegNfciHistory,
+    { replaceLast: true, deltaDays: 0 },
+  );
+
+  // 5. Derivatives Funding (30d annualized perp funding, 2.5Y EWMA percentile, 180d warmup gate)
+  const liveFundingDaily =
+    inputs.fundingAnnualizedPct !== undefined
+      ? inputs.fundingAnnualizedPct
+      : snapshot.latestFunding.annualizedPct;
+  const fundingSource =
+    inputs.fundingSource !== undefined
+      ? inputs.fundingSource
+      : snapshot.latestFunding.source;
+  const fundingAsOf = inputs.fundingAsOf ?? snapshot.derivativesFundingAsOf;
+  const fun = scoreLiveFunding(
+    liveFundingDaily,
+    snapshot.fundingTailDailyRates,
+    snapshot.fundingHistory,
+    { replaceLast: isSameDay || inputs.fundingAnnualizedPct === undefined, deltaDays },
+  );
+
+  // Non-Voting Quantitative Context Overlays (preserved for MasterChart, SignalGrid & Regime-Break Guard)
   const hasCycleLowsFit =
     snapshot.cycleLowsBlockFit !== null &&
     snapshot.cycleLowsBlockFit.sampleCount >= 2;
@@ -110,7 +163,6 @@ export function computeLiveDocuments(
   const clGapPct =
     clFloor !== null ? ((inputs.spotPriceUsd / clFloor) - 1) * 100 : null;
 
-  // 3. Diminishing-Return Log-Log (strictly causal: evaluate only when >= 2 confirmed peak anchors exist)
   const hasLogLogFit =
     snapshot.logLogPeakFit !== null &&
     snapshot.logLogPeakFit.sampleCount >= 2;
@@ -125,81 +177,78 @@ export function computeLiveDocuments(
   const llGapPct =
     llPeak !== null ? ((inputs.spotPriceUsd / llPeak) - 1) * 100 : null;
 
-  // 4. Realized Price & MVRV Ratio (using latest daily realizedPrice denominator)
-  const realizedPrice = snapshot.latestBtc.realizedPrice;
-  const liveMvrv =
-    realizedPrice !== null && realizedPrice > 0
-      ? inputs.spotPriceUsd / realizedPrice
-      : snapshot.latestBtc.mvrv;
-  const mvrvScore = scoreMvrv(liveMvrv);
-
-  // 5. 200W SMA & Mayer Multiple
-  const tech = scoreLiveTechnical(
-    inputs.spotPriceUsd,
-    snapshot.tail200dPrices,
-    snapshot.tail200wPrices,
-    snapshot.sortedMayerHistory,
-    snapshot.sortedSma200wHistory,
-    {
-      replaceLast: isSameDay,
-      replacedMayer: snapshot.latestMayerMultiple,
-      replacedSma200wRatio: snapshot.latestSma200wRatio,
-    },
-  );
-
-  // 6. BTC / Gold 52w Z-Score + Gold-Move Decomposition Guard
   const bg = scoreLiveBtcGold(
     inputs.spotPriceUsd,
     inputs.goldPriceUsd,
-    snapshot.btcGoldTailRatios,
-    snapshot.btcGoldLastDownCross,
+    snapshot.btcGoldTailLogRatios,
+    snapshot.btcGoldZScoreHistory,
+    snapshot.btcGoldLastCross,
     snapshot.btcGoldPrevClose,
     {
       replaceLast: isSameDay,
-      priorAnchor: snapshot.btcGoldPriorLastDownCross,
+      deltaDays,
+      priorAnchor: snapshot.btcGoldPriorLastCross,
       priorPrevClose: snapshot.btcGoldPriorPrevClose,
     },
   );
 
   const signalScores = {
     "power-law": pl.score,
-    "cycle-lows": clScore,
-    "log-log-peaks": llScore,
     "onchain-mvrv": mvrvScore,
     "technical-sma": tech.score,
-    "btc-gold": bg.score,
+    "macro-liquidity": mac.score,
+    "derivatives-funding": fun.score,
   };
 
-  const composite = computeCompositeScore(signalScores, {
-    goldDriven: bg.goldDriven,
+  const composite = computeCompositeScore(signalScores);
+
+  // Regime-Break / Structural Floor Breach Guard (>20% below 200W SMA or Cycle Lows floor)
+  const sma200wGapPct =
+    tech.sma200wRatio !== null ? (tech.sma200wRatio - 1) * 100 : null;
+  const regimeBreak = evaluateRegimeBreak({
+    sma200wGapPct,
+    cycleLowsGapPct: clGapPct,
   });
+  const postures = applyRegimeBreakToPostures(composite.zone, regimeBreak);
 
   const signals = buildLiveSignalReadings({
     scores: signalScores,
     effectiveWeights: composite.effectiveWeights,
     powerLaw: { fairValue: pl.fairValue, gapPct: pl.gapPct },
-    cycleLows: { floor: clFloor, gapPct: clGapPct },
-    logLogPeaks: { peak: llPeak, gapPct: llGapPct },
     mvrv: { mvrv: liveMvrv, realizedPrice },
     technical: {
       sma200w: tech.sma200w,
       sma200wRatio: tech.sma200wRatio,
       mayerMultiple: tech.mayerMultiple,
     },
+    macroLiquidity: {
+      netLiquidityMillions: snapshot.latestMacro.netLiquidityMillions,
+      netLiquidityYoYPct: snapshot.latestMacro.netLiquidityYoYPct,
+      nfci: snapshot.latestMacro.nfci,
+    },
+    funding: {
+      rolling30dAnnualizedPct: fun.rolling30dAnnualizedPct,
+      source: fundingSource,
+    },
+  });
+
+  const overlays = buildLiveOverlayReadings({
+    cycleLows: { floor: clFloor, gapPct: clGapPct, score: clScore },
+    logLogPeaks: { peak: llPeak, gapPct: llGapPct, score: llScore },
     btcGold: {
       goldPriceUsd: inputs.goldPriceUsd,
       zScore: bg.zScore,
+      score: bg.score,
       ratio: bg.ratio,
       goldDriven: bg.goldDriven,
+      goldDirection: bg.goldDirection,
       goldShare: bg.goldShare,
       btcLegPct: bg.btcLegPct,
       goldLegPct: bg.goldLegPct,
     },
   });
 
-  // Cycle Phase state
   const halving = resolveHalvingCycleInfo(liveDate, inputs.blockHeight);
-
   const cycleAthPrice = Math.max(snapshot.cycleAthPrice, inputs.spotPriceUsd);
   const cycleAthDate =
     inputs.spotPriceUsd > snapshot.cycleAthPrice
@@ -229,10 +278,12 @@ export function computeLiveDocuments(
     blockHeight: inputs.blockHeightAsOf,
     gold: inputs.goldAsOf,
     onchainDaily: snapshot.onchainDailyAsOf,
+    macroLiquidity: snapshot.macroLiquidityAsOf,
+    derivativesFunding: fundingAsOf,
   };
 
   const live: LiveDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     asOf,
     spot: {
@@ -258,16 +309,18 @@ export function computeLiveDocuments(
       score: roundTo(composite.score, 1),
       zoneId: composite.zone.id,
       zoneLabel: composite.zone.label,
-      newCashPosture: composite.zone.newCashPosture,
-      heldCoinsPosture: composite.zone.heldCoinsPosture,
+      newCashPosture: postures.newCashPosture,
+      heldCoinsPosture: postures.heldCoinsPosture,
+      regimeBreak,
       consensus: composite.consensus,
     },
     signals,
+    overlays,
     cyclePhase,
   };
 
   const summary: SummaryDocument = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     generatedAt,
     btcSpotUsd: live.spot.priceUsd,
     change24hPct: live.spot.change24hPct,
@@ -279,13 +332,14 @@ export function computeLiveDocuments(
     zoneLabel: live.composite.zoneLabel,
     newCashPosture: live.composite.newCashPosture,
     heldCoinsPosture: live.composite.heldCoinsPosture,
+    regimeBreakActive: regimeBreak.active,
+    ...(regimeBreak.active ? { regimeBreakCaveat: regimeBreak.caveat } : {}),
     consensusSummary: live.composite.consensus.summary,
     signals: signals.map((s) => ({
       id: s.id,
       score: s.score,
       stance: s.stance,
       gapPct: s.gapPct,
-      ...(s.goldDriven ? { goldDriven: true } : {}),
     })),
     asOf,
   };
@@ -321,16 +375,35 @@ function isNullablePositiveFinite(value: unknown): boolean {
 
 function isFiniteNumberArray(
   value: unknown,
-  options: { positiveOnly?: boolean; nonEmpty?: boolean } = {},
+  options: { positiveOnly?: boolean; nonEmpty?: boolean; allowNull?: boolean } = {},
 ): boolean {
   if (!Array.isArray(value)) return false;
   if (options.nonEmpty && value.length === 0) return false;
   for (let i = 0; i < value.length; i += 1) {
     const n = value[i];
+    if (options.allowNull && n === null) continue;
     if (typeof n !== "number" || !Number.isFinite(n)) return false;
     if (options.positiveOnly && n <= 0) return false;
   }
   return true;
+}
+
+function isValidEwmaHistory(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const h = value as Record<string, unknown>;
+  return (
+    typeof h.halfLifeDays === "number" &&
+    Number.isFinite(h.halfLifeDays) &&
+    h.halfLifeDays > 0 &&
+    typeof h.lastSeriesIndex === "number" &&
+    Number.isInteger(h.lastSeriesIndex) &&
+    h.lastSeriesIndex >= 0 &&
+    Array.isArray(h.values) &&
+    Array.isArray(h.indices) &&
+    h.values.length === h.indices.length &&
+    isFiniteNumberArray(h.values) &&
+    isFiniteNumberArray(h.indices)
+  );
 }
 
 function isValidCrossAnchor(value: unknown): boolean {
@@ -364,12 +437,14 @@ export function isValidDailySnapshot(
   if (!value || typeof value !== "object") return false;
   const s = value as Record<string, unknown>;
   if (s.version !== DAILY_SNAPSHOT_VERSION) return false;
-  if (!isIsoDateString(s.asOfDate)) {
-    return false;
-  }
+  if (!isIsoDateString(s.asOfDate)) return false;
   if (
     typeof s.onchainDailyAsOf !== "string" ||
-    !Number.isFinite(Date.parse(s.onchainDailyAsOf))
+    !Number.isFinite(Date.parse(s.onchainDailyAsOf)) ||
+    typeof s.macroLiquidityAsOf !== "string" ||
+    !Number.isFinite(Date.parse(s.macroLiquidityAsOf)) ||
+    typeof s.derivativesFundingAsOf !== "string" ||
+    !Number.isFinite(Date.parse(s.derivativesFundingAsOf))
   ) {
     return false;
   }
@@ -402,6 +477,27 @@ export function isValidDailySnapshot(
     return false;
   }
 
+  const latestMacro = s.latestMacro as Record<string, unknown> | undefined;
+  if (
+    !latestMacro ||
+    typeof latestMacro.netLiquidityMillions !== "number" ||
+    !Number.isFinite(latestMacro.netLiquidityMillions) ||
+    typeof latestMacro.nfci !== "number" ||
+    !Number.isFinite(latestMacro.nfci)
+  ) {
+    return false;
+  }
+
+  const latestFunding = s.latestFunding as Record<string, unknown> | undefined;
+  if (
+    !latestFunding ||
+    (latestFunding.annualizedPct !== null &&
+      (typeof latestFunding.annualizedPct !== "number" ||
+        !Number.isFinite(latestFunding.annualizedPct)))
+  ) {
+    return false;
+  }
+
   if (
     typeof s.prevDayPriceUsd !== "number" ||
     !Number.isFinite(s.prevDayPriceUsd) ||
@@ -412,6 +508,7 @@ export function isValidDailySnapshot(
 
   if (
     !isFiniteOlsFit(s.powerLawFit) ||
+    (s.powerLawPost2013Fit !== null && !isFiniteOlsFit(s.powerLawPost2013Fit)) ||
     (s.cycleLowsBlockFit !== null && !isFiniteOlsFit(s.cycleLowsBlockFit)) ||
     (s.logLogPeakFit !== null && !isFiniteOlsFit(s.logLogPeakFit)) ||
     typeof s.troughMultiplier !== "number" ||
@@ -422,19 +519,20 @@ export function isValidDailySnapshot(
   }
 
   if (
-    !isFiniteNumberArray(s.powerLawSortedResiduals, { nonEmpty: true }) ||
-    typeof s.latestPowerLawResidual !== "number" ||
-    !Number.isFinite(s.latestPowerLawResidual) ||
+    !isValidEwmaHistory(s.powerLawResidualHistory) ||
+    !isValidEwmaHistory(s.mvrvHistory) ||
+    !isValidEwmaHistory(s.sma200wHistory) ||
+    !isValidEwmaHistory(s.macroYoyHistory) ||
+    !isValidEwmaHistory(s.macroNegNfciHistory) ||
+    !isValidEwmaHistory(s.fundingHistory) ||
+    !isValidEwmaHistory(s.btcGoldZScoreHistory) ||
     !isFiniteNumberArray(s.tail200dPrices, { positiveOnly: true, nonEmpty: true }) ||
     !isFiniteNumberArray(s.tail200wPrices, { positiveOnly: true, nonEmpty: true }) ||
-    !isFiniteNumberArray(s.sortedMayerHistory, { positiveOnly: true }) ||
-    !isFiniteNumberArray(s.sortedSma200wHistory, { positiveOnly: true }) ||
-    !isNullablePositiveFinite(s.latestMayerMultiple) ||
-    !isNullablePositiveFinite(s.latestSma200wRatio) ||
-    !isFiniteNumberArray(s.btcGoldTailRatios, { positiveOnly: true, nonEmpty: true }) ||
-    !isValidCrossAnchor(s.btcGoldLastDownCross) ||
+    !isFiniteNumberArray(s.fundingTailDailyRates, { allowNull: true }) ||
+    !isFiniteNumberArray(s.btcGoldTailLogRatios, { nonEmpty: true }) ||
+    !isValidCrossAnchor(s.btcGoldLastCross) ||
     !isValidPrevClose(s.btcGoldPrevClose) ||
-    !isValidCrossAnchor(s.btcGoldPriorLastDownCross) ||
+    !isValidCrossAnchor(s.btcGoldPriorLastCross) ||
     !isValidPrevClose(s.btcGoldPriorPrevClose)
   ) {
     return false;
@@ -529,6 +627,8 @@ export async function runLiveWorker(
         const built = buildDailyArtifacts(
           cachedRows.btc,
           cachedRows.gold,
+          cachedRows.macro,
+          cachedRows.funding,
           generatedAt,
         );
         snapshot = built.snapshot;
@@ -539,7 +639,13 @@ export async function runLiveWorker(
             "[live] daily-snapshot.json version mismatch or malformed; rebuilding from seed dataset.",
           );
         }
-        const built = buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
+        const built = buildDailyArtifacts(
+          seed.btc,
+          seed.gold,
+          seed.macro,
+          seed.funding,
+          generatedAt,
+        );
         snapshot = built.snapshot;
         rebuiltModels = built.models;
       }
@@ -562,8 +668,20 @@ export async function runLiveWorker(
         ? null
         : readJsonIfExists<unknown>(rowsCachePath);
       const built = isValidPersistedDailyRows(cachedRows, seed)
-        ? buildDailyArtifacts(cachedRows.btc, cachedRows.gold, generatedAt)
-        : buildDailyArtifacts(seed.btc, seed.gold, generatedAt);
+        ? buildDailyArtifacts(
+            cachedRows.btc,
+            cachedRows.gold,
+            cachedRows.macro,
+            cachedRows.funding,
+            generatedAt,
+          )
+        : buildDailyArtifacts(
+            seed.btc,
+            seed.gold,
+            seed.macro,
+            seed.funding,
+            generatedAt,
+          );
       rebuiltModels = built.models;
       return built.models;
     };
@@ -594,6 +712,8 @@ export async function runLiveWorker(
     let blockRes: Awaited<ReturnType<typeof fetchMempoolBlockHeight>> | null =
       null;
     let goldRes: Awaited<ReturnType<typeof fetchLiveGoldQuote>> = null;
+    let fundingRes: Awaited<ReturnType<typeof fetchLiveFundingRate>> | null =
+      null;
     let spotFailed = false;
     let blockFailed = false;
     let goldFailed = false;
@@ -602,7 +722,7 @@ export async function runLiveWorker(
     let degradedReason: string | undefined;
 
     if (!options.seedOnly) {
-      const [s, b, g] = await Promise.all([
+      const [s, b, g, f] = await Promise.all([
         fetchLiveBtcSpot(env, vendorDeps).catch((err) => {
           spotFailed = true;
           const msg = err instanceof Error ? err.message : String(err);
@@ -624,10 +744,12 @@ export async function runLiveWorker(
           console.warn(`[live] GOLD_QUOTE_URL failed: ${msg}`);
           return null;
         }),
+        fetchLiveFundingRate(vendorDeps).catch(() => null),
       ]);
       spotRes = s;
       blockRes = b;
       goldRes = g;
+      fundingRes = f;
 
       const priorHealth = readJsonIfExists<LiveHealthState>(healthPath);
       const nowMs = parseTimestampMs(generatedAt);
@@ -653,8 +775,6 @@ export async function runLiveWorker(
           ? (priorHealth?.firstGoldFailureAt ?? generatedAt)
           : null;
 
-      // Full vendor outage guard: preserve existing valid live.json/summary.json on brief blips,
-      // but explicitly mark stale=true and report sustained-outage once outages persist.
       const goldAttempted = hasGoldQuoteUrl;
       const allAttemptedFailed =
         spotFailed && blockFailed && (!goldAttempted || goldFailed);
@@ -718,7 +838,7 @@ export async function runLiveWorker(
         writeAtomicFileWithGzip(livePath, JSON.stringify(staleLive));
 
         const existingSummary = readJsonIfExists<SummaryDocument>(summaryPath);
-        if (existingSummary && existingSummary.schemaVersion === 2) {
+        if (existingSummary && existingSummary.schemaVersion === 3) {
           writeAtomicFileWithGzip(
             summaryPath,
             JSON.stringify({
@@ -762,8 +882,6 @@ export async function runLiveWorker(
         };
       }
 
-      // Track per-subsystem failure streaks even when another live vendor succeeded so
-      // sustained spot/block/gold outages never silently clear health state.
       const anyFailed = spotFailed || blockFailed || (hasGoldQuoteUrl && goldFailed);
       const sustainedFeeds: string[] = [];
       if (isSustainedFailure(consecutiveSpotFailures, firstSpotFailureAt, nowMs)) {
@@ -820,7 +938,6 @@ export async function runLiveWorker(
       }
     }
 
-    // Spot fallback: prefer whichever of existingLive vs snapshot has newer asOf.
     const snapshotSpotMs = parseTimestampMs(snapshot.onchainDailyAsOf);
     const existingSpotMs = parseTimestampMs(existingLive?.asOf.btcSpot);
     const useExistingSpot =
@@ -854,7 +971,6 @@ export async function runLiveWorker(
         ? existingLive.asOf.btcSpot
         : snapshot.onchainDailyAsOf;
 
-    // Block height fallback: enforce monotonic Math.max against snapshot.latestBtc.
     const existingBlockMs = parseTimestampMs(existingLive?.asOf.blockHeight);
     const useExistingBlock =
       existingLive !== null &&
@@ -879,9 +995,6 @@ export async function runLiveWorker(
         ? existingLive.asOf.blockHeight
         : snapshot.onchainDailyAsOf;
 
-    // Gold fallback: prefer newer sourceDate (never freeze on an older gold date),
-    // keeping price, sourceDate, source, and asOf coupled to the winning source.
-    // Daily COMEX closes use the canonical 21:00 UTC settlement suffix.
     const snapshotGoldAsOf = `${snapshot.latestGold.sourceDate}${COMEX_GOLD_SETTLEMENT_UTC_SUFFIX}`;
     const snapshotGoldMs = parseTimestampMs(snapshotGoldAsOf);
     const existingGoldMs = parseTimestampMs(existingLive?.asOf.gold);
@@ -902,8 +1015,6 @@ export async function runLiveWorker(
       : useExistingGold
         ? existingLive.gold.sourceDate
         : snapshot.latestGold.sourceDate;
-    // Honest carry-forward flag: gold is filled whenever sourceDate lags the current UTC date
-    // (e.g. weekends, market holidays, or prior-day COMEX settlement).
     const goldFilled = goldSourceDate !== liveDate;
     const goldSource = goldRes
       ? goldRes.source
@@ -939,6 +1050,14 @@ export async function runLiveWorker(
       goldSource,
       goldStale,
       goldAsOf,
+
+      ...(fundingRes
+        ? {
+            fundingAnnualizedPct: fundingRes.annualizedPct,
+            fundingSource: fundingRes.source,
+            fundingAsOf: fundingRes.asOf,
+          }
+        : {}),
     };
 
     const { live, summary } = computeLiveDocuments(
@@ -950,9 +1069,6 @@ export async function runLiveWorker(
     writeAtomicFileWithGzip(livePath, JSON.stringify(live));
     writeAtomicFileWithGzip(summaryPath, JSON.stringify(summary));
 
-    // Refresh /llms.txt on every live run using cached models.json structural benchmarks
-    // (rebuilding from state/daily-rows.json or seed if models.json is missing/corrupt)
-    // so /llms.txt stays strictly in sync with live.json & summary.json.
     const modelsForLlms = resolveModelsForLlms();
     const llmsTxt = formatLlmsTxt({
       asOfDate: live.asOf.btcSpot.slice(0, 10),

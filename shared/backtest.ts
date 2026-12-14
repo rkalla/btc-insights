@@ -3,7 +3,7 @@ import {
   computeCompositeScore,
   getCompositeZone,
 } from "./composite.ts";
-import { quantile, wilsonLowerBound } from "./math.ts";
+import { quantile, roundTo, wilsonLowerBound } from "./math.ts";
 import {
   COMPOSITE_ZONES,
   CORE_SIGNAL_WEIGHTS,
@@ -14,6 +14,7 @@ import {
   type ISODate,
   type SignalBacktestSummary,
   type SignalId,
+  type UnconditionalBaseRateRow,
   type ZoneBacktestRow,
 } from "./types.ts";
 
@@ -23,62 +24,172 @@ const HORIZONS: ReadonlyArray<{ years: 1 | 2 | 4; days: number }> = [
   { years: 4, days: 1461 },
 ];
 
+/** Short fixed hysteresis gap for merging brief threshold flickers prior to anchor-locked partitioning. */
+export const DEFAULT_FLICKER_GAP_DAYS = 14;
+/** Threshold below which a horizon is badged as "Low Sample" in UI and JSON. */
+export const LOW_SAMPLE_EPISODE_THRESHOLD = 5;
+export const DEFAULT_SIGNAL_BACKTEST_START_DATE: ISODate = "2012-01-01";
+
+/**
+ * 5-quintile causal Dynamic DCA multipliers (symmetric around 1.0x Neutral).
+ */
 export const DYNAMIC_DCA_MULTIPLIERS: Readonly<Record<CompositeZoneId, number>> = {
-  "max-accumulation": 2.5,
-  "strong-accumulate": 1.8,
-  accumulate: 1.3,
+  "deep-value": 2.5,
+  value: 1.5,
   neutral: 1.0,
   elevated: 0.5,
-  distribution: 0.2,
-  "extreme-overheating": 0.0,
+  overheated: 0.0,
 };
 
-function computeHorizonStats(
+interface EligibleDayReturn {
+  index: number;
+  retPct: number;
+}
+
+/**
+ * Computes All-Days Regime Medians AND Decoupled Flicker-Merged Anchor-Locked Episode Stats
+ * (Safeguards #1 & #2) over an exact matched, right-censored domain:
+ * 1. Primary return metric: All-Days Regime Medians (median, P25/P75, win rate across eligible days).
+ * 2. First merges brief threshold flickers (`gap <= flickerGapDays`), then partitions non-overlapping
+ *    horizon episodes strictly from each locked episode anchor `[epStart, epStart + H - 1]`
+ *    (never trailing-edge `gap <= H` chaining).
+ * 3. Scores each declustered episode by its within-episode median forward return, computing
+ *    `episodeCount`, `winCount`, `wilson90Lower`, `independentEpisodeMedian`, and `lowSample` (< 5).
+ * 4. Computes `deltaVsBaseRatePct` against the exact window-matched Unconditional BTC Base Rate.
+ */
+export function computeHorizonStats(
   rows: readonly HistoryDailyRow[],
-  predicate: (row: HistoryDailyRow, index: number) => boolean,
+  domainPredicate: (row: HistoryDailyRow, index: number) => boolean,
+  regimePredicate: (row: HistoryDailyRow, index: number) => boolean,
   horizonYears: 1 | 2 | 4,
   horizonDays: number,
+  options: {
+    flickerGapDays?: number;
+    precomputedBaseRateMedian?: number;
+  } = {},
 ): BacktestHorizonStats {
-  const independentReturns: number[] = [];
-  let winCount = 0;
-  let nextAllowedIndex = 0;
+  const flickerGapDays = options.flickerGapDays ?? DEFAULT_FLICKER_GAP_DAYS;
+  const domainReturns: number[] = [];
+  const activeItems: EligibleDayReturn[] = [];
+  let allDayWins = 0;
 
   for (let i = 0; i + horizonDays < rows.length; i += 1) {
-    if (i < nextAllowedIndex) continue;
     const entry = rows[i];
-    if (!predicate(entry, i) || entry.price <= 0) continue;
-
+    if (entry.price <= 0 || !domainPredicate(entry, i)) continue;
     const exit = rows[i + horizonDays];
+    if (exit.price <= 0) continue;
     const retPct = ((exit.price / entry.price) - 1) * 100;
-    independentReturns.push(retPct);
-    if (retPct > 0) winCount += 1;
-    nextAllowedIndex = i + horizonDays;
+
+    if (options.precomputedBaseRateMedian === undefined) {
+      domainReturns.push(retPct);
+    }
+
+    if (regimePredicate(entry, i)) {
+      activeItems.push({ index: i, retPct });
+      if (retPct > 0) allDayWins += 1;
+    }
   }
 
-  const episodeCount = independentReturns.length;
-  if (episodeCount === 0) {
+  let baseRateMedianReturnPct = options.precomputedBaseRateMedian ?? 0;
+  if (
+    options.precomputedBaseRateMedian === undefined &&
+    domainReturns.length > 0
+  ) {
+    const sortedDomain = [...domainReturns].sort((a, b) => a - b);
+    baseRateMedianReturnPct = quantile(sortedDomain, 0.5);
+  }
+
+  const dayCount = activeItems.length;
+  if (dayCount === 0) {
     return {
       horizonYears,
+      dayCount: 0,
       episodeCount: 0,
       winCount: 0,
       winRate: 0,
+      episodeWinRate: 0,
       wilson90Lower: 0,
       medianReturnPct: 0,
       p25ReturnPct: 0,
       p75ReturnPct: 0,
+      independentEpisodeMedian: 0,
+      baseRateMedianReturnPct: roundTo(baseRateMedianReturnPct, 2),
+      deltaVsBaseRatePct: 0,
+      lowSample: true,
     };
   }
 
-  const sorted = [...independentReturns].sort((a, b) => a - b);
+  const sortedAll = activeItems.map((item) => item.retPct).sort((a, b) => a - b);
+  const medianReturnPct = quantile(sortedAll, 0.5);
+  const p25ReturnPct = quantile(sortedAll, 0.25);
+  const p75ReturnPct = quantile(sortedAll, 0.75);
+  const winRate = allDayWins / dayCount;
+
+  // Step 1: Merge brief threshold flickers using short fixed hysteresis gap (flickerGapDays).
+  const mergedSpells: EligibleDayReturn[][] = [];
+  let currentSpell: EligibleDayReturn[] = [activeItems[0]];
+  for (let k = 1; k < activeItems.length; k += 1) {
+    const prev = activeItems[k - 1];
+    const curr = activeItems[k];
+    if (curr.index - prev.index <= flickerGapDays) {
+      currentSpell.push(curr);
+    } else {
+      mergedSpells.push(currentSpell);
+      currentSpell = [curr];
+    }
+  }
+  mergedSpells.push(currentSpell);
+
+  // Step 2: Partition non-overlapping horizon episodes strictly from locked episode anchor
+  // [epStart, epStart + H - 1] (no trailing-edge chaining).
+  const episodeReturnGroups: number[][] = [];
+  let epAnchorIndex = -1;
+  let epReturns: number[] = [];
+
+  for (const spell of mergedSpells) {
+    for (const item of spell) {
+      if (epAnchorIndex === -1) {
+        epAnchorIndex = item.index;
+        epReturns = [item.retPct];
+      } else if (item.index < epAnchorIndex + horizonDays) {
+        epReturns.push(item.retPct);
+      } else {
+        episodeReturnGroups.push(epReturns);
+        epAnchorIndex = item.index;
+        epReturns = [item.retPct];
+      }
+    }
+  }
+  if (epReturns.length > 0) {
+    episodeReturnGroups.push(epReturns);
+  }
+
+  // Step 3: Score each declustered episode by its within-episode median forward return.
+  const episodeMedians = episodeReturnGroups.map((rets) => {
+    const s = [...rets].sort((a, b) => a - b);
+    return quantile(s, 0.5);
+  });
+  const episodeCount = episodeMedians.length;
+  const winCount = episodeMedians.filter((m) => m > 0).length;
+  const episodeWinRate = episodeCount > 0 ? winCount / episodeCount : 0;
+  const sortedEpMeds = [...episodeMedians].sort((a, b) => a - b);
+  const independentEpisodeMedian = quantile(sortedEpMeds, 0.5);
+
   return {
     horizonYears,
+    dayCount,
     episodeCount,
     winCount,
-    winRate: winCount / episodeCount,
-    wilson90Lower: wilsonLowerBound(winCount, episodeCount),
-    medianReturnPct: quantile(sorted, 0.5),
-    p25ReturnPct: quantile(sorted, 0.25),
-    p75ReturnPct: quantile(sorted, 0.75),
+    winRate: roundTo(winRate, 4),
+    episodeWinRate: roundTo(episodeWinRate, 4),
+    wilson90Lower: roundTo(wilsonLowerBound(winCount, episodeCount), 4),
+    medianReturnPct: roundTo(medianReturnPct, 2),
+    p25ReturnPct: roundTo(p25ReturnPct, 2),
+    p75ReturnPct: roundTo(p75ReturnPct, 2),
+    independentEpisodeMedian: roundTo(independentEpisodeMedian, 2),
+    baseRateMedianReturnPct: roundTo(baseRateMedianReturnPct, 2),
+    deltaVsBaseRatePct: roundTo(medianReturnPct - baseRateMedianReturnPct, 2),
+    lowSample: episodeCount < LOW_SAMPLE_EPISODE_THRESHOLD,
   };
 }
 
@@ -94,20 +205,55 @@ function countActiveSignals(row: HistoryDailyRow): number {
 }
 
 /**
- * Computes 1Y, 2Y, and 4Y non-overlapping independent forward episode statistics
- * and Wilson 90% confidence lower bounds across all 7 Composite zones.
- * Excludes early warmup days with fewer than `minActiveSignals` (default 4)
- * when mature rows exist so thin-history 2010 artifacts do not skew zone medians.
+ * Computes Window-Matched Unconditional BTC Base Rate AND 5-Quintile Composite Zone
+ * backtests over the exact same eligible domain (default 2012-01-01–Present with >= 3
+ * active core pillars when mature rows exist).
  */
-export function computeZoneBacktests(
+export function computeCompositeZoneAndBaseRateBacktests(
   rows: readonly HistoryDailyRow[],
-  options: { minActiveSignals?: number } = {},
-): ZoneBacktestRow[] {
-  const minActive = options.minActiveSignals ?? 4;
-  const matureRows = rows.filter((r) => countActiveSignals(r) >= minActive);
-  const targetRows = matureRows.length > 0 ? matureRows : rows;
+  options: {
+    startDate?: ISODate | null;
+    minActiveSignals?: number;
+    flickerGapDays?: number;
+  } = {},
+): {
+  baseRate: UnconditionalBaseRateRow;
+  zones: ZoneBacktestRow[];
+} {
+  const startDate =
+    options.startDate === undefined
+      ? DEFAULT_SIGNAL_BACKTEST_START_DATE
+      : options.startDate;
+  const minActive = options.minActiveSignals ?? 3;
+  const flickerGapDays = options.flickerGapDays ?? DEFAULT_FLICKER_GAP_DAYS;
+
+  const dateFiltered =
+    startDate && startDate.length > 0
+      ? rows.filter((r) => r.date >= startDate)
+      : rows;
+  const matureRows = dateFiltered.filter(
+    (r) => countActiveSignals(r) >= minActive,
+  );
+  const targetRows = matureRows.length > 0 ? matureRows : dateFiltered;
 
   const totalDays = Math.max(1, targetRows.length);
+  const resolvedStart = targetRows[0]?.date ?? startDate ?? "";
+  const resolvedEnd = targetRows[targetRows.length - 1]?.date ?? "";
+
+  const baseRateHorizons = HORIZONS.map(({ years, days }) =>
+    computeHorizonStats(
+      targetRows,
+      () => true,
+      () => true,
+      years,
+      days,
+      { flickerGapDays },
+    ),
+  );
+  const baseMedianByYears = new Map(
+    baseRateHorizons.map((h) => [h.horizonYears, h.medianReturnPct]),
+  );
+
   const rowZones: CompositeZoneId[] = new Array(targetRows.length);
   const zoneCounts = new Map<CompositeZoneId, number>();
 
@@ -117,15 +263,19 @@ export function computeZoneBacktests(
     zoneCounts.set(zoneId, (zoneCounts.get(zoneId) ?? 0) + 1);
   }
 
-  return COMPOSITE_ZONES.map((zone) => {
+  const zones: ZoneBacktestRow[] = COMPOSITE_ZONES.map((zone) => {
     const daysInZone = zoneCounts.get(zone.id) ?? 0;
-
     const horizons = HORIZONS.map(({ years, days }) =>
       computeHorizonStats(
         targetRows,
+        () => true,
         (_row, index) => rowZones[index] === zone.id,
         years,
         days,
+        {
+          flickerGapDays,
+          precomputedBaseRateMedian: baseMedianByYears.get(years),
+        },
       ),
     );
 
@@ -133,59 +283,175 @@ export function computeZoneBacktests(
       zoneId: zone.id,
       label: zone.label,
       daysInZone,
-      sharePct: (daysInZone / totalDays) * 100,
+      sharePct: roundTo((daysInZone / totalDays) * 100, 2),
       horizons,
     };
   });
+
+  const baseRate: UnconditionalBaseRateRow = {
+    label: "Unconditional BTC Base Rate",
+    startDate: resolvedStart,
+    endDate: resolvedEnd,
+    totalDays: targetRows.length,
+    horizons: baseRateHorizons,
+  };
+
+  return { baseRate, zones };
 }
 
-export const DEFAULT_SIGNAL_BACKTEST_START_DATE: ISODate = "2012-01-01";
+/**
+ * Backwards-compatible convenience wrapper returning the 5 Composite Zone backtest rows.
+ */
+export function computeZoneBacktests(
+  rows: readonly HistoryDailyRow[],
+  options: {
+    startDate?: ISODate | null;
+    minActiveSignals?: number;
+    flickerGapDays?: number;
+  } = {},
+): ZoneBacktestRow[] {
+  return computeCompositeZoneAndBaseRateBacktests(rows, options).zones;
+}
+
+export interface SignalDetailedBacktest {
+  signalId: SignalId;
+  startDate: ISODate;
+  endDate: ISODate;
+  valueThresholdScore: number;
+  overheatedThresholdScore: number;
+  baseRateHorizons: BacktestHorizonStats[];
+  valueHorizons: BacktestHorizonStats[];
+  overheatedHorizons: BacktestHorizonStats[];
+}
 
 /**
- * Computes non-overlapping forward returns when each individual core signal
- * enters Value territory (score <= valueThresholdScore, default 30).
- * Defaults to 2012-01-01–Present (matching SignalGrid's detailed backtests) to
- * avoid illiquid 2010–2011 penny-BTC artifacts; pass `startDate: null` for full history.
+ * Computes window-matched Unconditional BTC Base Rate, Value (<= valueThresholdScore),
+ * and Overheated (>= overheatedThresholdScore) forward statistics for each of the 5
+ * Core Voting pillars strictly over each pillar's own right-censored valid domain
+ * `[t_model_valid_start, T - H]`.
  */
-export function computeSignalBacktests(
+export function computeSignalDetailedBacktests(
   rows: readonly HistoryDailyRow[],
-  valueThresholdScore = 30,
-  options: { startDate?: ISODate | null } = {},
-): SignalBacktestSummary[] {
+  options: {
+    startDate?: ISODate | null;
+    valueThresholdScore?: number;
+    overheatedThresholdScore?: number;
+    flickerGapDays?: number;
+  } = {},
+): SignalDetailedBacktest[] {
   const startDate =
     options.startDate === undefined
       ? DEFAULT_SIGNAL_BACKTEST_START_DATE
       : options.startDate;
+  const valueThresholdScore = options.valueThresholdScore ?? 30;
+  const overheatedThresholdScore = options.overheatedThresholdScore ?? 70;
+  const flickerGapDays = options.flickerGapDays ?? DEFAULT_FLICKER_GAP_DAYS;
+
   const targetRows =
     startDate && startDate.length > 0
       ? rows.filter((r) => r.date >= startDate)
       : rows;
-  const resolvedStart = targetRows[0]?.date ?? startDate ?? "";
 
-  return CORE_SIGNAL_IDS.map((signalId) => ({
-    signalId,
-    startDate: resolvedStart,
-    valueThresholdScore,
-    horizons: HORIZONS.map(({ years, days }) =>
+  return CORE_SIGNAL_IDS.map((signalId) => {
+    const firstValidIdx = targetRows.findIndex((r) => {
+      const s = r.signalScores[signalId];
+      return s !== null && Number.isFinite(s);
+    });
+    const matchedRows =
+      firstValidIdx >= 0 ? targetRows.slice(firstValidIdx) : [];
+    const matchedStart = matchedRows[0]?.date ?? "";
+    const matchedEnd = matchedRows[matchedRows.length - 1]?.date ?? "";
+
+    const domainPredicate = (row: HistoryDailyRow): boolean => {
+      const s = row.signalScores[signalId];
+      return s !== null && Number.isFinite(s);
+    };
+
+    const baseRateHorizons = HORIZONS.map(({ years, days }) =>
+      computeHorizonStats(matchedRows, domainPredicate, domainPredicate, years, days, {
+        flickerGapDays,
+      }),
+    );
+    const baseMedByYears = new Map(
+      baseRateHorizons.map((h) => [h.horizonYears, h.medianReturnPct]),
+    );
+
+    const valueHorizons = HORIZONS.map(({ years, days }) =>
       computeHorizonStats(
-        targetRows,
+        matchedRows,
+        domainPredicate,
         (row) => {
           const s = row.signalScores[signalId];
           return s !== null && s <= valueThresholdScore;
         },
         years,
         days,
+        {
+          flickerGapDays,
+          precomputedBaseRateMedian: baseMedByYears.get(years),
+        },
       ),
-    ),
+    );
+
+    const overheatedHorizons = HORIZONS.map(({ years, days }) =>
+      computeHorizonStats(
+        matchedRows,
+        domainPredicate,
+        (row) => {
+          const s = row.signalScores[signalId];
+          return s !== null && s >= overheatedThresholdScore;
+        },
+        years,
+        days,
+        {
+          flickerGapDays,
+          precomputedBaseRateMedian: baseMedByYears.get(years),
+        },
+      ),
+    );
+
+    return {
+      signalId,
+      startDate: matchedStart,
+      endDate: matchedEnd,
+      valueThresholdScore,
+      overheatedThresholdScore,
+      baseRateHorizons,
+      valueHorizons,
+      overheatedHorizons,
+    };
+  });
+}
+
+export function computeSignalBacktests(
+  rows: readonly HistoryDailyRow[],
+  valueThresholdScore = 30,
+  options: {
+    startDate?: ISODate | null;
+    overheatedThresholdScore?: number;
+    flickerGapDays?: number;
+  } = {},
+): SignalBacktestSummary[] {
+  return computeSignalDetailedBacktests(rows, {
+    startDate: options.startDate,
+    valueThresholdScore,
+    overheatedThresholdScore: options.overheatedThresholdScore ?? 70,
+    flickerGapDays: options.flickerGapDays,
+  }).map((d) => ({
+    signalId: d.signalId,
+    startDate: d.startDate,
+    endDate: d.endDate,
+    valueThresholdScore: d.valueThresholdScore,
+    overheatedThresholdScore: d.overheatedThresholdScore,
+    baseRateHorizons: d.baseRateHorizons,
+    horizons: d.valueHorizons,
+    overheatedHorizons: d.overheatedHorizons,
   }));
 }
 
 /**
  * Zero-look-ahead equal-capital comparison between Steady Weekly DCA ($weeklyUsd/week)
  * and Causal Signal-Weighted Dry-Powder DCA.
- * Each week $weeklyUsd accrues to a cash reserve and up to `weeklyUsd * multiplier`
- * is deployed from available cash; any unspent cash at the end of the window is valued
- * at the final price so total capital is 100% identical with zero future knowledge.
  */
 export function simulateDcaComparison(
   rows: readonly HistoryDailyRow[],
@@ -264,80 +530,18 @@ export function simulateDcaComparison(
 }
 
 export function runFullBacktestSuite(rows: readonly HistoryDailyRow[]): {
+  baseRate: UnconditionalBaseRateRow;
   zones: ZoneBacktestRow[];
   signals: SignalBacktestSummary[];
   dcaComparison: DcaComparisonSummary;
 } {
+  const { baseRate, zones } = computeCompositeZoneAndBaseRateBacktests(rows);
   return {
-    zones: computeZoneBacktests(rows),
+    baseRate,
+    zones,
     signals: computeSignalBacktests(rows),
     dcaComparison: simulateDcaComparison(rows),
   };
-}
-
-export interface SignalDetailedBacktest {
-  signalId: SignalId;
-  startDate: ISODate;
-  valueThresholdScore: number;
-  overheatedThresholdScore: number;
-  valueHorizons: BacktestHorizonStats[];
-  overheatedHorizons: BacktestHorizonStats[];
-}
-
-/**
- * Computes non-overlapping 1Y / 2Y / 4Y forward return statistics with Wilson 90%
- * lower bounds when each core signal signals Value (<= valueThresholdScore) vs.
- * Overheated (>= overheatedThresholdScore). Defaults to 2012-01-01–Present to
- * avoid illiquid 2010–2011 penny-BTC artifacts; pass `startDate: null` for full history.
- */
-export function computeSignalDetailedBacktests(
-  rows: readonly HistoryDailyRow[],
-  options: {
-    startDate?: ISODate | null;
-    valueThresholdScore?: number;
-    overheatedThresholdScore?: number;
-  } = {},
-): SignalDetailedBacktest[] {
-  const startDate =
-    options.startDate === undefined
-      ? DEFAULT_SIGNAL_BACKTEST_START_DATE
-      : options.startDate;
-  const valueThresholdScore = options.valueThresholdScore ?? 30;
-  const overheatedThresholdScore = options.overheatedThresholdScore ?? 70;
-  const targetRows =
-    startDate && startDate.length > 0
-      ? rows.filter((r) => r.date >= startDate)
-      : rows;
-  const resolvedStart = targetRows[0]?.date ?? startDate ?? "";
-
-  return CORE_SIGNAL_IDS.map((signalId) => ({
-    signalId,
-    startDate: resolvedStart,
-    valueThresholdScore,
-    overheatedThresholdScore,
-    valueHorizons: HORIZONS.map(({ years, days }) =>
-      computeHorizonStats(
-        targetRows,
-        (row) => {
-          const s = row.signalScores[signalId];
-          return s !== null && s <= valueThresholdScore;
-        },
-        years,
-        days,
-      ),
-    ),
-    overheatedHorizons: HORIZONS.map(({ years, days }) =>
-      computeHorizonStats(
-        targetRows,
-        (row) => {
-          const s = row.signalScores[signalId];
-          return s !== null && s >= overheatedThresholdScore;
-        },
-        years,
-        days,
-      ),
-    ),
-  }));
 }
 
 export interface DcaEquityPoint {
@@ -391,7 +595,6 @@ export function simulateDcaEquityCurve(
     weeklyUsd?: number;
     multipliers?: Readonly<Record<CompositeZoneId, number>>;
     weights?: Readonly<Record<SignalId, number>>;
-    goldDrivenByDate?: ReadonlyMap<ISODate, boolean>;
   } = {},
 ): DcaSimulationResult {
   const defaultStart =
@@ -463,7 +666,6 @@ export function simulateDcaEquityCurve(
     const score = useCustomWeights
       ? computeCompositeScore(row.signalScores, {
           weights: options.weights,
-          goldDriven: options.goldDrivenByDate?.get(row.date) ?? false,
         }).score
       : row.compositeScore;
     const zone = getCompositeZone(score);

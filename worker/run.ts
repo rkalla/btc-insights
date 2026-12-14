@@ -3,9 +3,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   BtcDailySeedRow,
+  FundingDailySeedRow,
   GoldDailySeedRow,
   HistoryDocument,
   LiveDocument,
+  MacroDailySeedRow,
 } from "../shared/types.ts";
 import { runDailyWorker } from "./daily.ts";
 import { runLiveWorker } from "./live.ts";
@@ -14,6 +16,8 @@ import { LockContentionError } from "./vendors.ts";
 export interface SeedDataset {
   btc: BtcDailySeedRow[];
   gold: GoldDailySeedRow[];
+  macro: MacroDailySeedRow[];
+  funding: FundingDailySeedRow[];
 }
 
 export function loadSeedDataset(seedDir?: string): SeedDataset {
@@ -25,7 +29,13 @@ export function loadSeedDataset(seedDir?: string): SeedDataset {
   const gold = JSON.parse(
     readFileSync(resolve(dir, "gold-daily.json"), "utf8"),
   ) as GoldDailySeedRow[];
-  return { btc, gold };
+  const macro = JSON.parse(
+    readFileSync(resolve(dir, "macro-daily.json"), "utf8"),
+  ) as MacroDailySeedRow[];
+  const funding = JSON.parse(
+    readFileSync(resolve(dir, "funding-daily.json"), "utf8"),
+  ) as FundingDailySeedRow[];
+  return { btc, gold, macro, funding };
 }
 
 export interface WorkerRunOptions {
@@ -63,8 +73,8 @@ export function describeWorkerReadiness(options: WorkerRunOptions): {
     seedRows: seed.btc.length,
     startDate: seed.btc[0]?.date ?? "",
     endDate: seed.btc[seed.btc.length - 1]?.date ?? "",
-    historySchemaVersion: 2,
-    liveSchemaVersion: 2,
+    historySchemaVersion: 3,
+    liveSchemaVersion: 3,
   };
 }
 

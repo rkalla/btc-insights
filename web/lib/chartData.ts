@@ -20,7 +20,7 @@ import {
   PRE_CONFIRMATION_TROUGH_MULTIPLIER,
   evaluateLogLogPeak,
 } from "../../shared/models/log-log-peaks.ts";
-import { evaluatePowerLaw } from "../../shared/models/power-law.ts";
+import { evaluateBlendedPowerLaw } from "../../shared/models/power-law.ts";
 import {
   SMA_200D_WINDOW,
   SMA_200W_WINDOW,
@@ -299,7 +299,7 @@ export function prepareChartDataset(
       volDecayBase: null,
       volDecayUpper: null,
       volDecayRaw: null,
-      btcGoldZ: bg?.zScore ?? row.gaps.btcGoldZ52w,
+      btcGoldZ: bg?.zScore ?? row.gaps.btcGoldZ4y ?? row.gaps.btcGoldZ52w,
       btcLegPct: bg ? bg.btcLegPct : null,
       goldLegPct: bg ? bg.goldLegPct : null,
       goldDriven: Boolean(bg?.goldDriven),
@@ -320,22 +320,29 @@ export function prepareChartDataset(
   const liveComposite = live.composite.score;
 
   const liveSignalMap = new Map(live.signals.map((s) => [s.id, s]));
+  const liveOverlayMap = new Map((live.overlays ?? []).map((o) => [o.id, o]));
   const plSig = liveSignalMap.get("power-law");
-  const clSig = liveSignalMap.get("cycle-lows");
-  const llSig = liveSignalMap.get("log-log-peaks");
   const mvrvSig = liveSignalMap.get("onchain-mvrv");
   const techSig = liveSignalMap.get("technical-sma");
-  const bgSig = liveSignalMap.get("btc-gold");
+  const clSig = liveOverlayMap.get("cycle-lows");
+  const llSig = liveOverlayMap.get("log-log-peaks");
+  const bgSig = liveOverlayMap.get("btc-gold");
 
   const livePowerLawFair =
     positiveOrNull(plSig?.modelValue) ??
     positiveOrNull(
-      roundTo(evaluatePowerLaw(models.powerLaw.fullHistory, effectiveLiveDate), 2),
+      roundTo(
+        evaluateBlendedPowerLaw(
+          models.powerLaw.fullHistory,
+          models.powerLaw.post2013,
+          effectiveLiveDate,
+        ),
+        2,
+      ),
     ) ??
     lastHist.powerLawFair;
 
-  const clWarmingUp =
-    clSig !== undefined && clSig.modelValue === null && clSig.effectiveWeight === 0;
+  const clWarmingUp = clSig !== undefined && clSig.modelValue === null;
   const liveCycleLowsFloor = clWarmingUp
     ? null
     : (positiveOrNull(clSig?.modelValue) ??
@@ -346,8 +353,7 @@ export function prepareChartDataset(
         : null) ??
       lastHist.cycleLowsFloor);
 
-  const llWarmingUp =
-    llSig !== undefined && llSig.modelValue === null && llSig.effectiveWeight === 0;
+  const llWarmingUp = llSig !== undefined && llSig.modelValue === null;
   const liveLogLogPeak = llWarmingUp
     ? null
     : (positiveOrNull(llSig?.modelValue) ??
@@ -422,12 +428,13 @@ export function prepareChartDataset(
       ? scoreLiveBtcGold(
           livePrice,
           liveGoldPrice,
-          btcGoldSeries.tailRatios,
-          btcGoldSeries.lastDownCrossAnchor,
+          btcGoldSeries.tailLogRatios,
+          btcGoldSeries.zScoreHistory,
+          btcGoldSeries.lastCrossAnchor,
           btcGoldSeries.prevDayClose,
           {
             replaceLast: isSameDay,
-            priorAnchor: btcGoldSeries.priorDayLastDownCrossAnchor,
+            priorAnchor: btcGoldSeries.priorDayLastCrossAnchor,
             priorPrevClose: btcGoldSeries.priorDayClose,
           },
         )

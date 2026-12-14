@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Side Backtest Simulator", () => {
-  test("renders all 9 signal cards, expands deep dives, spotlights on MasterChart, and exercises Volatility Lab", async ({
+  test("renders all 11 model cards (5 core + 6 overlays), expands deep dives, spotlights on MasterChart, and exercises Volatility Lab", async ({
     page,
   }) => {
     const thirdPartyUrls: string[] = [];
@@ -23,13 +23,15 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await page.goto("/");
     await expect(page.getByTestId("signal-grid")).toBeVisible();
 
-    // All 9 signal cards render with live levels, backtest strips, and "Where This Model Breaks"
+    // All 11 model cards render with live levels, backtest/context strips, and "Where This Model Breaks"
     const allIds = [
       "power-law",
-      "cycle-lows",
-      "log-log-peaks",
       "onchain-mvrv",
       "technical-sma",
+      "macro-liquidity",
+      "derivatives-funding",
+      "cycle-lows",
+      "log-log-peaks",
       "btc-gold",
       "cycle-phase",
       "linear-channel",
@@ -202,14 +204,13 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await expect(page.getByTestId("bt-kpi-alpha")).not.toHaveText("—");
     await page.getByTestId("bt-window-2021").click();
 
-    // Dragging all 6 sliders to 0% triggers Neutral 50.0 fallback banner with zero NaN/errors
+    // Dragging all 5 core pillar sliders to 0% triggers Neutral 50.0 fallback banner with zero NaN/errors
     const coreIds = [
       "power-law",
-      "cycle-lows",
-      "log-log-peaks",
       "onchain-mvrv",
       "technical-sma",
-      "btc-gold",
+      "macro-liquidity",
+      "derivatives-funding",
     ];
     for (const id of coreIds) {
       await page.getByTestId(`weight-slider-${id}`).fill("0");
@@ -223,9 +224,9 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await page.getByTestId("reset-weights-btn").click();
     await expect(page.getByTestId("reset-weights-btn")).toBeDisabled();
 
-    // Customize signal weights: toggle off BTC/Gold
-    await page.getByTestId("weight-toggle-btc-gold").uncheck();
-    await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
+    // Customize signal weights: toggle off Perp Funding
+    await page.getByTestId("weight-toggle-derivatives-funding").uncheck();
+    await expect(page.getByTestId("weight-norm-derivatives-funding")).toHaveText("0.0%");
     await expect(page.getByTestId("reset-weights-btn")).toBeEnabled();
 
     // Personal Drawer is collapsed by default, expands, previews custom weights, and handles dry powder
@@ -277,12 +278,12 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     // and local sizing (btc-insights:sizing:v1) including explicit dryPowderUsd: 0
     await page.reload();
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
-    await expect(page.getByTestId("weight-toggle-btc-gold")).not.toBeChecked();
-    await expect(page.getByTestId("weight-norm-btc-gold")).toHaveText("0.0%");
+    await expect(page.getByTestId("weight-toggle-derivatives-funding")).not.toBeChecked();
+    await expect(page.getByTestId("weight-norm-derivatives-funding")).toHaveText("0.0%");
 
     // 1-click Reset Weights restores defaults cleanly
     await page.getByTestId("reset-weights-btn").click();
-    await expect(page.getByTestId("weight-toggle-btc-gold")).toBeChecked();
+    await expect(page.getByTestId("weight-toggle-derivatives-funding")).toBeChecked();
     await expect(page.getByTestId("reset-weights-btn")).toBeDisabled();
 
     // Personal Drawer re-opens with persisted $500 monthly budget & explicit $0 reserve,
