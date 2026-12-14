@@ -7,6 +7,8 @@ import {
 } from "../lib/format.ts";
 import type { ThemeMode } from "../lib/prefs.ts";
 
+const GITHUB_REPO_URL = "https://github.com/rkalla/btc-insights";
+
 export interface HeaderProps {
   activeRoute: "dashboard" | "insights";
   theme: ThemeMode;
@@ -102,15 +104,15 @@ export function Header({
         borderColor: "var(--border-subtle)",
       }}
     >
-      <div className="mx-auto flex max-w-7xl flex-nowrap items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-6">
+      <div className="mx-auto flex max-w-7xl flex-nowrap items-center justify-between gap-1 px-2 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-6">
           <a
             href="/"
-            className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap text-xs font-semibold tracking-tight no-underline sm:gap-2.5 sm:text-base"
+            className="inline-flex min-h-[32px] items-center gap-1 whitespace-nowrap text-[11px] font-semibold tracking-tight no-underline sm:min-h-[36px] sm:gap-2.5 sm:text-base"
             style={{ color: "var(--text-primary)" }}
           >
             <span
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border sm:h-7 sm:w-7"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg border sm:h-7 sm:w-7"
               style={{
                 backgroundColor: "var(--accent-brand-soft)",
                 borderColor: "var(--border-accent)",
@@ -118,6 +120,7 @@ export function Header({
               aria-hidden="true"
             >
               <svg
+                className="h-3.5 w-3.5 sm:h-4 sm:w-4"
                 width="16"
                 height="16"
                 viewBox="0 0 16 16"
@@ -141,7 +144,7 @@ export function Header({
             <a
               href="/"
               aria-current={activeRoute === "dashboard" ? "page" : undefined}
-              className="inline-flex min-h-[36px] items-center whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium no-underline transition-colors sm:px-2.5 sm:text-sm"
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "dashboard"
@@ -158,7 +161,7 @@ export function Header({
             <a
               href="/insights/"
               aria-current={activeRoute === "insights" ? "page" : undefined}
-              className="inline-flex min-h-[36px] items-center whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium no-underline transition-colors sm:px-2.5 sm:text-sm"
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "insights"
@@ -175,7 +178,7 @@ export function Header({
           </nav>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2.5">
           {live && spotAsOf ? (
             <div
               className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
@@ -227,7 +230,7 @@ export function Header({
               </span>
               {isStale ? (
                 <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                  className="rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:px-1.5"
                   style={{
                     backgroundColor: "var(--tone-amber)",
                     color: "var(--bg-canvas)",
@@ -292,7 +295,7 @@ export function Header({
                 </span>
                 {trafficStale ? (
                   <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                    className="rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:px-1.5"
                     style={{
                       backgroundColor: "var(--tone-amber)",
                       color: "var(--bg-canvas)",
@@ -359,7 +362,7 @@ export function Header({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="btc-btn min-h-[36px] min-w-[36px] rounded-lg px-2 py-1.5 text-xs font-medium sm:px-2.5"
+            className="btc-btn min-h-[32px] min-w-[32px] rounded-lg p-1.5 text-xs font-medium sm:min-h-[36px] sm:min-w-[36px] sm:px-2.5 sm:py-1.5"
             aria-label={
               theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
             }
@@ -400,6 +403,26 @@ export function Header({
               {theme === "dark" ? "Light" : "Dark"}
             </span>
           </button>
+
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btc-btn min-h-[32px] min-w-[32px] rounded-lg p-1.5 no-underline sm:min-h-[36px] sm:min-w-[36px] sm:p-2"
+            aria-label="View BTC Insights on GitHub"
+            title="View BTC Insights on GitHub"
+            data-testid="github-repo-link"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+          </a>
         </div>
       </div>
     </header>
