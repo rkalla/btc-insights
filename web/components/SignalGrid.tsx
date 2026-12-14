@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { computeSignalDetailedBacktests } from "../../shared/backtest.ts";
 import { MODEL_METADATA, getCompositeZone } from "../../shared/composite.ts";
 import { clamp, roundTo } from "../../shared/math.ts";
+import { COWEN_ROADMAP_TITLE } from "../../shared/models/cycle-phase.ts";
 import {
   evaluateLinearChannel,
   evaluateVolatilityDecayAtYear,
@@ -11,9 +12,11 @@ import type {
   BacktestHorizonStats,
   HistoryDocument,
   LiveDocument,
+  LiveOverlayReading,
   LiveSignalReading,
   ModelMetadata,
   ModelsDocument,
+  OverlayId,
   SignalId,
 } from "../../shared/types.ts";
 import {
@@ -43,59 +46,75 @@ interface ModelOriginInfo {
 
 const MODEL_ORIGINS: Readonly<Record<AllModelId, ModelOriginInfo>> = {
   "power-law": {
-    origin: "Harold Burger (2019) & Giovanni Santostasi scale-invariant adoption law",
+    origin: "Harold Burger (2019) & Giovanni Santostasi — v3 Start-Year-Blended (2010+/2013+)",
     thesis:
-      "Models Bitcoin as a growing network whose log-price scales linearly with log-time since the Genesis block, scoring live deviations by expanding walk-forward residual percentiles.",
+      "Geometric blend of 2010+ and 2013+ expanding log-log OLS adoption curves, normalizing log-residuals via causal 3.0Y half-life EWMA empirical percentiles to adapt to secular maturity.",
     caveat:
-      "Highly sensitive to 2010–2017 regression start year (fair value shifts materially depending on early-era inclusion) and exposed to floor breaches like Dec 2026 if post-ETF adoption slows below the 5.7+ full-history slope.",
+      "Assumes long-horizon adoption scaling persists; if post-ETF CAGR slows faster than the 3-year EWMA half-life adapts, spot can remain deeply below trend during regime shifts.",
     chartTargetLabel: "Power Law",
   },
-  "cycle-lows": {
-    origin: "Fred Krueger & PlanC block-height bear-floor regression",
-    thesis:
-      "Regresses only the four major historical bear-market capitulation lows against cumulative Block Height (and Genesis days) to anchor a structural macro floor independent of bull-market mania.",
-    caveat:
-      "Fitted on a tiny sample size (N = 4 bear lows: 2011, 2015, 2018, 2022). High R² (~99.9%) over four points carries wide out-of-sample tail risk if a macro liquidity shock pierces trend before mean-reverting.",
-    chartTargetLabel: "Cycle Lows Floor",
-  },
-  "log-log-peaks": {
-    origin: "Post-2017 Institutional Diminishing-Return Study (2017 / 2021 / 2025 peaks)",
-    thesis:
-      "Fits a gentler ~2.98 power-law ceiling across institutional-era peaks with a parallel trough floor, correcting classic Power Law's over-optimistic upside projections.",
-    caveat:
-      "Anchored to only three post-2017 cycle tops; sovereign treasury adoption or prolonged liquidity droughts could break the ~2.98 slope in either direction.",
-    chartTargetLabel: "Log-Log Band",
-  },
   "onchain-mvrv": {
-    origin: "Murad Mahmudov & David Puell (2018) via Coin Metrics CapMVRVCur",
+    origin: "Murad Mahmudov & David Puell (2018) via Coin Metrics CapMVRVCur (EWMA)",
     thesis:
-      "Measures aggregate market cap divided by on-chain UTXO cost basis (Realized Price = Spot / MVRV). Sub-1.0x readings signal broad holder capitulation; 3.5x+ marks historic distribution.",
+      "Measures aggregate market cap divided by on-chain UTXO cost basis (Realized Price = Spot / MVRV), scored via 3.0Y half-life EWMA empirical percentiles rather than static 3.5x–5.0x knots.",
     caveat:
-      "Spot ETFs, omnibus exchange custody, and L2/wrapped BTC keep coins stationary on-chain, gradually dampening peak MVRV readings compared with 2013–2017 retail cycles.",
+      "Spot ETFs, omnibus exchange custody, and L2/wrapped BTC keep coins stationary on-chain, gradually dampening raw MVRV multiples relative to retail-only eras.",
     chartTargetLabel: "Realized Price + MVRV",
   },
   "technical-sma": {
-    origin: "Trace Mayer (200D Mayer Multiple) & PlanB / macro 200-Week SMA floor",
+    origin: "Pure 200-Week SMA Structural Macro Floor (EWMA)",
     thesis:
-      "Combines walk-forward percentile ranks of Spot / 200-Week SMA (4-year structural floor) and Spot / 200-Day SMA (medium-term momentum stretch) into a single trend pillar.",
+      "Tracks Spot / 200-Week SMA (1,400-day structural cycle floor) scored via 3.0Y half-life EWMA empirical percentiles. Removes the inverted 200D Mayer blend from composite voting (retained as telemetry).",
     caveat:
-      "Purely backward-looking moving averages lag sharp V-shaped crashes and can sit artificially elevated if secular CAGR compresses faster than the 4-year trailing window adapts.",
+      "Backward-looking 4-year moving average lags sharp structural breaks; breaches >20% below 200W SMA trigger the Regime-Break Caution guard.",
     chartTargetLabel: "200W SMA",
   },
-  "btc-gold": {
-    origin: "Cross-asset hard-money relative value with Log-Decomposition Gold-Move Guard",
+  "macro-liquidity": {
+    origin: "FRED US Net Liquidity (WALCL − WTREGEN − RRP) & Chicago Fed NFCI",
     thesis:
-      "Tracks Bitcoin priced in COMEX Gold via a 52-week rolling Z-score to detect cross-asset dislocation, automatically halving its vote weight whenever a gold rally drives >15% of the ratio drop.",
+      "Combines Federal Reserve Net Liquidity YoY growth and sign-inverted National Financial Conditions (-NFCI) with publication-lag alignment (+1d / +5d) and 2.5Y EWMA percentiles, providing genuine macro diversification outside BTC price ratios.",
     caveat:
-      "Gold-rally distortion (such as Sep 2026) can make BTC/XAU look deeply oversold even when BTC/USD is healthy; macro repricing of sovereign gold reserves can keep the ratio stretched for quarters.",
+      "Reflects US dollar liquidity and financial conditions only; excludes non-US central banks (PBoC/BoJ/ECB) and fiscal impulse, and can lag abrupt risk-off shocks.",
+    chartTargetLabel: "Composite Sub-Panel",
+  },
+  "derivatives-funding": {
+    origin: "Deribit BTC-PERPETUAL (Primary) + Kraken Futures PF_XBTUSD (Failover)",
+    thesis:
+      "30-day trailing annualized perpetual funding rate scored contrarian via 2.5Y EWMA empirical percentiles after a 180-day warm-up gate: crowded positive leverage marks overheating; washed-out negative funding marks value.",
+    caveat:
+      "Spot-led ETF or sovereign treasury rallies can trend for months with muted perp leverage; perpetual history starts in 2019 (shorter matched backtest window than 2012–present pillars).",
+    chartTargetLabel: "Composite Sub-Panel",
+  },
+  "cycle-lows": {
+    origin: "Fred Krueger & PlanC block-height bear-floor regression (Non-Voting Overlay)",
+    thesis:
+      "Regresses the four historical bear-market lows against cumulative Block Height. Demoted from composite voting in v3 due to r = 0.98 collinearity with Power Law and tiny N = 4 anchor count; still monitored by the >20% Regime-Break guard.",
+    caveat:
+      "Fitted on only 4 historical bear bottoms (2011, 2015, 2018, 2022). High in-sample R² (~99.9%) carries wide out-of-sample tail risk when macro shocks breach trend.",
+    chartTargetLabel: "Cycle Lows Floor",
+  },
+  "log-log-peaks": {
+    origin: "Post-2017 Institutional Diminishing-Return Study (Non-Voting Overlay)",
+    thesis:
+      "Fits a gentler ~2.98 power-law ceiling across institutional-era peaks (2017 / 2021 / 2025) with a causally updated trough band. Demoted from voting in v3 (N = 3 peaks, null for 69% of history).",
+    caveat:
+      "Anchored to only three post-2017 cycle tops; structural ETF or sovereign treasury flows can break the ~2.98 ceiling slope in either direction.",
+    chartTargetLabel: "Log-Log Band",
+  },
+  "btc-gold": {
+    origin: "Cross-Asset Hard-Money 4Y Trend-Adjusted Valuation w/ Symmetric Gold-Move Guard",
+    thesis:
+      "Reformulated in v3 from an inverted 52w momentum Z-score to a multi-year 4-year (1,460d) log-ratio Z-score with EWMA normalization and a symmetric Gold-Move Guard flagging gold-driven distortions in either direction. Non-voting context overlay.",
+    caveat:
+      "Independent sovereign repricing of gold can stretch BTC/XAU for multi-quarter regimes regardless of BTC/USD valuation; excluded from composite voting.",
     chartTargetLabel: "BTC/Gold Sub-Panel",
   },
   "cycle-phase": {
-    origin: "210,000-block Halving Clock & Benjamin Cowen April 2020 Macro Roadmap",
+    origin: `210,000-block Halving Clock & Benjamin Cowen — ${COWEN_ROADMAP_TITLE}`,
     thesis:
-      "Contextualizes where Bitcoin sits relative to the latest halving, prior post-ATH bear analogues (2018 & 2022), and multi-decade structural milestones ($100k → $300k–$500k → $1M).",
+      "Contextualizes where Bitcoin sits relative to halving epochs, 2018 & 2022 post-ATH drawdown analogues, and Cowen's unmodified April 2020 macro roadmap (moved out of the hero strip in v3 with explicit hit/miss disclosure).",
     caveat:
-      "Non-voting context only: as block subsidy drops below 1% annualized issuance, mechanical halving supply shocks weaken relative to global liquidity and ETF flows.",
+      "Non-voting context only: Cowen's unmodified April 2020 forecast had real misses (e.g., '2021–22 Uptrend' actually returned -43.8%), and halving issuance shock shrinks below 1%/yr.",
     chartTargetLabel: "Cowen Roadmap",
   },
   "linear-channel": {
@@ -103,15 +122,15 @@ const MODEL_ORIGINS: Readonly<Record<AllModelId, ModelOriginInfo>> = {
     thesis:
       "Projects constant dollar gains (+$13,333/yr ceiling from 2018; +$3,140/yr floor from late 2022) as a skeptical baseline illustrating what happens if Bitcoin stops compounding geometrically.",
     caveat:
-      "Arithmetic increments mechanically force nominal CAGR to collapse to ~5.7% in the 2030s while still implying punishing -77% to -80% crashes—internally inconsistent with maturing institutional volatility.",
+      "Arithmetic increments mechanically force nominal CAGR to collapse to ~5.7% in the 2030s while still implying punishing -77% to -80% crashes.",
     chartTargetLabel: "Linear Channel",
   },
   "vol-corridor": {
-    origin: "2010–2045 Volatility Compression Study (Raw Exp, 15% Gold Floor, Power-Law)",
+    origin: "2010–2045 Volatility Compression Study (Hardcoded Parametric Reference Curves)",
     thesis:
-      "Links decaying 365-day realized volatility (~155% → ~50% → ~25%) directly to shrinking institutional bear-market drawdowns and dampened blow-off peaks through 2040.",
+      "Pairs rolling 90d/365d realized volatility with 3 hardcoded parametric reference decay equations (Raw Exp, 15% Gold Floor, Power-Law) — illustrative benchmarks, not live OLS fits.",
     caveat:
-      "Smooth multi-year decay curves break temporarily during systemic credit crises or forced leverage liquidations, when short-term 90d realized volatility can spike back above 80%.",
+      "Hardcoded parametric reference formulas (not live OLS fits) break temporarily during systemic credit crises or forced leverage liquidations when 90d vol spikes above 80%.",
     chartTargetLabel: "Vol Corridor + Decay",
   },
 };
@@ -119,11 +138,10 @@ const MODEL_ORIGINS: Readonly<Record<AllModelId, ModelOriginInfo>> = {
 function isCoreSignalId(id: AllModelId): id is SignalId {
   return (
     id === "power-law" ||
-    id === "cycle-lows" ||
-    id === "log-log-peaks" ||
     id === "onchain-mvrv" ||
     id === "technical-sma" ||
-    id === "btc-gold"
+    id === "macro-liquidity" ||
+    id === "derivatives-funding"
   );
 }
 
@@ -159,9 +177,15 @@ function getScoreBarColor(score: number): string {
 }
 
 function formatMedianReturn(stat: BacktestHorizonStats): string {
-  if (stat.episodeCount === 0) return "—";
+  if (stat.dayCount === 0) return "—";
   const rounded = Math.round(stat.medianReturnPct);
   return `${rounded > 0 ? "+" : ""}${rounded.toLocaleString("en-US")}%`;
+}
+
+function formatDeltaBase(stat: BacktestHorizonStats): string {
+  if (stat.dayCount === 0) return "—";
+  const rounded = Math.round(stat.deltaVsBaseRatePct);
+  return `${rounded > 0 ? "+" : ""}${rounded.toLocaleString("en-US")}pp`;
 }
 
 function formatWilsonPct(stat: BacktestHorizonStats): string {
@@ -169,9 +193,10 @@ function formatWilsonPct(stat: BacktestHorizonStats): string {
   return `${Math.round(stat.wilson90Lower * 100)}%`;
 }
 
-function formatWinPct(stat: BacktestHorizonStats): string {
+function formatIndepEpMed(stat: BacktestHorizonStats): string {
   if (stat.episodeCount === 0) return "—";
-  return `${Math.round(stat.winRate * 100)}%`;
+  const rounded = Math.round(stat.independentEpisodeMedian);
+  return `${rounded > 0 ? "+" : ""}${rounded.toLocaleString("en-US")}%`;
 }
 
 interface LiveCardMetrics {
@@ -186,6 +211,7 @@ interface LiveCardMetrics {
 function resolveCardMetrics(
   meta: ModelMetadata,
   reading: LiveSignalReading | undefined,
+  overlayReading: LiveOverlayReading | undefined,
   history: HistoryDocument,
   models: ModelsDocument,
   live: LiveDocument,
@@ -195,41 +221,12 @@ function resolveCardMetrics(
 
   if (meta.id === "power-law" && reading) {
     return {
-      levelLabel: "Fair Value",
+      levelLabel: "Blended Fair",
       levelValue: formatUsd(reading.modelValue),
       gapLabel: "% Gap vs Spot",
       gapValue: formatSignedPct(reading.gapPct, 1),
       gapNumeric: reading.gapPct,
-      secondaryLine: `Full-history slope ${roundTo(models.powerLaw.fullHistory.slope, 2)} · R² ${(models.powerLaw.fullHistory.rSquared * 100).toFixed(2)}%`,
-    };
-  }
-
-  if (meta.id === "cycle-lows" && reading) {
-    return {
-      levelLabel: "Bear Floor",
-      levelValue: formatUsd(reading.modelValue),
-      gapLabel: "% Gap vs Spot",
-      gapValue: formatSignedPct(reading.gapPct, 1),
-      gapNumeric: reading.gapPct,
-      secondaryLine: `Block OLS slope ${roundTo(models.cycleLows.blockHeightOls.slope, 2)} · N=${models.cycleLows.anchors.length} bear lows`,
-    };
-  }
-
-  if (meta.id === "log-log-peaks" && reading) {
-    const peak = reading.modelValue;
-    const trough =
-      peak !== null &&
-      Number.isFinite(models.logLogPeaks.troughMultiplier) &&
-      models.logLogPeaks.troughMultiplier > 0
-        ? roundTo(peak * models.logLogPeaks.troughMultiplier, 2)
-        : latestRow?.models.logLogTrough ?? null;
-    return {
-      levelLabel: "Peak Curve",
-      levelValue: formatUsd(peak),
-      gapLabel: "% Gap vs Peak",
-      gapValue: formatSignedPct(reading.gapPct, 1),
-      gapNumeric: reading.gapPct,
-      secondaryLine: `Slope ${roundTo(models.logLogPeaks.exponent, 2)} · Trough band ${formatUsd(trough)}`,
+      secondaryLine: `2010+ b=${roundTo(models.powerLaw.fullHistory.slope, 2)}${models.powerLaw.post2013 ? ` · 2013+ b=${roundTo(models.powerLaw.post2013.slope, 2)}` : ""} · 3Y EWMA`,
     };
   }
 
@@ -244,7 +241,7 @@ function resolveCardMetrics(
       gapLabel: "% vs Realized",
       gapValue: formatSignedPct(reading.gapPct, 1),
       gapNumeric: reading.gapPct,
-      secondaryLine: reading.displayReading,
+      secondaryLine: `${reading.displayReading} · 3Y EWMA`,
     };
   }
 
@@ -259,19 +256,83 @@ function resolveCardMetrics(
     };
   }
 
-  if (meta.id === "btc-gold" && reading) {
-    const ratio =
-      reading.modelValue && reading.modelValue > 0
-        ? spot / reading.modelValue
-        : null;
+  if (meta.id === "macro-liquidity" && reading) {
+    const netLiqT =
+      reading.modelValue !== null ? reading.modelValue / 1_000_000 : null;
+    return {
+      levelLabel: "Fed Net Liq",
+      levelValue: netLiqT !== null ? `$${netLiqT.toFixed(2)}T` : "—",
+      gapLabel: "Net Liq YoY",
+      gapValue: formatSignedPct(reading.gapPct, 1),
+      gapNumeric: reading.gapPct,
+      secondaryLine: reading.displayReading,
+    };
+  }
+
+  if (meta.id === "derivatives-funding" && reading) {
+    return {
+      levelLabel: "30d Ann. Funding",
+      levelValue:
+        reading.modelValue !== null
+          ? `${formatSignedPct(reading.modelValue, 1)}/yr`
+          : "Warming up",
+      gapLabel: "Positioning",
+      gapValue:
+        reading.modelValue !== null
+          ? reading.modelValue >= 15
+            ? "Crowded Long"
+            : reading.modelValue <= 0
+              ? "Washed Out"
+              : "Balanced"
+          : "180d Gate",
+      gapNumeric: reading.modelValue,
+      secondaryLine: reading.displayReading,
+    };
+  }
+
+  if (meta.id === "cycle-lows") {
+    const floor = overlayReading?.modelValue ?? latestRow?.models.cycleLowsFloor ?? null;
+    const gap = overlayReading?.gapPct ?? latestRow?.gaps.cycleLowsPct ?? null;
+    return {
+      levelLabel: "Bear Floor",
+      levelValue: formatUsd(floor),
+      gapLabel: "% Gap vs Spot",
+      gapValue: formatSignedPct(gap, 1),
+      gapNumeric: gap,
+      secondaryLine: `Block OLS slope ${roundTo(models.cycleLows.blockHeightOls.slope, 2)} · N=${models.cycleLows.anchors.length} bear lows`,
+    };
+  }
+
+  if (meta.id === "log-log-peaks") {
+    const peak = overlayReading?.modelValue ?? latestRow?.models.logLogPeak ?? null;
+    const gap = overlayReading?.gapPct ?? latestRow?.gaps.logLogPeaksPct ?? null;
+    const trough =
+      peak !== null &&
+      Number.isFinite(models.logLogPeaks.troughMultiplier) &&
+      models.logLogPeaks.troughMultiplier > 0
+        ? roundTo(peak * models.logLogPeaks.troughMultiplier, 2)
+        : latestRow?.models.logLogTrough ?? null;
+    return {
+      levelLabel: "Peak Curve",
+      levelValue: formatUsd(peak),
+      gapLabel: "% Gap vs Peak",
+      gapValue: formatSignedPct(gap, 1),
+      gapNumeric: gap,
+      secondaryLine: `Slope ${roundTo(models.logLogPeaks.exponent, 2)} · Trough band ${formatUsd(trough)}`,
+    };
+  }
+
+  if (meta.id === "btc-gold") {
+    const goldPx = overlayReading?.modelValue ?? live.gold.priceUsd;
+    const ratio = goldPx > 0 ? spot / goldPx : null;
+    const z4y = overlayReading?.gapPct ?? latestRow?.gaps.btcGoldZ4y ?? null;
     return {
       levelLabel: "BTC / Gold Ratio",
-      levelValue:
-        ratio !== null ? `${ratio.toFixed(2)} oz` : reading.displayReading,
-      gapLabel: "52w Z-Score",
-      gapValue: formatZScore(reading.gapPct, 2),
-      gapNumeric: reading.gapPct,
-      secondaryLine: `COMEX Gold ${formatUsd(live.gold.priceUsd)}/oz${reading.goldDriven ? " · Gold-Guard 50%" : ""}`,
+      levelValue: ratio !== null ? `${ratio.toFixed(2)} oz` : "—",
+      gapLabel: "4Y Log Z-Score",
+      gapValue: formatZScore(z4y, 2),
+      gapNumeric: z4y,
+      secondaryLine: `COMEX Gold ${formatUsd(live.gold.priceUsd)}/oz${overlayReading?.goldDriven ? " · Symmetric Gold-Guard Active" : ""}`,
     };
   }
 
@@ -282,7 +343,7 @@ function resolveCardMetrics(
       gapLabel: "ATH Drawdown",
       gapValue: formatSignedPct(live.cyclePhase.drawdownFromAthPct, 1),
       gapNumeric: live.cyclePhase.drawdownFromAthPct,
-      secondaryLine: `${live.cyclePhase.cowenCurrentPhase} · ${live.cyclePhase.daysUntilNextHalving}d to next halving`,
+      secondaryLine: `${COWEN_ROADMAP_TITLE}: ${live.cyclePhase.cowenCurrentPhase}`,
     };
   }
 
@@ -322,23 +383,87 @@ function resolveCardMetrics(
     gapLabel: "vs 2030 Floor",
     gapValue: formatSignedPct(gapTo2030Floor, 1),
     gapNumeric: gapTo2030Floor,
-    secondaryLine: `2030 Compressed Floor: ${formatUsd(proj2030?.volCorridorLow, { compact: true })} · 2040 Base Vol ~${roundTo(baseVol2040, 1).toFixed(1)}%`,
+    secondaryLine: `Hardcoded parametric ref · 2040 Base Vol ~${roundTo(baseVol2040, 1).toFixed(1)}%`,
   };
 }
 
 function BacktestStripTable({
   signalId,
+  startDate,
+  baseRateHorizons,
   valueHorizons,
   overheatedHorizons,
   valueThreshold,
   overheatedThreshold,
 }: {
   signalId: SignalId;
+  startDate: string;
+  baseRateHorizons: readonly BacktestHorizonStats[];
   valueHorizons: readonly BacktestHorizonStats[];
   overheatedHorizons: readonly BacktestHorizonStats[];
   valueThreshold: number;
   overheatedThreshold: number;
 }) {
+  const startYear = startDate ? startDate.slice(0, 4) : "2012";
+  const renderCell = (h: BacktestHorizonStats, isBase = false, positiveColor = "var(--tone-emerald)") => (
+    <td key={h.horizonYears} className="px-1.5 py-1.5 align-top whitespace-nowrap">
+      <div
+        className="font-semibold"
+        style={{
+          color:
+            h.dayCount === 0
+              ? "var(--text-dim)"
+              : isBase
+                ? "var(--text-primary)"
+                : h.medianReturnPct >= 0
+                  ? positiveColor
+                  : "var(--tone-rose)",
+        }}
+      >
+        {formatMedianReturn(h)}
+      </div>
+      {!isBase && h.dayCount > 0 ? (
+        <div
+          className="text-[10px] font-medium"
+          style={{
+            color:
+              h.deltaVsBaseRatePct >= 0
+                ? "var(--tone-emerald)"
+                : "var(--tone-rose)",
+          }}
+        >
+          Δ {formatDeltaBase(h)}
+        </div>
+      ) : null}
+      <div
+        className="text-[9px]"
+        style={{ color: "var(--text-dim)" }}
+        title={`All-days win rate ${Math.round(h.winRate * 100)}% (${h.dayCount}d) · Anchor-locked independent episode median ${formatIndepEpMed(h)} (epN=${h.episodeCount}, epWins=${h.winCount}, W90=${formatWilsonPct(h)})`}
+      >
+        epN={h.episodeCount} · W90 {formatWilsonPct(h)}
+        {h.lowSample && h.dayCount > 0 ? (
+          <span
+            className="ml-1 rounded px-1 py-0.25 text-[8px] font-semibold uppercase"
+            style={{
+              backgroundColor: "var(--tone-amber-soft)",
+              color: "var(--tone-amber)",
+            }}
+          >
+            Low Sample
+          </span>
+        ) : null}
+      </div>
+      {h.episodeCount > 0 ? (
+        <div
+          className="text-[9px]"
+          style={{ color: "var(--text-dim)" }}
+        >
+          epMed {formatIndepEpMed(h)}
+        </div>
+      ) : null}
+    </td>
+  );
+
   return (
     <div
       className="btc-inset rounded-xl p-2.5"
@@ -349,13 +474,13 @@ function BacktestStripTable({
           className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
-          Honest Backtest (2012–Present)
+          Matched Backtest ({startYear}–Present)
         </span>
         <span
           className="font-mono-tabular text-[10px]"
           style={{ color: "var(--text-dim)" }}
         >
-          Non-overlapping · W90 floor
+          All-days med · Δ vs Base · epN
         </span>
       </div>
 
@@ -378,13 +503,13 @@ function BacktestStripTable({
                 Regime
               </th>
               <th scope="col" className="px-1.5 py-1 font-medium">
-                1Y Med (N / W90)
+                1Y (Δ Base)
               </th>
               <th scope="col" className="px-1.5 py-1 font-medium">
-                2Y Med (N / W90)
+                2Y (Δ Base)
               </th>
               <th scope="col" className="pl-1.5 py-1 font-medium">
-                4Y Med (N / W90)
+                4Y (Δ Base)
               </th>
             </tr>
           </thead>
@@ -396,34 +521,26 @@ function BacktestStripTable({
               <th
                 scope="row"
                 className="py-1.5 pr-2 text-left font-semibold whitespace-nowrap"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Base Rate
+              </th>
+              {baseRateHorizons.map((h) => renderCell(h, true))}
+            </tr>
+            <tr
+              className="border-b"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <th
+                scope="row"
+                className="py-1.5 pr-2 text-left font-semibold whitespace-nowrap"
                 style={{ color: "var(--tone-emerald)" }}
               >
                 Value ≤{valueThreshold}
               </th>
-              {valueHorizons.map((h) => (
-                <td key={h.horizonYears} className="px-1.5 py-1.5 whitespace-nowrap">
-                  <div
-                    className="font-semibold"
-                    style={{
-                      color:
-                        h.episodeCount === 0
-                          ? "var(--text-dim)"
-                          : h.medianReturnPct >= 0
-                            ? "var(--tone-emerald)"
-                            : "var(--tone-rose)",
-                    }}
-                  >
-                    {formatMedianReturn(h)}
-                  </div>
-                  <div
-                    className="text-[10px]"
-                    style={{ color: "var(--text-dim)" }}
-                    title={`Win rate ${formatWinPct(h)} (${h.winCount}/${h.episodeCount}), Wilson 90% lower bound ${formatWilsonPct(h)}`}
-                  >
-                    N={h.episodeCount} · W90 {formatWilsonPct(h)}
-                  </div>
-                </td>
-              ))}
+              {valueHorizons.map((h) =>
+                renderCell(h, false, "var(--tone-emerald)"),
+              )}
             </tr>
             <tr>
               <th
@@ -433,30 +550,9 @@ function BacktestStripTable({
               >
                 Hot ≥{overheatedThreshold}
               </th>
-              {overheatedHorizons.map((h) => (
-                <td key={h.horizonYears} className="px-1.5 py-1.5 whitespace-nowrap">
-                  <div
-                    className="font-semibold"
-                    style={{
-                      color:
-                        h.episodeCount === 0
-                          ? "var(--text-dim)"
-                          : h.medianReturnPct >= 0
-                            ? "var(--text-secondary)"
-                            : "var(--tone-rose)",
-                    }}
-                  >
-                    {formatMedianReturn(h)}
-                  </div>
-                  <div
-                    className="text-[10px]"
-                    style={{ color: "var(--text-dim)" }}
-                    title={`Win rate ${formatWinPct(h)} (${h.winCount}/${h.episodeCount}), Wilson 90% lower bound ${formatWilsonPct(h)}`}
-                  >
-                    N={h.episodeCount} · W90 {formatWilsonPct(h)}
-                  </div>
-                </td>
-              ))}
+              {overheatedHorizons.map((h) =>
+                renderCell(h, false, "var(--text-secondary)"),
+              )}
             </tr>
           </tbody>
         </table>
@@ -469,10 +565,12 @@ function OverlayContextStrip({
   modelId,
   models,
   live,
+  overlayReading,
 }: {
-  modelId: "cycle-phase" | "linear-channel" | "vol-corridor";
+  modelId: OverlayId;
   models: ModelsDocument;
   live: LiveDocument;
+  overlayReading?: LiveOverlayReading;
 }) {
   return (
     <div
@@ -490,19 +588,61 @@ function OverlayContextStrip({
           className="font-mono-tabular text-[10px]"
           style={{ color: "var(--tone-amber)" }}
         >
-          Informational Overlay
+          Non-Voting Overlay
         </span>
       </div>
-      {modelId === "cycle-phase" ? (
+      {modelId === "cycle-lows" ? (
         <p
           className="font-mono-tabular text-[11px] leading-relaxed"
           style={{ color: "var(--text-secondary)" }}
         >
-          Cycle {live.cyclePhase.currentCycle} · ATH{" "}
-          {formatUsd(live.cyclePhase.cycleAthPrice, { compact: true })} (
-          {live.cyclePhase.cycleAthDate}) · {live.cyclePhase.daysSinceAth}d
-          elapsed. Tracked against 2018 (-84%) &amp; 2022 (-78%) bear paths.
+          Demoted from voting (r = 0.98 collinear with Power Law, N ={" "}
+          {models.cycleLows.anchors.length}). Active structural floor monitor for
+          the &gt;20% Regime-Break caution guard.
         </p>
+      ) : modelId === "log-log-peaks" ? (
+        <p
+          className="font-mono-tabular text-[11px] leading-relaxed"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          Demoted from voting (N = 3 institutional tops, null 69% of history).
+          Retained for forward 2029–2037 diminishing peak/trough context.
+        </p>
+      ) : modelId === "btc-gold" ? (
+        <div className="space-y-1">
+          <p
+            className="font-mono-tabular text-[11px] leading-relaxed"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            Reformulated to 4-year (1,460d) log-ratio valuation (+132pp 1Y /
+            +335pp 2Y spread) with symmetric Gold-Move Guard. Non-voting
+            cross-asset context.
+          </p>
+          {overlayReading?.goldDriven && overlayReading.note ? (
+            <p
+              className="font-mono-tabular rounded border px-2 py-1 text-[10px]"
+              style={{
+                backgroundColor: "var(--tone-amber-soft)",
+                borderColor: "var(--border-accent)",
+                color: "var(--tone-amber)",
+              }}
+            >
+              Symmetric Gold-Move Guard: {overlayReading.note}
+            </p>
+          ) : null}
+        </div>
+      ) : modelId === "cycle-phase" ? (
+        <div className="space-y-1">
+          <p
+            className="font-mono-tabular text-[11px] leading-relaxed"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <strong>{COWEN_ROADMAP_TITLE}:</strong> {live.cyclePhase.cowenCurrentPhase}.
+            Hit/miss record: 2019–20 Accum (+675% hit), 2021–22 Uptrend (-43.8%
+            miss), 2023–24 $100k (hit), 2025–26 Bear (Oct &apos;25 ATH then 2026
+            drawdown).
+          </p>
+        </div>
       ) : modelId === "linear-channel" ? (
         <p
           className="font-mono-tabular text-[11px] leading-relaxed"
@@ -520,8 +660,9 @@ function OverlayContextStrip({
           className="font-mono-tabular text-[11px] leading-relaxed"
           style={{ color: "var(--text-secondary)" }}
         >
-          Drawdowns compress with institutional maturity: -94% → -86% → -84% →
-          -78% → ~-67% → ~-50% as 365d vol decays toward a 15% Gold floor.
+          Uses 3 hardcoded parametric reference decay formulas (not live OLS
+          fits) mapping maturing drawdowns toward ~-50% as 365d vol approaches
+          15–25%.
         </p>
       )}
     </div>
@@ -604,14 +745,6 @@ function CalibrationDetails({
             </div>
           ))}
         </div>
-        <p
-          className="text-[11px] leading-relaxed"
-          style={{ color: "var(--text-dim)" }}
-        >
-          Causal walk-forward rule: each bear low enters historical scoring only
-          once its cycle window closes and spot recovers ≥ +100% off the low
-          (zero look-ahead).
-        </p>
       </div>
     );
   }
@@ -646,16 +779,38 @@ function CalibrationDetails({
             </div>
           ))}
         </div>
+      </div>
+    );
+  }
+
+  if (modelId === "cycle-phase") {
+    return (
+      <div className="space-y-1.5">
         <p
-          className="text-[11px] leading-relaxed"
-          style={{ color: "var(--text-dim)" }}
+          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          style={{ color: "var(--text-muted)" }}
         >
-          Causal walk-forward rule: each peak enters historical scoring only
-          after its cycle window closes and spot draws down ≥ 40% off the peak.
-          Trough multiplier k ({models.logLogPeaks.troughMultiplier.toFixed(3)}{" "}
-          current) is computed causally from the latest confirmed post-2017 bear
-          low against the active peak OLS (0.20 pre-confirmation fallback).
+          {COWEN_ROADMAP_TITLE} — Realized Hit / Miss Record
         </p>
+        <div className="space-y-1">
+          {models.cowenRoadmap.slice(0, 4).map((phase) => (
+            <div
+              key={phase.period}
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[10px]"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <span className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                {phase.label}:
+              </span>{" "}
+              <span style={{ color: "var(--text-muted)" }}>
+                {phase.outcomeNote ?? phase.targetNote ?? phase.phase}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -674,7 +829,7 @@ export function SignalGrid({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const metadataList = useMemo(
-    () => (models.metadata.length === 9 ? models.metadata : [...MODEL_METADATA]),
+    () => (models.metadata.length === 11 ? models.metadata : [...MODEL_METADATA]),
     [models.metadata],
   );
 
@@ -683,14 +838,36 @@ export function SignalGrid({
     [live.signals],
   );
 
+  const liveOverlayMap = useMemo(
+    () => new Map((live.overlays ?? []).map((o) => [o.id, o])),
+    [live.overlays],
+  );
+
   const detailedBacktests = useMemo(() => {
+    if (models.backtest.signals.length === 5) {
+      return new Map(
+        models.backtest.signals.map((s) => [
+          s.signalId,
+          {
+            signalId: s.signalId,
+            startDate: s.startDate,
+            endDate: s.endDate,
+            valueThresholdScore: s.valueThresholdScore,
+            overheatedThresholdScore: s.overheatedThresholdScore,
+            baseRateHorizons: s.baseRateHorizons,
+            valueHorizons: s.horizons,
+            overheatedHorizons: s.overheatedHorizons,
+          },
+        ]),
+      );
+    }
     const list = computeSignalDetailedBacktests(history.rows, {
       startDate: "2012-01-01",
       valueThresholdScore: 30,
       overheatedThresholdScore: 70,
     });
     return new Map(list.map((b) => [b.signalId, b]));
-  }, [history.rows]);
+  }, [history.rows, models.backtest.signals]);
 
   const filteredModels = useMemo(() => {
     if (filter === "all") return metadataList;
@@ -720,10 +897,12 @@ export function SignalGrid({
     }
   };
 
+  const indep = models.independence;
+
   return (
     <section
       id="signal-scorecard"
-      aria-label="9-Model Signal Scorecard Grid"
+      aria-label="11-Model Multi-Factor Signal Scorecard Grid"
       className="space-y-4"
       data-testid="signal-grid"
     >
@@ -740,16 +919,17 @@ export function SignalGrid({
             className="mt-0.5 text-xl font-bold tracking-tight sm:text-2xl"
             style={{ color: "var(--text-primary)" }}
           >
-            9-Model Signal Scorecard
+            Multi-Factor Signal Scorecard (5 Core Pillars + 6 Context Overlays)
           </h2>
           <p
             className="mt-1 max-w-3xl text-sm"
             style={{ color: "var(--text-muted)" }}
           >
-            6 orthogonal Core Voting signals drive the 0–100 Composite, paired
-            with 3 Non-Voting Context overlays. Every model discloses its
-            non-overlapping 2012–Present backtest, Wilson 90% confidence floor,
-            and exact failure modes.
+            5 equal-weight Core Voting pillars (60% Valuation / 20% Macro
+            Liquidity / 20% Perp Funding) normalized via causal EWMA empirical
+            percentiles, paired with 6 Non-Voting Context overlays. Every pillar
+            discloses its window-matched Unconditional BTC Base Rate, Δ vs Base
+            Rate, anchor-locked episode count, and exact failure modes.
           </p>
         </div>
 
@@ -765,9 +945,9 @@ export function SignalGrid({
           >
             {(
               [
-                { id: "all", label: "All (9)" },
-                { id: "core", label: "Core Voting (6)" },
-                { id: "overlay", label: "Context (3)" },
+                { id: "all", label: "All (11)" },
+                { id: "core", label: "Core Voting (5)" },
+                { id: "overlay", label: "Context (6)" },
               ] as const
             ).map((tab) => (
               <button
@@ -794,7 +974,88 @@ export function SignalGrid({
         </div>
       </div>
 
-      {/* 9-Model Responsive Card Grid */}
+      {/* Honest Breadth & Factor Independence Strip */}
+      {indep ? (
+        <div
+          className="btc-inset grid gap-2.5 rounded-xl p-3 sm:grid-cols-3"
+          data-testid="independence-metrics-strip"
+        >
+          <div className="font-mono-tabular text-xs">
+            <div
+              className="text-[10px] uppercase tracking-wider"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Factor Weight Allocation
+            </div>
+            <div
+              className="mt-0.5 font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {indep.factorWeights.valuationPct}% Valuation ·{" "}
+              {indep.factorWeights.macroLiquidityPct}% Macro ·{" "}
+              {indep.factorWeights.derivativesFundingPct}% Funding
+            </div>
+            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+              EWMA HL: {(indep.halfLivesDays.valuation / 365.25).toFixed(1)}Y
+              Val / {(indep.halfLivesDays.macroLiquidity / 365.25).toFixed(1)}Y
+              Macro &amp; Funding
+            </div>
+          </div>
+
+          <div className="font-mono-tabular text-xs">
+            <div
+              className="text-[10px] uppercase tracking-wider"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Correlation-Matrix PCA N_eff
+            </div>
+            <div
+              className="mt-0.5 font-semibold"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {indep.pillars5Levels.pcaNeff.toFixed(2)} / 5 levels ·{" "}
+              {indep.pillars5Changes30d.pcaNeff.toFixed(2)} / 5 (30d Δ)
+            </div>
+            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+              PC1={indep.pillars5Levels.pc1VariancePct}% levels /{" "}
+              {indep.pillars5Changes30d.pc1VariancePct}% 30d Δ (3 valuation
+              pillars co-move)
+            </div>
+          </div>
+
+          <div className="font-mono-tabular text-xs">
+            <div
+              className="text-[10px] uppercase tracking-wider"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Minimum-Torsion Meucci ENB
+            </div>
+            <div
+              className="mt-0.5 font-semibold"
+              style={{ color: "var(--tone-emerald)" }}
+            >
+              {indep.factorBlocks3Levels.meucciMinTorsionEnb.toFixed(2)} / 3
+              factor blocks ({indep.factorBlocks3Changes30d.meucciMinTorsionEnb.toFixed(2)}{" "}
+              on 30d Δ)
+            </div>
+            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+              Risk split:{" "}
+              {indep.factorBlocks3Levels.factorRiskContributionsPct.valuation ?? 0}
+              % Val /{" "}
+              {indep.factorBlocks3Levels.factorRiskContributionsPct[
+                "macro-liquidity"
+              ] ?? 0}
+              % Macro /{" "}
+              {indep.factorBlocks3Levels.factorRiskContributionsPct[
+                "derivatives-funding"
+              ] ?? 0}
+              % Funding
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 11-Model Responsive Card Grid */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {filteredModels.map((meta) => {
           const coreId: SignalId | null =
@@ -803,9 +1064,23 @@ export function SignalGrid({
               : null;
           const isCore = coreId !== null;
           const reading = coreId ? liveSignalMap.get(coreId) : undefined;
+          const overlayReading =
+            !isCore &&
+            (meta.id === "cycle-lows" ||
+              meta.id === "log-log-peaks" ||
+              meta.id === "btc-gold")
+              ? liveOverlayMap.get(meta.id)
+              : undefined;
           const backtest = coreId ? detailedBacktests.get(coreId) : undefined;
           const origin = MODEL_ORIGINS[meta.id];
-          const metrics = resolveCardMetrics(meta, reading, history, models, live);
+          const metrics = resolveCardMetrics(
+            meta,
+            reading,
+            overlayReading,
+            history,
+            models,
+            live,
+          );
           const isExpanded = Boolean(expandedIds[meta.id]);
           const isSpotlighted = activeSpotlightModel === meta.id;
 
@@ -930,7 +1205,7 @@ export function SignalGrid({
                   <div className="space-y-1">
                     <div className="font-mono-tabular flex items-center justify-between text-[11px]">
                       <span style={{ color: "var(--text-muted)" }}>
-                        Signal Score (0–100)
+                        EWMA Percentile Score (0–100)
                       </span>
                       <span
                         className="font-bold"
@@ -957,7 +1232,7 @@ export function SignalGrid({
                         }}
                       />
                     </div>
-                    {reading.goldDriven && reading.note ? (
+                    {reading.note ? (
                       <div
                         className="font-mono-tabular mt-1.5 rounded-lg border px-2.5 py-1.5 text-[10px]"
                         style={{
@@ -966,7 +1241,7 @@ export function SignalGrid({
                           color: "var(--tone-amber)",
                         }}
                       >
-                        Gold-Move Guard Active: {reading.note}
+                        {reading.note}
                       </div>
                     ) : null}
                   </div>
@@ -989,10 +1264,12 @@ export function SignalGrid({
                   </div>
                 )}
 
-                {/* Honest Backtest Strip (2012–Present) */}
+                {/* Honest Window-Matched Backtest Strip (Core) or Context Role (Overlay) */}
                 {coreId && backtest ? (
                   <BacktestStripTable
                     signalId={coreId}
+                    startDate={backtest.startDate}
+                    baseRateHorizons={backtest.baseRateHorizons}
                     valueHorizons={backtest.valueHorizons}
                     overheatedHorizons={backtest.overheatedHorizons}
                     valueThreshold={backtest.valueThresholdScore}
@@ -1000,11 +1277,10 @@ export function SignalGrid({
                   />
                 ) : !isCore ? (
                   <OverlayContextStrip
-                    modelId={
-                      meta.id as "cycle-phase" | "linear-channel" | "vol-corridor"
-                    }
+                    modelId={meta.id as OverlayId}
                     models={models}
                     live={live}
+                    overlayReading={overlayReading}
                   />
                 ) : null}
 

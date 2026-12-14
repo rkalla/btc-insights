@@ -254,7 +254,7 @@ function CrosshairHud({
             ) : subPanel === "btc-gold" ? (
               <>
                 <span>
-                  52w Z: <strong>{formatZScore(hud.btcGoldZ)}</strong>
+                  4Y Z: <strong>{formatZScore(hud.btcGoldZ)}</strong>
                 </span>
                 <span style={{ color: "var(--text-dim)" }}>·</span>
                 <span>
@@ -272,7 +272,7 @@ function CrosshairHud({
                       color: "var(--tone-amber)",
                     }}
                   >
-                    Gold-Guard 50%
+                    Gold-Move Guard
                   </span>
                 ) : null}
               </>

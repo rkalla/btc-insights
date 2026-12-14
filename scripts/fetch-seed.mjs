@@ -263,24 +263,202 @@ async function main() {
     });
   }
 
+function addDaysIso(isoDate, deltaDays) {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`) + deltaDays * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function parseFredCsv(csv, lagDays) {
+  const map = new Map();
+  const lines = csv.trim().split(/\r?\n/);
+  for (let i = 1; i < lines.length; i += 1) {
+    const parts = lines[i].split(",");
+    if (parts.length < 2) continue;
+    const obsDate = parts[0].trim();
+    const rawVal = parts[1].trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(obsDate)) continue;
+    if (rawVal === "" || rawVal === ".") continue;
+    const val = Number(rawVal);
+    if (!Number.isFinite(val)) continue;
+    map.set(addDaysIso(obsDate, lagDays), { obsDate, val });
+  }
+  return map;
+}
+
+async function fetchMacroSeed(btcSeed) {
+  console.log("Fetching FRED WALCL, WTREGEN, RRPONTSYD, NFCI public CSVs...");
+  const [walclCsv, wtregenCsv, rrpCsv, nfciCsv] = await Promise.all(
+    ["WALCL", "WTREGEN", "RRPONTSYD", "NFCI"].map(async (id) => {
+      const res = await fetch(
+        `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}`,
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching FRED ${id}`);
+      return res.text();
+    }),
+  );
+
+  // Publication-lag shifts: WALCL/WTREGEN/RRPONTSYD (+1d), NFCI (+5d).
+  const walcl = parseFredCsv(walclCsv, 1);
+  const wtregen = parseFredCsv(wtregenCsv, 1);
+  const rrp = parseFredCsv(rrpCsv, 1);
+  const nfci = parseFredCsv(nfciCsv, 5);
+
+  const latestAtOrBefore = (map, target) => {
+    let bestD = null;
+    let best = null;
+    for (const [d, v] of map.entries()) {
+      if (d <= target && (bestD === null || d > bestD)) {
+        bestD = d;
+        best = v;
+      }
+    }
+    return best;
+  };
+
+  const endDate = btcSeed[btcSeed.length - 1].date;
+  let curWalcl = latestAtOrBefore(walcl, "2009-07-01");
+  let curWtregen = latestAtOrBefore(wtregen, "2009-07-01");
+  let curRrp = { obsDate: "2009-07-01", val: 0 };
+  let curNfci = latestAtOrBefore(nfci, "2009-07-01");
+  if (!curWalcl || !curWtregen || !curNfci) {
+    throw new Error("Missing baseline FRED observations on or before 2009-07-01");
+  }
+
+  const netLiqByDate = new Map();
+  const fullByDate = new Map();
+  let cur = "2009-07-01";
+  while (cur <= endDate) {
+    if (walcl.has(cur)) curWalcl = walcl.get(cur);
+    if (wtregen.has(cur)) curWtregen = wtregen.get(cur);
+    if (cur >= "2013-09-23" && rrp.has(cur)) curRrp = rrp.get(cur);
+    if (nfci.has(cur)) curNfci = nfci.get(cur);
+
+    const rrpBillions = cur < "2013-09-23" ? 0 : curRrp.val;
+    const netLiqMillions = curWalcl.val - curWtregen.val - rrpBillions * 1000;
+    netLiqByDate.set(cur, netLiqMillions);
+
+    const priorNetLiq = netLiqByDate.get(addDaysIso(cur, -365));
+    const netLiqYoYPct =
+      priorNetLiq && priorNetLiq > 0
+        ? ((netLiqMillions / priorNetLiq) - 1) * 100
+        : null;
+
+    fullByDate.set(cur, {
+      date: cur,
+      walclMillions: Number(curWalcl.val.toFixed(2)),
+      wtregenMillions: Number(curWtregen.val.toFixed(2)),
+      rrpBillions: Number(rrpBillions.toFixed(4)),
+      netLiquidityMillions: Number(netLiqMillions.toFixed(2)),
+      netLiquidityYoYPct:
+        netLiqYoYPct !== null ? Number(netLiqYoYPct.toFixed(4)) : null,
+      nfci: Number(curNfci.val.toFixed(4)),
+      walclDate: curWalcl.obsDate,
+      nfciDate: curNfci.obsDate,
+    });
+    cur = addDaysIso(cur, 1);
+  }
+
+  return btcSeed.map((r) => {
+    const row = fullByDate.get(r.date);
+    if (!row) throw new Error(`Missing aligned macro row for ${r.date}`);
+    return row;
+  });
+}
+
+async function fetchFundingSeed(btcSeed) {
+  console.log("Fetching Deribit BTC-PERPETUAL hourly funding rate history (2019-present)...");
+  const endYear = Number(btcSeed[btcSeed.length - 1].date.slice(0, 4));
+  const tasks = [];
+  for (let y = 2019; y <= endYear; y += 1) {
+    const mStart = y === 2019 ? 4 : 1;
+    for (let m = mStart; m <= 12; m += 1) {
+      tasks.push([y, m]);
+    }
+  }
+
+  const byDay = new Map();
+  for (let i = 0; i < tasks.length; i += 4) {
+    const batch = tasks.slice(i, i + 4);
+    const results = await Promise.all(
+      batch.map(async ([year, month]) => {
+        const startStr = `${year}-${String(month).padStart(2, "0")}-01T00:00:00Z`;
+        const nextYear = month === 12 ? year + 1 : year;
+        const nextMonth = month === 12 ? 1 : month + 1;
+        const endStr = `${nextYear}-${String(nextMonth).padStart(2, "0")}-01T00:00:00Z`;
+        const url = `https://www.deribit.com/api/v2/public/get_funding_rate_history?instrument_name=BTC-PERPETUAL&start_timestamp=${Date.parse(startStr)}&end_timestamp=${Date.parse(endStr) - 1}`;
+        const payload = await fetchJson(url);
+        return Array.isArray(payload.result) ? payload.result : [];
+      }),
+    );
+    for (const rows of results) {
+      for (const r of rows) {
+        if (
+          typeof r.timestamp !== "number" ||
+          typeof r.interest_1h !== "number" ||
+          !Number.isFinite(r.interest_1h)
+        ) {
+          continue;
+        }
+        const day = new Date(r.timestamp).toISOString().slice(0, 10);
+        const clamped1h = Math.max(-0.000625, Math.min(0.000625, r.interest_1h));
+        let bucket = byDay.get(day);
+        if (!bucket) {
+          bucket = { sum1h: 0, count: 0 };
+          byDay.set(day, bucket);
+        }
+        bucket.sum1h += clamped1h;
+        bucket.count += 1;
+      }
+    }
+    await sleep(150);
+  }
+
+  return btcSeed.map((r) => {
+    const b = byDay.get(r.date);
+    if (b && b.count >= 12) {
+      const annPct = (b.sum1h / b.count) * 24 * 365 * 100;
+      return {
+        date: r.date,
+        annualizedPct: Number(annPct.toFixed(4)),
+        sampleHours: b.count,
+        source: "deribit",
+      };
+    }
+    return {
+      date: r.date,
+      annualizedPct: null,
+      sampleHours: b ? b.count : 0,
+      source: null,
+    };
+  });
+}
+
+  const macroSeed = await fetchMacroSeed(btcSeed);
+  const fundingSeed = await fetchFundingSeed(btcSeed);
+
   const btcPath = join(seedDir, "btc-daily.json");
   const goldPath = join(seedDir, "gold-daily.json");
+  const macroPath = join(seedDir, "macro-daily.json");
+  const fundingPath = join(seedDir, "funding-daily.json");
   writeFileSync(btcPath, `${JSON.stringify(btcSeed)}\n`);
   writeFileSync(goldPath, `${JSON.stringify(goldSeed)}\n`);
+  writeFileSync(macroPath, `${JSON.stringify(macroSeed)}\n`);
+  writeFileSync(fundingPath, `${JSON.stringify(fundingSeed)}\n`);
 
-  const btcSha = createHash("sha256")
-    .update(readFileSync(btcPath))
-    .digest("hex");
-  const goldSha = createHash("sha256")
-    .update(readFileSync(goldPath))
-    .digest("hex");
+  const hashFile = (p) =>
+    createHash("sha256").update(readFileSync(p)).digest("hex");
   writeFileSync(
     join(seedDir, "SHA256SUMS"),
-    `${btcSha}  data/seed/btc-daily.json\n${goldSha}  data/seed/gold-daily.json\n`,
+    [
+      `${hashFile(btcPath)}  data/seed/btc-daily.json`,
+      `${hashFile(goldPath)}  data/seed/gold-daily.json`,
+      `${hashFile(macroPath)}  data/seed/macro-daily.json`,
+      `${hashFile(fundingPath)}  data/seed/funding-daily.json`,
+    ].join("\n") + "\n",
   );
 
   console.log(
-    `Wrote ${btcSeed.length} BTC rows (${btcSeed[0].date}..${btcSeed[btcSeed.length - 1].date}) and ${goldSeed.length} Gold rows (max fill=${maxFillDays}d).`,
+    `Wrote ${btcSeed.length} BTC rows (${btcSeed[0].date}..${btcSeed[btcSeed.length - 1].date}), ${goldSeed.length} Gold rows (max fill=${maxFillDays}d), ${macroSeed.length} Macro rows, and ${fundingSeed.length} Funding rows.`,
   );
 }
 

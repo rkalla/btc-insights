@@ -1,5 +1,5 @@
 /**
- * Canonical zero-dependency TypeScript contracts & constants for BTC Insights.
+ * Canonical zero-dependency TypeScript contracts & constants for BTC Insights (v3).
  * Shared identically by the Node 24 background worker and the browser React app.
  */
 
@@ -10,33 +10,42 @@ export const GENESIS_DATE: ISODate = "2009-01-03";
 export const SEED_START_DATE: ISODate = "2010-07-18";
 
 /**
- * 6 Core orthogonal voting signals feeding the 0-100 Composite Score.
+ * 5 Core Voting Pillars feeding the 0-100 Multi-Factor Composite Score:
+ * - 60% Valuation (power-law, onchain-mvrv, technical-sma — 20% each)
+ * - 20% Macro Liquidity (macro-liquidity — FRED Net Liquidity YoY + -NFCI)
+ * - 20% Perpetual Derivatives Positioning (derivatives-funding — 30d annualized funding)
  */
 export type SignalId =
   | "power-law"
-  | "cycle-lows"
-  | "log-log-peaks"
   | "onchain-mvrv"
   | "technical-sma"
-  | "btc-gold";
+  | "macro-liquidity"
+  | "derivatives-funding";
 
 /**
- * 3 Non-voting structural & forward-projection overlays.
+ * 6 Non-voting context, structural & forward-projection overlays (0% composite weight).
  */
-export type OverlayId = "cycle-phase" | "linear-channel" | "vol-corridor";
+export type OverlayId =
+  | "cycle-lows"
+  | "log-log-peaks"
+  | "btc-gold"
+  | "cycle-phase"
+  | "linear-channel"
+  | "vol-corridor";
 
 export type AllModelId = SignalId | OverlayId;
 
 export type SignalStance = "value" | "neutral" | "overheated";
 
+/**
+ * 5 symmetric quintile zones partitioning [0, 100].
+ */
 export type CompositeZoneId =
-  | "max-accumulation"
-  | "strong-accumulate"
-  | "accumulate"
+  | "deep-value"
+  | "value"
   | "neutral"
   | "elevated"
-  | "distribution"
-  | "extreme-overheating";
+  | "overheated";
 
 export type ChartPresetId =
   | "full-atlas"
@@ -55,83 +64,84 @@ export interface CompositeZoneSpec {
   maxScore: number; // exclusive except top band (100 inclusive)
   newCashPosture: string;
   heldCoinsPosture: string;
-  tone: "emerald" | "teal" | "cyan" | "slate" | "amber" | "orange" | "rose";
+  tone: "emerald" | "teal" | "slate" | "amber" | "rose";
 }
 
 export const COMPOSITE_ZONES: readonly CompositeZoneSpec[] = [
   {
-    id: "max-accumulation",
-    label: "Maximum Accumulation",
+    id: "deep-value",
+    label: "Deep Value",
     minScore: 0,
-    maxScore: 15,
-    newCashPosture: "Maximum Accumulation — Deploy high-conviction reserves",
-    heldCoinsPosture: "Hold — Structural deep-value territory",
+    maxScore: 20,
+    newCashPosture:
+      "Deep Value — Historically depressed multi-factor regime; accelerated accumulation favored",
+    heldCoinsPosture:
+      "Hold — Deep structural discount; historically favorable long-term risk-reward",
     tone: "emerald",
   },
   {
-    id: "strong-accumulate",
-    label: "Strong Accumulate",
-    minScore: 15,
-    maxScore: 30,
-    newCashPosture: "Strong Accumulate — Accelerate DCA deployment",
-    heldCoinsPosture: "Hold — Long-term thesis intact",
+    id: "value",
+    label: "Value",
+    minScore: 20,
+    maxScore: 40,
+    newCashPosture:
+      "Value — Below long-term equilibrium; leaning above baseline DCA cadence",
+    heldCoinsPosture: "Hold — Constructive multi-factor valuation backdrop",
     tone: "teal",
   },
   {
-    id: "accumulate",
-    label: "Accumulate",
-    minScore: 30,
-    maxScore: 45,
-    newCashPosture: "Accumulate — Lean above baseline weekly DCA",
-    heldCoinsPosture: "Hold — Favorable risk-reward",
-    tone: "cyan",
-  },
-  {
     id: "neutral",
-    label: "Neutral / Steady DCA",
-    minScore: 45,
+    label: "Neutral",
+    minScore: 40,
     maxScore: 60,
-    newCashPosture: "Steady DCA — Maintain baseline schedule",
-    heldCoinsPosture: "Hold — Mid-cycle equilibrium",
+    newCashPosture: "Neutral — Mid-cycle equilibrium; steady baseline DCA cadence",
+    heldCoinsPosture: "Hold — Balanced multi-factor risk-reward",
     tone: "slate",
   },
   {
     id: "elevated",
-    label: "Elevated / Slow Down",
+    label: "Elevated",
     minScore: 60,
-    maxScore: 75,
-    newCashPosture: "Slow Down — Taper new cash deployment",
-    heldCoinsPosture: "Hold — Monitor froth & portfolio weight",
+    maxScore: 80,
+    newCashPosture:
+      "Elevated — Above historical trend; consider tapering fresh cash deployment",
+    heldCoinsPosture:
+      "Hold / Review — Monitor cycle stretch and target portfolio weight",
     tone: "amber",
   },
   {
-    id: "distribution",
-    label: "Distribution Risk",
-    minScore: 75,
-    maxScore: 90,
-    newCashPosture: "Pause New Cash — Preserve dry powder",
-    heldCoinsPosture: "Trim Risk — Consider rebalancing above target",
-    tone: "orange",
-  },
-  {
-    id: "extreme-overheating",
-    label: "Extreme Overheating",
-    minScore: 90,
+    id: "overheated",
+    label: "Overheated",
+    minScore: 80,
     maxScore: 100,
-    newCashPosture: "Halt New Buys — Asymmetric downside risk",
-    heldCoinsPosture: "Active Distribution — Protect cycle gains",
+    newCashPosture:
+      "Overheated — Stretched across factors; consider pausing new cash and building dry powder",
+    heldCoinsPosture:
+      "Risk Management — Asymmetric downside risk; consider rebalancing above target",
     tone: "rose",
   },
 ] as const;
 
 export const CORE_SIGNAL_WEIGHTS: Readonly<Record<SignalId, number>> = {
-  "power-law": 0.15,
-  "cycle-lows": 0.15,
-  "log-log-peaks": 0.2,
+  "power-law": 0.2,
   "onchain-mvrv": 0.2,
-  "technical-sma": 0.15,
-  "btc-gold": 0.15,
+  "technical-sma": 0.2,
+  "macro-liquidity": 0.2,
+  "derivatives-funding": 0.2,
 };
+
+export interface RegimeBreakTrigger {
+  benchmark: "sma-200w" | "cycle-lows";
+  label: string;
+  gapPct: number;
+  thresholdPct: number;
+}
+
+export interface RegimeBreakAlert {
+  active: boolean;
+  triggers: RegimeBreakTrigger[];
+  caveat: string;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Seed Dataset Contracts (data/seed/*.json)                                  */
@@ -153,6 +163,25 @@ export interface GoldDailySeedRow {
   sourceDate: ISODate;
 }
 
+export interface MacroDailySeedRow {
+  date: ISODate;
+  walclMillions: number;
+  wtregenMillions: number;
+  rrpBillions: number;
+  netLiquidityMillions: number;
+  netLiquidityYoYPct: number | null;
+  nfci: number;
+  walclDate: ISODate;
+  nfciDate: ISODate;
+}
+
+export interface FundingDailySeedRow {
+  date: ISODate;
+  annualizedPct: number | null;
+  sampleHours: number;
+  source: string | null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* /data/history.json                                                         */
 /* -------------------------------------------------------------------------- */
@@ -172,15 +201,23 @@ export interface DailyModelGaps {
   logLogPeaksPct: number | null;
   sma200wRatio: number | null;
   mayerMultiple: number | null;
+  /** 4-year (1,460-day) trend-adjusted BTC/Gold log-ratio Z-score (reformulated v3 overlay). */
+  btcGoldZ4y: number | null;
+  /** Legacy alias kept for chart sub-panel compatibility (equals btcGoldZ4y). */
   btcGoldZ52w: number | null;
 }
 
 export interface DailySignalScores {
   "power-law": number;
-  "cycle-lows": number | null;
-  "log-log-peaks": number | null;
   "onchain-mvrv": number | null;
   "technical-sma": number | null;
+  "macro-liquidity": number | null;
+  "derivatives-funding": number | null;
+}
+
+export interface DailyOverlayScores {
+  "cycle-lows": number | null;
+  "log-log-peaks": number | null;
   "btc-gold": number | null;
 }
 
@@ -196,14 +233,19 @@ export interface HistoryDailyRow {
   sma200w: number | null;
   vol90: number | null;
   vol365: number | null;
+  netLiquidityMillions: number | null;
+  netLiquidityYoYPct: number | null;
+  nfci: number | null;
+  funding30dAnnPct: number | null;
   compositeScore: number;
   models: DailyModelValues;
   gaps: DailyModelGaps;
   signalScores: DailySignalScores;
+  overlayScores: DailyOverlayScores;
 }
 
 export interface HistoryDocument {
-  schemaVersion: 2;
+  schemaVersion: 3;
   generatedAt: ISOTimestamp;
   startDate: ISODate;
   endDate: ISODate;
@@ -274,17 +316,45 @@ export interface CowenRoadmapPhase {
   phase: "Accumulation" | "Uptrend" | "Target" | "Bear";
   label: string;
   targetNote?: string;
+  outcomeNote?: string;
 }
 
 export interface BacktestHorizonStats {
   horizonYears: 1 | 2 | 4;
+  /** Number of eligible days in the regime (all-days sample). */
+  dayCount: number;
+  /** Number of declustered, anchor-locked non-overlapping horizon episodes. */
   episodeCount: number;
+  /** Number of declustered episodes whose within-episode median return > 0. */
   winCount: number;
+  /** All-days win rate across eligible days in the regime (0..1). */
   winRate: number;
+  /** Episode-level win rate (winCount / episodeCount, 0..1). */
+  episodeWinRate: number;
+  /** Wilson 90% lower confidence bound from episode winCount / episodeCount (0..1). */
   wilson90Lower: number;
+  /** Primary metric: All-Days Regime Median forward return (%). */
   medianReturnPct: number;
+  /** All-Days P25 forward return (%). */
   p25ReturnPct: number;
+  /** All-Days P75 forward return (%). */
   p75ReturnPct: number;
+  /** Secondary sub-metric: Median across declustered episodes of each episode's within-episode median return (%). */
+  independentEpisodeMedian: number;
+  /** Window-matched Unconditional BTC Base Rate all-days median return (%). */
+  baseRateMedianReturnPct: number;
+  /** Excess return vs matched-window unconditional base rate (medianReturnPct - baseRateMedianReturnPct). */
+  deltaVsBaseRatePct: number;
+  /** True when episodeCount < 5 (UI displays Low Sample badge). */
+  lowSample: boolean;
+}
+
+export interface UnconditionalBaseRateRow {
+  label: string;
+  startDate: ISODate;
+  endDate: ISODate;
+  totalDays: number;
+  horizons: BacktestHorizonStats[];
 }
 
 export interface ZoneBacktestRow {
@@ -298,8 +368,12 @@ export interface ZoneBacktestRow {
 export interface SignalBacktestSummary {
   signalId: SignalId;
   startDate: ISODate;
+  endDate: ISODate;
   valueThresholdScore: number;
+  overheatedThresholdScore: number;
+  baseRateHorizons: BacktestHorizonStats[];
   horizons: BacktestHorizonStats[];
+  overheatedHorizons: BacktestHorizonStats[];
 }
 
 export interface DcaComparisonSummary {
@@ -314,11 +388,40 @@ export interface DcaComparisonSummary {
   dynamicAvgCostUsd: number;
 }
 
+export interface IndependenceStats {
+  sampleCount: number;
+  startDate: ISODate;
+  endDate: ISODate;
+  pc1VariancePct: number;
+  pc12VariancePct: number;
+  pcaNeff: number;
+  meucciMinTorsionEnb: number;
+  factorRiskContributionsPct: Record<string, number>;
+}
+
+export interface ArchitectureIndependenceSummary {
+  factorWeights: {
+    valuationPct: number;
+    macroLiquidityPct: number;
+    derivativesFundingPct: number;
+  };
+  halfLivesDays: {
+    valuation: number;
+    macroLiquidity: number;
+    derivativesFunding: number;
+  };
+  pillars5Levels: IndependenceStats;
+  pillars5Changes30d: IndependenceStats;
+  factorBlocks3Levels: IndependenceStats;
+  factorBlocks3Changes30d: IndependenceStats;
+}
+
 export interface ModelMetadata {
   id: AllModelId;
   name: string;
   shortName: string;
   category: "core" | "overlay";
+  factorBucket?: "valuation" | "macro-liquidity" | "derivatives-funding";
   weight: number;
   summary: string;
   formula: string;
@@ -326,12 +429,14 @@ export interface ModelMetadata {
 }
 
 export interface ModelsDocument {
-  schemaVersion: 2;
+  schemaVersion: 3;
   generatedAt: ISOTimestamp;
   asOfDate: ISODate;
   metadata: ModelMetadata[];
+  independence: ArchitectureIndependenceSummary;
   powerLaw: {
     fullHistory: OlsFitStats;
+    post2013: OlsFitStats | null;
     startYearSensitivity: StartYearSensitivityFit[];
   };
   cycleLows: {
@@ -364,6 +469,7 @@ export interface ModelsDocument {
   projections2027To2040: ProjectionPoint[];
   cowenRoadmap: CowenRoadmapPhase[];
   backtest: {
+    baseRate: UnconditionalBaseRateRow;
     zones: ZoneBacktestRow[];
     signals: SignalBacktestSummary[];
     dcaComparison: DcaComparisonSummary;
@@ -384,6 +490,8 @@ export interface FeedTimestamps {
    */
   gold: ISOTimestamp;
   onchainDaily: ISOTimestamp;
+  macroLiquidity: ISOTimestamp;
+  derivativesFunding: ISOTimestamp;
 }
 
 export interface LiveSignalReading {
@@ -393,6 +501,16 @@ export interface LiveSignalReading {
   stance: SignalStance;
   baseWeight: number;
   effectiveWeight: number;
+  modelValue: number | null;
+  gapPct: number | null;
+  displayReading: string;
+  note?: string;
+}
+
+export interface LiveOverlayReading {
+  id: "cycle-lows" | "log-log-peaks" | "btc-gold";
+  name: string;
+  score: number | null;
   modelValue: number | null;
   gapPct: number | null;
   displayReading: string;
@@ -414,7 +532,7 @@ export interface CyclePhaseState {
 }
 
 export interface LiveDocument {
-  schemaVersion: 2;
+  schemaVersion: 3;
   generatedAt: ISOTimestamp;
   asOf: FeedTimestamps;
   spot: {
@@ -441,6 +559,7 @@ export interface LiveDocument {
     zoneLabel: string;
     newCashPosture: string;
     heldCoinsPosture: string;
+    regimeBreak: RegimeBreakAlert;
     consensus: {
       valueCount: number;
       neutralCount: number;
@@ -450,6 +569,7 @@ export interface LiveDocument {
     };
   };
   signals: LiveSignalReading[];
+  overlays: LiveOverlayReading[];
   cyclePhase: CyclePhaseState;
 }
 
@@ -462,11 +582,10 @@ export interface SummarySignalSnapshot {
   score: number;
   stance: SignalStance;
   gapPct: number | null;
-  goldDriven?: boolean;
 }
 
 export interface SummaryDocument {
-  schemaVersion: 2;
+  schemaVersion: 3;
   generatedAt: ISOTimestamp;
   btcSpotUsd: number;
   change24hPct: number | null;
@@ -478,6 +597,8 @@ export interface SummaryDocument {
   zoneLabel: string;
   newCashPosture: string;
   heldCoinsPosture: string;
+  regimeBreakActive: boolean;
+  regimeBreakCaveat?: string;
   consensusSummary: string;
   signals: SummarySignalSnapshot[];
   asOf: FeedTimestamps;

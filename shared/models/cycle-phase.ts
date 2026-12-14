@@ -95,8 +95,11 @@ export function resolveHalvingCycleInfo(
 }
 
 /**
- * Benjamin Cowen's April 2020 multi-decade macro roadmap milestones.
+ * Benjamin Cowen's Fixed April 2020 Forecast (Unmodified) — non-voting historical context overlay.
+ * Includes transparent realized hit/miss notes so past forecast misses are visible alongside hits.
  */
+export const COWEN_ROADMAP_TITLE = "Fixed April 2020 Forecast (Unmodified)";
+
 export const COWEN_ROADMAP: readonly CowenRoadmapPhase[] = [
   {
     period: "2019–20",
@@ -104,6 +107,7 @@ export const COWEN_ROADMAP: readonly CowenRoadmapPhase[] = [
     endDate: "2020-12-31",
     phase: "Accumulation",
     label: "2019–20 Accumulation",
+    outcomeNote: "Hit: BTC accumulated $3.2k–$12k before breaking out late 2020 (+675%).",
   },
   {
     period: "2021–22",
@@ -111,6 +115,7 @@ export const COWEN_ROADMAP: readonly CowenRoadmapPhase[] = [
     endDate: "2022-12-31",
     phase: "Uptrend",
     label: "2021–22 Uptrend",
+    outcomeNote: "Miss: Peaked Nov 2021 ($67.5k) then crashed in 2022; full 2021–22 window returned -43.8%.",
   },
   {
     period: "2023–24",
@@ -119,6 +124,7 @@ export const COWEN_ROADMAP: readonly CowenRoadmapPhase[] = [
     phase: "Target",
     label: "2023–24 $100k",
     targetNote: "$100k milestone zone",
+    outcomeNote: "Hit: BTC rallied from ~$16.6k to cross $100k in Dec 2024 (+465%).",
   },
   {
     period: "2025–26",
@@ -126,6 +132,7 @@ export const COWEN_ROADMAP: readonly CowenRoadmapPhase[] = [
     endDate: "2026-12-31",
     phase: "Bear",
     label: "2025–26 Bear Market",
+    outcomeNote: "Mixed: New ATH in Oct 2025 ($124.8k) before entering a deep 2026 drawdown.",
   },
   {
     period: "2027–28",

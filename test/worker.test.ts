@@ -34,8 +34,10 @@ import {
   computeRolling24hChangeFromCandles,
   fetchCoinMetricsDailySince,
   fetchCoinbaseSpot,
+  fetchDailyFundingSince,
   fetchKrakenSpot,
   fetchLiveBtcSpot,
+  fetchLiveFundingRate,
   fetchLiveGoldQuote,
   fetchYahooGoldDailySince,
   isFinalizedYahooGoldBar,
@@ -166,12 +168,18 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const summaryRaw = readFileSync(join(dataDir, "summary.json"), "utf8");
     const summary = JSON.parse(summaryRaw) as SummaryDocument;
 
-    assert.equal(history.schemaVersion, 2);
-    assert.equal(models.schemaVersion, 2);
-    assert.equal(live.schemaVersion, 2);
-    assert.equal(summary.schemaVersion, 2);
-    assert.ok(summaryRaw.length < 2048, `Expected compact summary.json, got ${summaryRaw.length}B`);
+    assert.equal(history.schemaVersion, 3);
+    assert.equal(models.schemaVersion, 3);
+    assert.equal(live.schemaVersion, 3);
+    assert.equal(summary.schemaVersion, 3);
+    assert.ok(summaryRaw.length < 3072, `Expected compact summary.json, got ${summaryRaw.length}B`);
     assert.equal(models.projections2027To2040.length, 168);
+    assert.equal(live.signals.length, 5);
+    assert.equal(live.overlays.length, 3);
+    assert.equal(models.metadata.length, 11);
+    const llmsTxt = readFileSync(join(root, "llms.txt"), "utf8");
+    assert.ok(llmsTxt.includes("Schema Version: 3"));
+    assert.ok(llmsTxt.includes("5 Core Voting Pillars"));
   });
 
   test("full live vendor failure exits cleanly without corrupting existing live.json & summary.json", async () => {
@@ -343,7 +351,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(quote.asOf, "2026-12-06T15:30:00.000Z");
   });
 
-  test("mergeDailyRows appends consecutive bars, excludes todayUtc, and enforces 10-day gold fill cap", () => {
+  test("mergeDailyRows appends consecutive bars, excludes todayUtc, merges FRED/funding, and enforces 10-day gold fill cap", () => {
     const base: PersistedDailyRows = {
       btc: [
         {
@@ -363,6 +371,27 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           sourceDate: "2026-12-04",
         },
       ],
+      macro: [
+        {
+          date: "2026-12-04",
+          walclMillions: 6_800_000,
+          wtregenMillions: 750_000,
+          rrpBillions: 100,
+          netLiquidityMillions: 5_950_000,
+          netLiquidityYoYPct: -1.5,
+          nfci: -0.45,
+          walclDate: "2026-12-03",
+          nfciDate: "2026-12-03",
+        },
+      ],
+      funding: [
+        {
+          date: "2026-12-04",
+          annualizedPct: 5.5,
+          sampleHours: 24,
+          source: "deribit",
+        },
+      ],
     };
 
     // 1. Incremental append with todayUtc filter excluding partial in-progress day.
@@ -372,16 +401,32 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       { date: "2026-12-07", priceUsd: 47_000, mvrv: 0.94, realizedPrice: 50_000, blkCnt: 50 }, // todayUtc!
     ];
     const goldMap = new Map<string, number>([["2026-12-05", 3_812.5]]);
+    const fredMaps = {
+      walclByRelease: new Map([["2026-12-05", { obsDate: "2026-12-04", releaseDate: "2026-12-05", value: 6_850_000 }]]),
+      wtregenByRelease: new Map(),
+      rrpByRelease: new Map(),
+      nfciByRelease: new Map([["2026-12-06", { obsDate: "2026-12-01", releaseDate: "2026-12-06", value: -0.40 }]]),
+    };
+    const fundingMap = new Map([
+      ["2026-12-05", { date: "2026-12-05", annualizedPct: 8.2, sampleHours: 24, source: "deribit" as const }],
+      ["2026-12-06", { date: "2026-12-06", annualizedPct: 7.1, sampleHours: 24, source: "kraken-futures" as const }],
+    ]);
 
-    const inc = mergeDailyRows(base, twoDayBars, goldMap, "2026-12-07");
+    const inc = mergeDailyRows(base, twoDayBars, goldMap, "2026-12-07", { fredMaps, fundingMap });
     assert.equal(inc.appendedCount, 2);
     assert.equal(inc.merged.btc.length, 3);
+    assert.equal(inc.merged.macro.length, 3);
+    assert.equal(inc.merged.funding.length, 3);
     assert.equal(inc.merged.btc[1].blockHeight, 925_140);
     assert.equal(inc.merged.btc[2].blockHeight, 925_290);
     assert.equal(inc.merged.gold[1].filled, false);
     assert.equal(inc.merged.gold[1].closeUsd, 3_812.5);
     assert.equal(inc.merged.gold[2].filled, true);
     assert.equal(inc.merged.gold[2].sourceDate, "2026-12-05");
+    assert.equal(inc.merged.macro[1].walclMillions, 6_850_000);
+    assert.equal(inc.merged.macro[2].nfci, -0.4);
+    assert.equal(inc.merged.funding[1].source, "deribit");
+    assert.equal(inc.merged.funding[2].source, "kraken-futures");
 
     // 2. 10-day gold forward-fill cap stops before day 11 without fresh gold.
     const twelveDays = Array.from({ length: 12 }, (_, idx) => ({
@@ -425,6 +470,22 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           closeUsd: 4_123.45,
           filled: false,
           sourceDate: extraDate,
+        },
+      ],
+      macro: [
+        ...seed.macro,
+        {
+          ...seed.macro[seed.macro.length - 1],
+          date: extraDate,
+        },
+      ],
+      funding: [
+        ...seed.funding,
+        {
+          date: extraDate,
+          annualizedPct: 4.5,
+          sampleHours: 24,
+          source: "deribit",
         },
       ],
     };
@@ -855,7 +916,7 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(isValidDailySnapshot(badMvrv), false);
 
     const badCross = structuredClone(validSnap);
-    badCross.btcGoldLastDownCross = { date: "2026-11-01" };
+    badCross.btcGoldLastCross = { date: "2026-11-01" };
     assert.equal(isValidDailySnapshot(badCross), false);
 
     const badTail = structuredClone(validSnap);
@@ -867,20 +928,20 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(isValidDailySnapshot(badPrevClose), false);
 
     const badPriorCross = structuredClone(validSnap);
-    badPriorCross.btcGoldPriorLastDownCross = { date: "2026-11-01" };
+    badPriorCross.btcGoldPriorLastCross = { date: "2026-11-01" };
     assert.equal(isValidDailySnapshot(badPriorCross), false);
 
     const badPriorPrevClose = structuredClone(validSnap);
     badPriorPrevClose.btcGoldPriorPrevClose = { date: "2026-12-03", btcPrice: 45_000 };
     assert.equal(isValidDailySnapshot(badPriorPrevClose), false);
 
-    const badLatestResidual = structuredClone(validSnap);
-    badLatestResidual.latestPowerLawResidual = "corrupt";
-    assert.equal(isValidDailySnapshot(badLatestResidual), false);
+    const badResidualHist = structuredClone(validSnap);
+    badResidualHist.powerLawResidualHistory = { values: "corrupt", halfLifeDays: 1096 };
+    assert.equal(isValidDailySnapshot(badResidualHist), false);
 
-    const badLatestMayer = structuredClone(validSnap);
-    badLatestMayer.latestMayerMultiple = -1;
-    assert.equal(isValidDailySnapshot(badLatestMayer), false);
+    const badLatestMacro = structuredClone(validSnap);
+    (badLatestMacro.latestMacro as Record<string, unknown>).nfci = "corrupt";
+    assert.equal(isValidDailySnapshot(badLatestMacro), false);
 
     // Gold tie-breaking on same sourceDate: live quote after 21:00Z is kept on GOLD_QUOTE_URL outage (with goldStale=true).
     const postCloseGoldFetch: typeof fetch = async (input) => {
@@ -1176,6 +1237,22 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
           closeUsd: seed.gold[seed.gold.length - 1].closeUsd,
           filled: true,
           sourceDate: seed.gold[seed.gold.length - 1].sourceDate, // Friday 2026-12-11
+        },
+      ],
+      macro: [
+        ...seed.macro,
+        {
+          ...seed.macro[seed.macro.length - 1],
+          date: extraDate,
+        },
+      ],
+      funding: [
+        ...seed.funding,
+        {
+          date: extraDate,
+          annualizedPct: 3.25,
+          sampleHours: 24,
+          source: "deribit",
         },
       ],
     };
@@ -1513,5 +1590,64 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(liveAfterBackfill.gold.sourceDate, "2026-12-14");
     assert.equal(liveAfterBackfill.gold.priceUsd, 3799.25);
     assert.equal(liveAfterBackfill.gold.filled, true); // 2026-12-14 !== 2026-12-15
+  });
+
+  test("Deribit funding outage fails over cleanly to Kraken Futures PF_XBTUSD with identical annualized clamping", async () => {
+    const calledUrls: string[] = [];
+    const fetchMock: typeof fetch = async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes("deribit.com")) {
+        return new Response("deribit unavailable", { status: 503 });
+      }
+      if (url.includes("futures.kraken.com/derivatives/api/v4/historicalfundingrates")) {
+        const rates = Array.from({ length: 11 }, (_, h) => ({
+          timestamp: `2026-12-13T${String(h).padStart(2, "0")}:00:00.000Z`,
+          relativeFundingRate: 0.00001,
+        }));
+        // Extreme 12th-hour spike must clamp to +0.000625/hr (547.5%/yr)
+        rates.push({
+          timestamp: "2026-12-13T11:00:00.000Z",
+          relativeFundingRate: 0.05,
+        });
+        return jsonResponse({ rates });
+      }
+      if (url.includes("futures.kraken.com/derivatives/api/v3/tickers")) {
+        return jsonResponse({
+          tickers: [
+            {
+              symbol: "PF_XBTUSD",
+              fundingRate: 0.00001 * 50_000,
+              markPrice: 50_000,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const dailyMap = await fetchDailyFundingSince("2026-12-13", "2026-12-13", {
+      fetchImpl: fetchMock,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+    });
+    const bar = dailyMap.get("2026-12-13");
+    assert.ok(bar);
+    assert.equal(bar.source, "kraken-futures");
+    assert.equal(bar.sampleHours, 12);
+    const expectedAnnualized = ((11 * 0.00001 + 0.000625) / 12) * 24 * 365 * 100;
+    assert.ok(Math.abs(bar.annualizedPct - expectedAnnualized) < 1e-2);
+
+    const liveRate = await fetchLiveFundingRate({
+      fetchImpl: fetchMock,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      nowIso: "2026-12-14T12:00:00.000Z",
+    });
+    assert.ok(liveRate);
+    assert.equal(liveRate.source, "kraken-futures");
+    assert.ok(Math.abs(liveRate.annualizedPct - 8.76) < 1e-2);
+    assert.ok(calledUrls.some((u) => u.includes("deribit.com")));
+    assert.ok(calledUrls.some((u) => u.includes("futures.kraken.com")));
   });
 });

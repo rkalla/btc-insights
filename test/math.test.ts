@@ -5,10 +5,15 @@ import {
   SortedSeries,
   addDays,
   clamp,
+  computeEwmaPercentileSeries,
+  computeIndependenceStats,
+  computeMeucciMinTorsionEnb,
   daysSinceGenesis,
   decimalYear,
   diffDays,
+  ewmaPercentileFromHistory,
   fitOls,
+  jacobiEigenSymmetric,
   median,
   percentileFromSorted,
   quantile,
@@ -120,5 +125,84 @@ describe("shared/math.ts numerical primitives", () => {
 
     assert.equal(wilsonLowerBound(0, 0), 0);
     assert.ok(wilsonLowerBound(10, 10) > 0.75 && wilsonLowerBound(10, 10) < 1);
+  });
+
+  test("computeEwmaPercentileSeries and ewmaPercentileFromHistory are strictly causal and match on same-day and next-day parity", () => {
+    const raw = [10, 20, 30, 40, 50, 45, 35, 25, 15, 55];
+    const halfLife = 5;
+    const { scores: pcts, history } = computeEwmaPercentileSeries(raw, halfLife);
+    assert.equal(pcts.length, raw.length);
+    for (const p of pcts) {
+      assert.ok(p !== null && p >= 0 && p <= 100);
+    }
+
+    // Prefix invariance: truncating after index 5 must not alter indices 0..5.
+    const { scores: prefix } = computeEwmaPercentileSeries(raw.slice(0, 6), halfLife);
+    for (let i = 0; i < 6; i += 1) {
+      assert.equal(prefix[i], pcts[i]);
+    }
+
+    // Same-day replacement with unchanged last value reproduces the last EWMA percentile bit-for-bit.
+    const sameDay = ewmaPercentileFromHistory(history, raw[raw.length - 1], {
+      replaceLast: true,
+    });
+    assert.ok(sameDay !== null && Math.abs(sameDay - pcts[pcts.length - 1]!) < 1e-12);
+
+    // Next-day virtual evaluation matches appending directly to the series.
+    const nextVal = 38;
+    const { scores: appended } = computeEwmaPercentileSeries([...raw, nextVal], halfLife);
+    const virtualNext = ewmaPercentileFromHistory(history, nextVal, {
+      replaceLast: false,
+      deltaDays: 1,
+    });
+    assert.ok(virtualNext !== null && Math.abs(virtualNext - appended[appended.length - 1]!) < 1e-12);
+  });
+
+  test("jacobiEigenSymmetric, computeMeucciMinTorsionEnb, and computeIndependenceStats recover exact theoretical limits", () => {
+    // 1. Identity covariance (3 uncorrelated factors with equal weights) -> ENB = 3.0, PCA N_eff = 3.0.
+    const I3 = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ];
+    const eigI = jacobiEigenSymmetric(I3);
+    for (const v of eigI.values) {
+      assert.ok(Math.abs(v - 1) < 1e-10);
+    }
+    const meucciEq = computeMeucciMinTorsionEnb(I3, [1 / 3, 1 / 3, 1 / 3]);
+    assert.ok(Math.abs(meucciEq.enb - 3) < 1e-6, `Expected ENB=3, got ${meucciEq.enb}`);
+    assert.equal(meucciEq.riskContributions.length, 3);
+    for (const share of meucciEq.riskContributions) {
+      assert.ok(Math.abs(share - 1 / 3) < 1e-6);
+    }
+
+    // 2. Correlated 2-factor matrix with known eigenvalues (1+rho, 1-rho)
+    const rho = 0.6;
+    const corr2 = [
+      [1, rho],
+      [rho, 1],
+    ];
+    const eig2 = jacobiEigenSymmetric(corr2);
+    const sortedEig2 = [...eig2.values].sort((a, b) => b - a);
+    assert.ok(Math.abs(sortedEig2[0] - 1.6) < 1e-10);
+    assert.ok(Math.abs(sortedEig2[1] - 0.4) < 1e-10);
+
+    // 3. computeIndependenceStats on 3 orthogonal series gives PC1 ≈ 33.3% and PCA N_eff ≈ 3.0.
+    const n = 200;
+    const obs = Array.from({ length: n }, (_, i) => [
+      Math.sin((2 * Math.PI * i) / 50),
+      Math.cos((2 * Math.PI * i) / 50),
+      Math.sin((2 * Math.PI * i) / 25),
+    ]);
+    const stats = computeIndependenceStats(
+      obs,
+      ["a", "b", "c"],
+      [1 / 3, 1 / 3, 1 / 3],
+      "2020-01-01",
+      "2020-07-18",
+    );
+    assert.ok(stats.pcaNeff > 2.9 && stats.pcaNeff <= 3.01);
+    assert.ok(stats.pc1VariancePct < 36);
+    assert.ok(stats.meucciMinTorsionEnb > 2.9 && stats.meucciMinTorsionEnb <= 3.01);
   });
 });

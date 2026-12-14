@@ -1,7 +1,7 @@
 import { addDays, clamp, decimalYear, diffDays } from "../math.ts";
 import { evaluateCycleLowsFloor } from "./cycle-lows.ts";
 import { evaluateLogLogPeak } from "./log-log-peaks.ts";
-import { evaluatePowerLaw } from "./power-law.ts";
+import { evaluateBlendedPowerLaw } from "./power-law.ts";
 import type {
   BtcDailySeedRow,
   ISODate,
@@ -170,6 +170,7 @@ export function buildProjections2027To2040(params: {
   latestDate: ISODate;
   latestBlockHeight: number;
   powerLawFit: OlsFitStats;
+  powerLawPost2013Fit?: OlsFitStats | null;
   cycleLowsBlockFit: OlsFitStats;
   logLogPeakFit: OlsFitStats;
   troughMultiplier: number;
@@ -185,7 +186,11 @@ export function buildProjections2027To2040(params: {
         params.latestBlockHeight + daysDelta * 144,
       );
 
-      const powerLawFair = evaluatePowerLaw(params.powerLawFit, date);
+      const powerLawFair = evaluateBlendedPowerLaw(
+        params.powerLawFit,
+        params.powerLawPost2013Fit ?? null,
+        date,
+      );
       const cycleLowsFloor = evaluateCycleLowsFloor(
         params.cycleLowsBlockFit,
         blockHeightEstimate,

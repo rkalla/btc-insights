@@ -724,9 +724,11 @@ export function VolatilityLab({
               className="text-xs"
               style={{ color: "var(--text-muted)" }}
             >
-              Annualized 365-day realized volatility vs. 3 forward decay models
-              and traditional asset-class analogues (NVDA/TSLA → QQQ → S&amp;P
-              500 / Gold).
+              Annualized 365-day realized volatility vs. 3{" "}
+              <strong>hardcoded parametric reference decay formulas</strong>{" "}
+              (anchored to ~50% in 2026 — illustrative reference curves, not live
+              OLS fits) and traditional asset-class analogues (NVDA/TSLA → QQQ →
+              S&amp;P 500 / Gold).
             </p>
           </div>
 

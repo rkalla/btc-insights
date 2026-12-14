@@ -1,8 +1,15 @@
-import { SortedSeries, clamp, percentileFromSorted } from "../math.ts";
+import {
+  clamp,
+  computeEwmaPercentileSeries,
+  ewmaPercentileFromHistory,
+  type EwmaPercentileHistory,
+} from "../math.ts";
 import type { BtcDailySeedRow } from "../types.ts";
+import { VALUATION_EWMA_HALF_LIFE_DAYS } from "./power-law.ts";
 
 export const SMA_200D_WINDOW = 200;
 export const SMA_200W_WINDOW = 1400;
+export const SMA_200W_EWMA_WARMUP_DAYS = 30;
 
 export interface TechnicalPointResult {
   sma200d: number | null;
@@ -14,79 +21,74 @@ export interface TechnicalPointResult {
 
 export interface TechnicalSeriesOutput {
   points: TechnicalPointResult[];
-  sortedMayerHistory: number[];
-  sortedSma200wHistory: number[];
+  sma200wHistory: EwmaPercentileHistory;
 }
 
 /**
- * Walk-forward 200-Week SMA & Mayer Multiple (200-Day SMA) evaluator.
- * Zero look-ahead: percentiles at day t rank ratios strictly against days <= t.
+ * Strictly causal walk-forward 200-Week SMA macro floor evaluator (v3).
+ * Removes the inverted 200D Mayer blend from composite voting while retaining
+ * `sma200d` and `mayerMultiple` as non-voting chart/telemetry metadata.
+ * Scores `Price / SMA_1400d` via causal EWMA-weighted empirical percentile (HL = 3.0Y).
  */
 export function computeTechnicalSeries(
   rows: readonly Pick<BtcDailySeedRow, "priceUsd">[],
+  options: { halfLifeDays?: number; minValidCount?: number } = {},
 ): TechnicalSeriesOutput {
-  const points: TechnicalPointResult[] = [];
-  const mayerSeries = new SortedSeries();
-  const sma200wSeries = new SortedSeries();
+  const halfLifeDays = options.halfLifeDays ?? VALUATION_EWMA_HALF_LIFE_DAYS;
+  const minValidCount = options.minValidCount ?? SMA_200W_EWMA_WARMUP_DAYS;
+
+  const sma200dVals = new Array<number | null>(rows.length).fill(null);
+  const sma200wVals = new Array<number | null>(rows.length).fill(null);
+  const mayerVals = new Array<number | null>(rows.length).fill(null);
+  const sma200wRatios = new Array<number | null>(rows.length).fill(null);
 
   for (let i = 0; i < rows.length; i += 1) {
     const price = rows[i].priceUsd;
 
     // Exact direct window sums eliminate cumulative IEEE-754 drift across ~6,000 days
     // and guarantee bit-exact parity with scoreLiveTechnical.
-    let sma200d: number | null = null;
     if (i >= SMA_200D_WINDOW - 1) {
       let sum200d = 0;
       for (let j = i - SMA_200D_WINDOW + 1; j <= i; j += 1) {
         sum200d += rows[j].priceUsd;
       }
-      sma200d = sum200d / SMA_200D_WINDOW;
+      const sma200d = sum200d / SMA_200D_WINDOW;
+      sma200dVals[i] = sma200d;
+      mayerVals[i] = sma200d > 0 ? price / sma200d : null;
     }
 
-    let sma200w: number | null = null;
     if (i >= SMA_200W_WINDOW - 1) {
       let sum200w = 0;
       for (let j = i - SMA_200W_WINDOW + 1; j <= i; j += 1) {
         sum200w += rows[j].priceUsd;
       }
-      sma200w = sum200w / SMA_200W_WINDOW;
+      const sma200w = sum200w / SMA_200W_WINDOW;
+      sma200wVals[i] = sma200w;
+      sma200wRatios[i] = sma200w > 0 ? price / sma200w : null;
     }
+  }
 
-    const mayerMultiple = sma200d !== null && sma200d > 0 ? price / sma200d : null;
-    const sma200wRatio = sma200w !== null && sma200w > 0 ? price / sma200w : null;
+  const { scores, history: sma200wHistory } = computeEwmaPercentileSeries(
+    sma200wRatios,
+    halfLifeDays,
+    minValidCount,
+  );
 
-    let mayerPct: number | null = null;
-    if (mayerMultiple !== null) {
-      mayerSeries.insert(mayerMultiple);
-      mayerPct = mayerSeries.percentileRank(mayerMultiple);
-    }
-
-    let sma200wPct: number | null = null;
-    if (sma200wRatio !== null) {
-      sma200wSeries.insert(sma200wRatio);
-      sma200wPct = sma200wSeries.percentileRank(sma200wRatio);
-    }
-
-    let score: number | null = null;
-    if (sma200wPct !== null && mayerPct !== null) {
-      score = clamp(0.5 * sma200wPct + 0.5 * mayerPct, 0, 100);
-    } else if (mayerPct !== null) {
-      score = clamp(mayerPct, 0, 100);
-    }
-
-    points.push({
-      sma200d,
-      sma200w,
-      mayerMultiple,
-      sma200wRatio,
-      score,
-    });
+  const points: TechnicalPointResult[] = new Array(rows.length);
+  for (let i = 0; i < rows.length; i += 1) {
+    const s = scores[i];
+    points[i] = {
+      sma200d: sma200dVals[i],
+      sma200w: sma200wVals[i],
+      mayerMultiple: mayerVals[i],
+      sma200wRatio: sma200wRatios[i],
+      score: s !== null ? clamp(s, 0, 100) : null,
+    };
   }
 
   return {
     points,
-    sortedMayerHistory: [...mayerSeries.values()],
-    sortedSma200wHistory: [...sma200wSeries.values()],
+    sma200wHistory,
   };
 }
 
@@ -94,12 +96,11 @@ export function scoreLiveTechnical(
   liveSpot: number,
   tail200dPrices: readonly number[],
   tail200wPrices: readonly number[],
-  sortedMayerHistory: readonly number[],
-  sortedSma200wHistory: readonly number[],
+  sma200wHistory: EwmaPercentileHistory,
   options: {
     replaceLast?: boolean;
-    replacedMayer?: number | null;
-    replacedSma200wRatio?: number | null;
+    deltaDays?: number;
+    minValidCount?: number;
   } = {},
 ): TechnicalPointResult {
   // When liveDate <= snapshot.asOfDate (replaceLast: true), drop the final daily close
@@ -111,7 +112,6 @@ export function scoreLiveTechnical(
     ? tail200wPrices.slice(0, -1)
     : tail200wPrices;
 
-  // Form rolling N-day windows by taking the most recent (N - 1) prior daily closes and appending liveSpot.
   const window200d =
     base200d.length >= SMA_200D_WINDOW - 1
       ? [...base200d.slice(-(SMA_200D_WINDOW - 1)), liveSpot]
@@ -132,42 +132,20 @@ export function scoreLiveTechnical(
   const mayerMultiple = sma200d !== null && sma200d > 0 ? liveSpot / sma200d : null;
   const sma200wRatio = sma200w !== null && sma200w > 0 ? liveSpot / sma200w : null;
 
-  const includeValue = !options.replaceLast;
-  const mayerPct =
-    mayerMultiple !== null
-      ? percentileFromSorted(sortedMayerHistory, mayerMultiple, {
-          includeValue,
-          ...(options.replaceLast &&
-          options.replacedMayer !== null &&
-          options.replacedMayer !== undefined
-            ? { replaceValue: options.replacedMayer }
-            : {}),
-        })
-      : null;
-  const sma200wPct =
+  const score =
     sma200wRatio !== null
-      ? percentileFromSorted(sortedSma200wHistory, sma200wRatio, {
-          includeValue,
-          ...(options.replaceLast &&
-          options.replacedSma200wRatio !== null &&
-          options.replacedSma200wRatio !== undefined
-            ? { replaceValue: options.replacedSma200wRatio }
-            : {}),
+      ? ewmaPercentileFromHistory(sma200wHistory, sma200wRatio, {
+          replaceLast: options.replaceLast,
+          deltaDays: options.deltaDays,
+          minValidCount: options.minValidCount ?? SMA_200W_EWMA_WARMUP_DAYS,
         })
       : null;
-
-  let score: number | null = null;
-  if (sma200wPct !== null && mayerPct !== null) {
-    score = clamp(0.5 * sma200wPct + 0.5 * mayerPct, 0, 100);
-  } else if (mayerPct !== null) {
-    score = clamp(mayerPct, 0, 100);
-  }
 
   return {
     sma200d,
     sma200w,
     mayerMultiple,
     sma200wRatio,
-    score,
+    score: score !== null ? clamp(score, 0, 100) : null,
   };
 }

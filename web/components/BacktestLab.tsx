@@ -10,6 +10,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   DYNAMIC_DCA_MULTIPLIERS,
+  computeCompositeZoneAndBaseRateBacktests,
   simulateDcaEquityCurve,
   type DcaSimulationResult,
 } from "../../shared/backtest.ts";
@@ -20,14 +21,15 @@ import {
   getCompositeZone,
 } from "../../shared/composite.ts";
 import { clamp, parseUtcDateMs, roundTo } from "../../shared/math.ts";
-import { computeBtcGoldSeries } from "../../shared/models/btc-gold.ts";
 import {
   COMPOSITE_ZONES,
   CORE_SIGNAL_WEIGHTS,
+  type BacktestHorizonStats,
   type DailySignalScores,
   type HistoryDocument,
   type ISODate,
   type LiveDocument,
+  type ModelsDocument,
   type SignalId,
 } from "../../shared/types.ts";
 import {
@@ -61,6 +63,7 @@ export type BacktestChartMode = "btc" | "usd";
 
 export interface BacktestLabProps {
   history: HistoryDocument;
+  models?: ModelsDocument;
   live: LiveDocument;
   theme: ThemeMode;
   customWeights: SignalWeightsMap;
@@ -86,22 +89,16 @@ export function computeLiveCustomComposite(
 ): { score: number; zoneLabel: string; zoneTone: ReturnType<typeof getCompositeZone>["tone"] } {
   const scores: DailySignalScores = {
     "power-law": 50,
-    "cycle-lows": null,
-    "log-log-peaks": null,
     "onchain-mvrv": null,
     "technical-sma": null,
-    "btc-gold": null,
+    "macro-liquidity": null,
+    "derivatives-funding": null,
   };
-  let goldDriven = false;
   for (const s of live.signals) {
     scores[s.id] = s.score;
-    if (s.id === "btc-gold" && s.goldDriven) {
-      goldDriven = true;
-    }
   }
   const result = computeCompositeScore(scores, {
     weights: customWeights,
-    goldDriven,
   });
   return {
     score: roundTo(result.score, 1),
@@ -267,6 +264,7 @@ function formatBtcAmount(btc: number): string {
 
 export function BacktestLab({
   history,
+  models,
   live,
   theme,
   customWeights,
@@ -294,26 +292,15 @@ export function BacktestLab({
     }
   }, [history.endDate]);
 
-  const liveGoldDriven = useMemo(
-    () => Boolean(live.signals.find((s) => s.id === "btc-gold")?.goldDriven),
-    [live.signals],
-  );
-
-  // Compute historical Gold-Move Guard flags once per history load so custom weights
-  // reproduce the worker's exact 50% dampening behavior on gold-driven weeks.
-  const goldDrivenByDate = useMemo(() => {
-    const series = computeBtcGoldSeries(
-      history.rows.map((r) => ({ date: r.date, priceUsd: r.price })),
-      history.rows.map((r) => ({ date: r.date, closeUsd: r.gold })),
-    );
-    const map = new Map<ISODate, boolean>();
-    for (let i = 0; i < history.rows.length; i += 1) {
-      if (series.points[i]?.goldDriven) {
-        map.set(history.rows[i].date, true);
-      }
+  const zoneBacktestData = useMemo(() => {
+    if (models?.backtest?.baseRate && models.backtest.zones.length === 5) {
+      return {
+        baseRate: models.backtest.baseRate,
+        zones: models.backtest.zones,
+      };
     }
-    return map;
-  }, [history.rows]);
+    return computeCompositeZoneAndBaseRateBacktests(history.rows);
+  }, [history.rows, models]);
 
   const activeStartDate: ISODate = useMemo(() => {
     if (windowId === "custom") return customStart;
@@ -344,7 +331,6 @@ export function BacktestLab({
       endDate: activeEndDate,
       weeklyUsd,
       weights: customWeights,
-      goldDrivenByDate,
     });
     const t1 = typeof performance !== "undefined" ? performance.now() : 0;
     return {
@@ -357,7 +343,6 @@ export function BacktestLab({
     activeEndDate,
     weeklyUsd,
     customWeights,
-    goldDrivenByDate,
   ]);
 
   const liveCustomComposite = useMemo(
@@ -972,15 +957,6 @@ export function BacktestLab({
                         raw {sliderPct}% (def {defaultPct}%)
                       </span>
                     </div>
-                    {id === "btc-gold" && liveGoldDriven && enabled ? (
-                      <div
-                        className="font-mono-tabular text-[10px]"
-                        style={{ color: "var(--tone-amber)" }}
-                      >
-                        Gold-Move Guard active: live &amp; gold-driven weeks
-                        dampen weight 50%.
-                      </div>
-                    ) : null}
                   </div>
                 );
               })}
@@ -1017,6 +993,225 @@ export function BacktestLab({
               <span>Default: {live.composite.score.toFixed(1)}</span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* 5-Quintile Composite Regime Backtest vs Window-Matched Unconditional BTC Base Rate */}
+      <div
+        className="btc-inset space-y-2.5 rounded-xl p-4"
+        data-testid="zone-backtest-table"
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3
+              className="text-sm font-semibold tracking-tight"
+              style={{ color: "var(--text-primary)" }}
+            >
+              5-Quintile Regime Returns vs. Unconditional BTC Base Rate (
+              {zoneBacktestData.baseRate.startDate.slice(0, 4)}–Present)
+            </h3>
+            <p
+              className="text-xs"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Primary metric: All-Days Regime Medians with explicit Δ vs Base
+              Rate over the exact right-censored domain. Secondary sub-metric:
+              anchor-locked independent episode count (epN), Wilson 90% floor
+              (W90), and within-episode median (epMed).
+            </p>
+          </div>
+          <span
+            className="font-mono-tabular text-[11px]"
+            style={{ color: "var(--text-dim)" }}
+          >
+            {zoneBacktestData.baseRate.totalDays.toLocaleString("en-US")}{" "}
+            eligible days
+          </span>
+        </div>
+
+        <div
+          className="overflow-x-auto"
+          tabIndex={0}
+          role="region"
+          aria-label="5-Quintile Composite Zone Backtest vs Unconditional Base Rate"
+        >
+          <table className="font-mono-tabular w-full min-w-[680px] border-collapse text-xs">
+            <thead>
+              <tr
+                className="border-b text-left text-[11px]"
+                style={{
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <th scope="col" className="py-2 pr-3 font-semibold">
+                  Quintile Zone
+                </th>
+                <th scope="col" className="px-2 py-2 font-semibold">
+                  Share
+                </th>
+                <th scope="col" className="px-2 py-2 font-semibold">
+                  1Y Med · Δ vs Base
+                </th>
+                <th scope="col" className="px-2 py-2 font-semibold">
+                  2Y Med · Δ vs Base
+                </th>
+                <th scope="col" className="pl-2 py-2 font-semibold">
+                  4Y Med · Δ vs Base
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                className="border-b"
+                style={{
+                  borderColor: "var(--border-strong)",
+                  backgroundColor: "var(--bg-surface)",
+                }}
+                data-testid="zone-backtest-base-rate"
+              >
+                <th
+                  scope="row"
+                  className="py-2.5 pr-3 text-left font-semibold whitespace-nowrap"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Unconditional BTC Base Rate
+                  <div
+                    className="text-[10px] font-normal"
+                    style={{ color: "var(--text-dim)" }}
+                  >
+                    Buy any day ({zoneBacktestData.baseRate.startDate.slice(0, 4)}
+                    –{zoneBacktestData.baseRate.endDate.slice(0, 4)})
+                  </div>
+                </th>
+                <td className="px-2 py-2.5 whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                  100%
+                </td>
+                {zoneBacktestData.baseRate.horizons.map((h: BacktestHorizonStats) => (
+                  <td key={h.horizonYears} className="px-2 py-2.5 whitespace-nowrap">
+                    <div className="font-bold" style={{ color: "var(--text-primary)" }}>
+                      {h.dayCount > 0
+                        ? `${Math.round(h.medianReturnPct) > 0 ? "+" : ""}${Math.round(h.medianReturnPct).toLocaleString("en-US")}%`
+                        : "—"}
+                    </div>
+                    <div
+                      className="text-[10px]"
+                      style={{ color: "var(--text-dim)" }}
+                      title={`All-days win rate ${Math.round(h.winRate * 100)}% (${h.dayCount}d) · Independent episode median ${Math.round(h.independentEpisodeMedian)}%`}
+                    >
+                      epN={h.episodeCount} · W90 {Math.round(h.wilson90Lower * 100)}% · epMed{" "}
+                      {Math.round(h.independentEpisodeMedian) > 0 ? "+" : ""}
+                      {Math.round(h.independentEpisodeMedian)}%
+                    </div>
+                  </td>
+                ))}
+              </tr>
+
+              {zoneBacktestData.zones.map((z) => {
+                const spec = COMPOSITE_ZONES.find((c) => c.id === z.zoneId);
+                const zColor = spec ? getZoneColorVar(spec.tone) : "var(--text-primary)";
+                return (
+                  <tr
+                    key={z.zoneId}
+                    className="border-b last:border-b-0"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                    data-testid={`zone-backtest-row-${z.zoneId}`}
+                  >
+                    <th
+                      scope="row"
+                      className="py-2 pr-3 text-left font-semibold whitespace-nowrap"
+                      style={{ color: zColor }}
+                    >
+                      {z.label}
+                      {spec ? (
+                        <span
+                          className="ml-1.5 text-[10px] font-normal"
+                          style={{ color: "var(--text-dim)" }}
+                        >
+                          ({spec.minScore}–{spec.maxScore})
+                        </span>
+                      ) : null}
+                    </th>
+                    <td
+                      className="px-2 py-2 whitespace-nowrap"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {z.sharePct.toFixed(1)}%
+                      <span
+                        className="block text-[10px]"
+                        style={{ color: "var(--text-dim)" }}
+                      >
+                        {z.daysInZone}d
+                      </span>
+                    </td>
+                    {z.horizons.map((h) => {
+                      const med = Math.round(h.medianReturnPct);
+                      const delta = Math.round(h.deltaVsBaseRatePct);
+                      const epMed = Math.round(h.independentEpisodeMedian);
+                      return (
+                        <td
+                          key={h.horizonYears}
+                          className="px-2 py-2 whitespace-nowrap"
+                        >
+                          <div className="flex items-baseline gap-1.5">
+                            <span
+                              className="font-bold"
+                              style={{
+                                color:
+                                  h.dayCount === 0
+                                    ? "var(--text-dim)"
+                                    : med >= 0
+                                      ? "var(--text-primary)"
+                                      : "var(--tone-rose)",
+                              }}
+                            >
+                              {h.dayCount > 0
+                                ? `${med > 0 ? "+" : ""}${med.toLocaleString("en-US")}%`
+                                : "—"}
+                            </span>
+                            {h.dayCount > 0 ? (
+                              <span
+                                className="text-[10px] font-semibold"
+                                style={{
+                                  color:
+                                    delta >= 0
+                                      ? "var(--tone-emerald)"
+                                      : "var(--tone-rose)",
+                                }}
+                              >
+                                ({delta > 0 ? "+" : ""}
+                                {delta.toLocaleString("en-US")}pp)
+                              </span>
+                            ) : null}
+                          </div>
+                          <div
+                            className="text-[10px]"
+                            style={{ color: "var(--text-dim)" }}
+                            title={`All-days win rate ${Math.round(h.winRate * 100)}% (${h.dayCount}d) · Independent episode median ${epMed > 0 ? "+" : ""}${epMed}% (epN=${h.episodeCount}, epWins=${h.winCount})`}
+                          >
+                            epN={h.episodeCount} · W90 {Math.round(h.wilson90Lower * 100)}% · epMed{" "}
+                            {epMed > 0 ? "+" : ""}
+                            {epMed}%
+                            {h.lowSample && h.dayCount > 0 ? (
+                              <span
+                                className="ml-1 rounded px-1 py-0.25 text-[9px] font-semibold uppercase"
+                                style={{
+                                  backgroundColor: "var(--tone-amber-soft)",
+                                  color: "var(--tone-amber)",
+                                }}
+                              >
+                                Low Sample
+                              </span>
+                            ) : null}
+                          </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
     </section>

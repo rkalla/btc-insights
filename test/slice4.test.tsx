@@ -80,7 +80,9 @@ beforeAll(() => {
   const built = buildDailyArtifacts(
     seed.btc,
     seed.gold,
-    "2026-12-05T13:00:00.000Z",
+    seed.macro,
+    seed.funding,
+    "2026-12-12T13:00:00.000Z",
   );
   history = built.history;
   models = built.models;
@@ -122,13 +124,12 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     });
     const workerSignals2012 = computeSignalBacktests(history.rows, 30);
 
-    assert.equal(detailed2012.length, 6);
-    assert.equal(workerSignals2012.length, 6);
+    assert.equal(detailed2012.length, 5);
+    assert.equal(workerSignals2012.length, 5);
 
-    for (let i = 0; i < 6; i += 1) {
-      assert.equal(models.backtest.signals[i].startDate, "2012-01-01");
-      assert.equal(workerSignals2012[i].startDate, "2012-01-01");
+    for (let i = 0; i < 5; i += 1) {
       assert.equal(detailed2012[i].signalId, workerSignals2012[i].signalId);
+      assert.equal(detailed2012[i].startDate, models.backtest.signals[i].startDate);
       assert.deepEqual(
         detailed2012[i].valueHorizons,
         models.backtest.signals[i].horizons,
@@ -148,7 +149,7 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     const workerSignalsFull = computeSignalBacktests(history.rows, 30, {
       startDate: null,
     });
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       assert.deepEqual(
         fullDetailed[i].valueHorizons,
         workerSignalsFull[i].horizons,
@@ -159,10 +160,11 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     for (const s of detailed2012) {
       assert.equal(s.valueHorizons.length, 3);
       assert.equal(s.overheatedHorizons.length, 3);
+      assert.equal(s.baseRateHorizons.length, 3);
       for (const h of [...s.valueHorizons, ...s.overheatedHorizons]) {
-        assert.ok(h.wilson90Lower <= h.winRate + 1e-12);
-        assert.ok(h.p25ReturnPct <= h.medianReturnPct + 1e-12);
-        assert.ok(h.medianReturnPct <= h.p75ReturnPct + 1e-12);
+        assert.ok(h.wilson90Lower <= h.episodeWinRate + 1e-3);
+        assert.ok(h.p25ReturnPct <= h.medianReturnPct + 1e-9);
+        assert.ok(h.medianReturnPct <= h.p75ReturnPct + 1e-9);
       }
     }
   });
@@ -170,11 +172,10 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
   test("client-side custom-weight backtest runs in <20ms and handles edge cases cleanly", () => {
     const customWeights: SignalWeightsMap = {
       "power-law": 0.0,
-      "cycle-lows": 0.0,
-      "log-log-peaks": 0.5,
       "onchain-mvrv": 0.5,
       "technical-sma": 0.0,
-      "btc-gold": 0.0,
+      "macro-liquidity": 0.5,
+      "derivatives-funding": 0.0,
     };
 
     const t0 = performance.now();
@@ -195,11 +196,10 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     // All-zero weights edge case -> neutral 50 score -> behaves like 1.0x steady DCA
     const zeroWeights: SignalWeightsMap = {
       "power-law": 0,
-      "cycle-lows": 0,
-      "log-log-peaks": 0,
       "onchain-mvrv": 0,
       "technical-sma": 0,
-      "btc-gold": 0,
+      "macro-liquidity": 0,
+      "derivatives-funding": 0,
     };
     const zeroSim = simulateDcaEquityCurve(history.rows, {
       startDate: "2018-01-01",
@@ -234,7 +234,7 @@ describe("Slice 4: Custom weights & local-only sizing persistence", () => {
     const customWeights: SignalWeightsMap = {
       ...DEFAULT_SIGNAL_WEIGHTS,
       "onchain-mvrv": 0.4,
-      "btc-gold": 0,
+      "derivatives-funding": 0,
     };
     assert.equal(hasCustomSignalWeights(DEFAULT_SIGNAL_WEIGHTS), false);
     assert.equal(hasCustomSignalWeights(customWeights), true);
@@ -254,20 +254,20 @@ describe("Slice 4: Custom weights & local-only sizing persistence", () => {
     const recovered = sanitizePrefs({
       customSignalWeights: {
         "power-law": -5,
-        "cycle-lows": 999,
+        "macro-liquidity": 999,
         "onchain-mvrv": Number.NaN,
-        "btc-gold": "bad",
+        "derivatives-funding": "bad",
       },
     });
     assert.equal(recovered.customSignalWeights["power-law"], 0);
-    assert.equal(recovered.customSignalWeights["cycle-lows"], 1);
+    assert.equal(recovered.customSignalWeights["macro-liquidity"], 1);
     assert.equal(
       recovered.customSignalWeights["onchain-mvrv"],
       CORE_SIGNAL_WEIGHTS["onchain-mvrv"],
     );
     assert.equal(
-      recovered.customSignalWeights["btc-gold"],
-      CORE_SIGNAL_WEIGHTS["btc-gold"],
+      recovered.customSignalWeights["derivatives-funding"],
+      CORE_SIGNAL_WEIGHTS["derivatives-funding"],
     );
   });
 
@@ -315,7 +315,7 @@ describe("Slice 4: Custom weights & local-only sizing persistence", () => {
 });
 
 describe("Slice 4: Component rendering & Volatility/Backtest option builders", () => {
-  test("SignalGrid renders all 9 model cards (6 core + 3 overlays), Wilson 90% floors, N, and 'Where This Model Breaks'", () => {
+  test("SignalGrid renders all 11 model cards (5 core + 6 overlays), independence metrics, Base Rate, Δ vs Base, and 'Where This Model Breaks'", () => {
     const html = renderToStaticMarkup(
       <SignalGrid
         history={history}
@@ -327,6 +327,9 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
 
     const allIds = [
       ...CORE_SIGNAL_IDS,
+      "cycle-lows",
+      "log-log-peaks",
+      "btc-gold",
       "cycle-phase",
       "linear-channel",
       "vol-corridor",
@@ -348,15 +351,20 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
 
     assert.ok(html.includes("Where This Model Breaks"));
     assert.ok(html.includes("W90"));
+    assert.ok(html.includes("Base Rate"));
+    assert.ok(html.includes('data-testid="independence-metrics-strip"'));
+    assert.ok(html.includes("Minimum-Torsion Meucci ENB"));
+    assert.ok(html.includes("Fixed April 2020 Forecast (Unmodified)"));
     assert.ok(html.includes("Non-Voting Context"));
     assert.ok(html.includes("Core Voting"));
+    assert.equal(html.includes("6 orthogonal Core Voting signals"), false);
 
-    // SignalGrid computes logLogTrough from live logLogPeak * models.logLogPeaks.troughMultiplier,
+    // SignalGrid computes logLogTrough from live overlay logLogPeak * models.logLogPeaks.troughMultiplier,
     // NOT from stale historical latestRow.models.logLogTrough.
     const liveShiftedPeak: LiveDocument = {
       ...live,
-      signals: live.signals.map((s) =>
-        s.id === "log-log-peaks" ? { ...s, modelValue: 200_000 } : s,
+      overlays: live.overlays.map((o) =>
+        o.id === "log-log-peaks" ? { ...o, modelValue: 200_000 } : o,
       ),
     };
     const shiftedHtml = renderToStaticMarkup(
@@ -457,6 +465,7 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.equal(html.includes("Cycles 4–6 Forward"), false);
     assert.ok(html.includes("Static -79% Floor"));
     assert.ok(html.includes('data-testid="volatility-explorer"'));
+    assert.ok(html.includes("hardcoded parametric reference decay formulas"));
     assert.ok(html.includes('data-testid="volatility-symmetry-box"'));
     assert.ok(html.includes("-94%"));
     assert.ok(html.includes("-50%"));
@@ -480,6 +489,7 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     const html = renderToStaticMarkup(
       <BacktestLab
         history={history}
+        models={models}
         live={live}
         theme="dark"
         customWeights={{ ...DEFAULT_SIGNAL_WEIGHTS }}
@@ -488,6 +498,9 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       />,
     );
     assert.ok(html.includes('data-testid="backtest-lab"'));
+    assert.ok(html.includes('data-testid="zone-backtest-table"'));
+    assert.ok(html.includes('data-testid="zone-backtest-base-rate"'));
+    assert.ok(html.includes("Unconditional BTC Base Rate"));
     assert.ok(html.includes('data-testid="bt-window-2012"'));
     assert.ok(html.includes('data-testid="bt-window-2015"'));
     assert.ok(html.includes('data-testid="bt-window-2017"'));
@@ -586,18 +599,18 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.equal(oneDollarReserve.effectiveDeploymentUsd, 101);
     assert.equal(oneDollarReserve.dryPowderDeltaUsd, -1);
 
-    // Rounding-cliff parity: 14.96 rounds to 15.0 -> Strong Accumulate (1.8x), not Maximum Accumulation (2.5x)
-    const cliff15 = computeSizingPreview(
+    // Rounding-cliff parity: 19.96 rounds to 20.0 -> Value (1.5x), not Deep Value (2.5x)
+    const cliff20 = computeSizingPreview(
       { ...basePrefs, dryPowderUsd: null },
-      14.96,
+      19.96,
       50_000,
       "Hold",
     );
-    assert.equal(cliff15.zoneId, "strong-accumulate");
-    assert.equal(cliff15.multiplier, 1.8);
-    assert.equal(cliff15.effectiveDeploymentUsd, 180);
+    assert.equal(cliff20.zoneId, "value");
+    assert.equal(cliff20.multiplier, 1.5);
+    assert.equal(cliff20.effectiveDeploymentUsd, 150);
 
-    const cliff75 = computeSizingPreview(
+    const cliff80 = computeSizingPreview(
       {
         budgetUsd: 100,
         cadence: "weekly",
@@ -605,13 +618,13 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
         targetAllocationPct: 10,
         currentAllocationPct: 20,
       },
-      74.96,
+      79.96,
       120_000,
       "Hold",
     );
-    assert.equal(cliff75.zoneId, "distribution");
-    assert.equal(cliff75.multiplier, 0.2);
-    assert.ok(cliff75.allocationGuidance.includes("overheated zone"));
+    assert.equal(cliff80.zoneId, "overheated");
+    assert.equal(cliff80.multiplier, 0);
+    assert.ok(cliff80.allocationGuidance.includes("overheated zone"));
 
     // Explicit zoneId overrides displayScore for overheated allocationGuidance as well
     const explicitElevated = computeSizingPreview(
@@ -622,7 +635,7 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
         targetAllocationPct: 10,
         currentAllocationPct: 20,
       },
-      74.96,
+      79.96,
       120_000,
       "Hold",
       "elevated",

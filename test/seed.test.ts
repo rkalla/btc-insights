@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "vitest";
-import type { BtcDailySeedRow, GoldDailySeedRow } from "../shared/types.ts";
+import type {
+  BtcDailySeedRow,
+  FundingDailySeedRow,
+  GoldDailySeedRow,
+  MacroDailySeedRow,
+} from "../shared/types.ts";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const seedDir = resolve(rootDir, "data", "seed");
@@ -23,10 +28,16 @@ describe("2010-2026 BTC & Gold seed dataset", () => {
   const goldRows = JSON.parse(
     readFileSync(resolve(seedDir, "gold-daily.json"), "utf8"),
   ) as GoldDailySeedRow[];
+  const macroRows = JSON.parse(
+    readFileSync(resolve(seedDir, "macro-daily.json"), "utf8"),
+  ) as MacroDailySeedRow[];
+  const fundingRows = JSON.parse(
+    readFileSync(resolve(seedDir, "funding-daily.json"), "utf8"),
+  ) as FundingDailySeedRow[];
 
-  test("SHA256SUMS matches data/seed/btc-daily.json and gold-daily.json", () => {
+  test("SHA256SUMS matches all 4 data/seed/*.json files", () => {
     const lines = shaFile.trim().split("\n");
-    assert.equal(lines.length, 2);
+    assert.equal(lines.length, 4);
 
     for (const line of lines) {
       const match = /^([a-f0-9]{64})\s+(.+)$/.exec(line.trim());
@@ -125,5 +136,23 @@ describe("2010-2026 BTC & Gold seed dataset", () => {
         );
       }
     }
+  });
+
+  test("macro-daily.json and funding-daily.json align 1:1 with btc-daily.json with valid values", () => {
+    assert.equal(macroRows.length, btcRows.length);
+    assert.equal(fundingRows.length, btcRows.length);
+    let fundingValid = 0;
+    for (let i = 0; i < btcRows.length; i += 1) {
+      assert.equal(macroRows[i].date, btcRows[i].date);
+      assert.equal(fundingRows[i].date, btcRows[i].date);
+      assert.ok(Number.isFinite(macroRows[i].netLiquidityMillions));
+      assert.ok(macroRows[i].netLiquidityYoYPct !== null);
+      assert.ok(Number.isFinite(macroRows[i].nfci));
+      if (fundingRows[i].annualizedPct !== null) {
+        assert.ok(Number.isFinite(fundingRows[i].annualizedPct));
+        fundingValid += 1;
+      }
+    }
+    assert.ok(fundingValid >= 2700);
   });
 });

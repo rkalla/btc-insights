@@ -96,7 +96,7 @@ export function computeSizingPreview(
       allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${zone.newCashPosture}`;
     } else if (allocationGapPct > 0.5) {
       allocationGuidance =
-        zone.minScore >= 75
+        zone.minScore >= 80
           ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${zone.heldCoinsPosture}`
           : `Over target by +${allocationGapPct.toFixed(1)} pp, but macro zone is ${zone.label} — ${heldCoinsPosture}`;
     } else {
@@ -664,8 +664,8 @@ export function PersonalDrawer({
                 </div>
               </div>
 
-              {/* Full 7-Zone Schedule Preview */}
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-7">
+              {/* Full 5-Zone Quintile Schedule Preview */}
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
                 {COMPOSITE_ZONES.map((z) => {
                   const mult = DYNAMIC_DCA_MULTIPLIERS[z.id];
                   const isCurrent = z.id === activeZone.id;

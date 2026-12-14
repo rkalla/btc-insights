@@ -24,14 +24,14 @@ export interface MarketDataState {
 export function isValidHistoryDocument(doc: unknown): doc is HistoryDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<HistoryDocument>;
-  return d.schemaVersion === 2 && Array.isArray(d.rows) && d.rows.length > 0;
+  return d.schemaVersion === 3 && Array.isArray(d.rows) && d.rows.length > 0;
 }
 
 export function isValidModelsDocument(doc: unknown): doc is ModelsDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<ModelsDocument>;
   return (
-    d.schemaVersion === 2 &&
+    d.schemaVersion === 3 &&
     Array.isArray(d.projections2027To2040) &&
     Array.isArray(d.cowenRoadmap)
   );
@@ -41,7 +41,7 @@ export function isValidLiveDocument(doc: unknown): doc is LiveDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<LiveDocument>;
   return (
-    d.schemaVersion === 2 &&
+    d.schemaVersion === 3 &&
     typeof d.spot?.priceUsd === "number" &&
     typeof d.composite?.score === "number" &&
     Array.isArray(d.signals)
