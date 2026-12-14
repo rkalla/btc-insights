@@ -800,6 +800,19 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.ok(html.includes('data-testid="bt-window-2021"'));
     assert.ok(html.includes('data-testid="bt-window-1y"'));
     assert.ok(html.includes('data-testid="bt-window-custom"'));
+    const windowOrder = Array.from(
+      html.matchAll(/data-testid="(bt-window-[^"]+)"/g),
+      (m) => m[1],
+    );
+    assert.deepEqual(windowOrder, [
+      "bt-window-2012",
+      "bt-window-2015",
+      "bt-window-2017",
+      "bt-window-2018",
+      "bt-window-2021",
+      "bt-window-1y",
+      "bt-window-custom",
+    ]);
     assert.ok(html.includes('data-testid="weight-preset-default"'));
     assert.ok(html.includes('data-testid="weight-preset-onchain"'));
     assert.ok(html.includes('data-testid="weight-preset-trend"'));
