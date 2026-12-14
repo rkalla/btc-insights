@@ -3,11 +3,13 @@ import { describe, test } from "vitest";
 import {
   CHART_PRESETS,
   DEFAULT_PREFS,
+  DEFAULT_SIGNAL_WEIGHTS,
   OVERLAY_KEYS,
   PREFS_STORAGE_KEY,
   applyPreset,
   buildShareableUrl,
   clearPrefsStorage,
+  hasCustomSignalWeights,
   isCustomized,
   isOverlaySoloed,
   loadPrefsFromStorage,
@@ -15,6 +17,7 @@ import {
   resolveInitialPrefs,
   resolveTimeRangeDates,
   sanitizePrefs,
+  sanitizeSignalWeights,
   savePrefsToStorage,
   serializePrefsToHash,
   soloOverlay,
@@ -22,6 +25,7 @@ import {
   updatePrefs,
   type StorageLike,
 } from "../web/lib/prefs.ts";
+import { normalizeSignalWeights } from "../shared/composite.ts";
 import {
   HISTORY_FEED_URL,
   LIVE_FEED_URL,
@@ -300,6 +304,94 @@ describe("web/lib/prefs.ts persistence, presets & URL hash serialization", () =>
     const rMid = resolveTimeRangeDates("2017-2035", "2026-12-04");
     assert.equal(rMid.dateFrom, "2017-01-01");
     assert.equal(rMid.dateTo, "2035-12-31");
+  });
+
+  test("W8: hasCustomSignalWeights & normalizeSignalWeights treat proportional scaling as default and zero/custom weights as custom", () => {
+    assert.equal(hasCustomSignalWeights(DEFAULT_SIGNAL_WEIGHTS), false);
+    assert.equal(
+      hasCustomSignalWeights({
+        "power-law": 0.4,
+        "onchain-mvrv": 0.4,
+        "technical-sma": 0.4,
+        "macro-liquidity": 0.4,
+        "derivatives-funding": 0.4,
+      }),
+      false,
+    );
+    assert.equal(
+      hasCustomSignalWeights({
+        "power-law": 1,
+        "onchain-mvrv": 1,
+        "technical-sma": 1,
+        "macro-liquidity": 1,
+        "derivatives-funding": 1,
+      }),
+      false,
+    );
+
+    // All-zero weights must be treated as custom (not silently default)
+    const allZero = {
+      "power-law": 0,
+      "onchain-mvrv": 0,
+      "technical-sma": 0,
+      "macro-liquidity": 0,
+      "derivatives-funding": 0,
+    };
+    assert.equal(normalizeSignalWeights(allZero), null);
+    assert.equal(hasCustomSignalWeights(allZero), true);
+
+    // Genuinely custom and invalid weights return true
+    assert.equal(
+      hasCustomSignalWeights({
+        "power-law": 0.3,
+        "onchain-mvrv": 0.5,
+        "technical-sma": 0.1,
+        "macro-liquidity": 0.05,
+        "derivatives-funding": 0.05,
+      }),
+      true,
+    );
+    assert.equal(
+      hasCustomSignalWeights({
+        "power-law": -0.2,
+        "onchain-mvrv": 0.2,
+        "technical-sma": 0.2,
+        "macro-liquidity": 0.2,
+        "derivatives-funding": 0.2,
+      }),
+      true,
+    );
+    assert.equal(
+      hasCustomSignalWeights({
+        "power-law": Number.NaN,
+        "onchain-mvrv": 0.2,
+        "technical-sma": 0.2,
+        "macro-liquidity": 0.2,
+        "derivatives-funding": 0.2,
+      }),
+      true,
+    );
+
+    const normalized = normalizeSignalWeights({
+      "power-law": 0.3,
+      "onchain-mvrv": 0.5,
+      "technical-sma": 0.1,
+      "macro-liquidity": 0.05,
+      "derivatives-funding": 0.05,
+    });
+    assert.deepEqual(normalized, {
+      "power-law": 0.3,
+      "onchain-mvrv": 0.5,
+      "technical-sma": 0.1,
+      "macro-liquidity": 0.05,
+      "derivatives-funding": 0.05,
+    });
+
+    // Legacy v2 signal weights safely fall back to v3 defaults
+    assert.deepEqual(
+      sanitizeSignalWeights({ "power-law": 0.5, "btc-gold": 0.5 }),
+      DEFAULT_SIGNAL_WEIGHTS,
+    );
   });
 });
 

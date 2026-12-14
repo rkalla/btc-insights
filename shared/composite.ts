@@ -28,6 +28,31 @@ export const CORE_SIGNAL_IDS: readonly SignalId[] = [
   "derivatives-funding",
 ] as const;
 
+export const DEFAULT_WEIGHT_TOLERANCE = 1e-4;
+
+/**
+ * Normalizes a 5-pillar weight map across `CORE_SIGNAL_IDS` so weights sum to 1.0.
+ * Returns `null` if any pillar weight is non-finite or `< 0`, or if the total sum `<= 0`.
+ */
+export function normalizeSignalWeights(
+  weights: Readonly<Record<SignalId, number>>,
+): Record<SignalId, number> | null {
+  let sum = 0;
+  for (const id of CORE_SIGNAL_IDS) {
+    const val = weights[id];
+    if (typeof val !== "number" || !Number.isFinite(val) || val < 0) return null;
+    sum += val;
+  }
+  if (!Number.isFinite(sum) || sum <= 0) return null;
+  return {
+    "power-law": weights["power-law"] / sum,
+    "onchain-mvrv": weights["onchain-mvrv"] / sum,
+    "technical-sma": weights["technical-sma"] / sum,
+    "macro-liquidity": weights["macro-liquidity"] / sum,
+    "derivatives-funding": weights["derivatives-funding"] / sum,
+  };
+}
+
 export const OVERLAY_MODEL_IDS: readonly OverlayId[] = [
   "cycle-lows",
   "log-log-peaks",
@@ -338,7 +363,11 @@ export function computeCompositeScore(
     const val = scores[id];
     if (val === null || !Number.isFinite(val)) continue;
 
-    const w = Math.max(0, baseWeights[id] ?? 0);
+    const rawWeight = baseWeights[id];
+    const w =
+      typeof rawWeight === "number" && Number.isFinite(rawWeight)
+        ? Math.max(0, rawWeight)
+        : 0;
     rawActiveWeights[id] = w;
     weightSum += w;
 
@@ -359,7 +388,7 @@ export function computeCompositeScore(
   };
 
   let composite = 50;
-  if (weightSum > 0) {
+  if (Number.isFinite(weightSum) && weightSum > 0) {
     composite = 0;
     for (const id of CORE_SIGNAL_IDS) {
       const val = scores[id];

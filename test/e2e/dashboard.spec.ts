@@ -289,6 +289,13 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
 
     // 5. Backtest Simulator updates dynamically on custom weights & displays 5-Quintile vs Base Rate table
     await expect(page.getByTestId("backtest-lab")).toBeVisible();
+    await expect(page.getByTestId("bt-chart-mode-usd")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("bt-takeaway-banner")).toBeVisible();
+    await expect(page.getByTestId("bt-kpi-cash-reserve")).toBeVisible();
+    await expect(page.getByTestId("bt-rolling-win-rate")).toBeVisible();
     await expect(page.getByTestId("zone-backtest-table")).toBeVisible();
     const initialNormPowerLaw = await page
       .getByTestId("weight-norm-power-law")
@@ -482,6 +489,10 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(page.getByTestId("signal-details-cycle-lows")).toBeVisible();
     await page.getByTestId("personal-drawer-toggle").click();
     await expect(page.getByTestId("personal-drawer")).toBeVisible();
+    await expect(page.getByTestId("custom-weights-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
 
     const dashboardOverflow = await page.evaluate(
       () =>

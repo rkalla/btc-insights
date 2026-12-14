@@ -78,6 +78,12 @@ function DashboardSkeleton() {
   );
 }
 
+export interface SizingSyncRequest {
+  id: number;
+  weeklyUsd: number;
+  activateCustomScore: boolean;
+}
+
 export function App() {
   const [prefs, setPrefs] = useState<UserPrefs>(() => {
     const hash = typeof window !== "undefined" ? window.location.hash : "";
@@ -87,6 +93,9 @@ export function App() {
     useState<ChartOverlayKey | null>(null);
   const [activeSpotlightModel, setActiveSpotlightModel] =
     useState<AllModelId | null>(null);
+  const [simulatorWeeklyUsd, setSimulatorWeeklyUsd] = useState<number>(100);
+  const [sizingSyncRequest, setSizingSyncRequest] =
+    useState<SizingSyncRequest | null>(null);
 
   const { history, models, live, loading, error, pollError, isRefreshing, refresh } =
     useMarketData();
@@ -148,6 +157,19 @@ export function App() {
   const scrollToMasterChart = useCallback(() => {
     if (typeof document === "undefined") return;
     const el = document.getElementById("master-chart");
+    if (!el || typeof el.scrollIntoView !== "function") return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({
+      behavior: reduced ? "auto" : "smooth",
+      block: "start",
+    });
+  }, []);
+
+  const scrollToPersonalDrawer = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const el = document.getElementById("personal-drawer");
     if (!el || typeof el.scrollIntoView !== "function") return;
     const reduced =
       typeof window !== "undefined" &&
@@ -274,6 +296,37 @@ export function App() {
     return computeLiveCustomComposite(live, prefs.customSignalWeights).score;
   }, [live, prefs.customSignalWeights]);
 
+  const handleChangeSimulatorWeeklyUsd = useCallback(
+    (nextWeeklyUsd: number) => {
+      if (!Number.isFinite(nextWeeklyUsd)) return;
+      const clamped = Math.min(100_000, Math.max(1, Math.round(nextWeeklyUsd)));
+      setSimulatorWeeklyUsd(clamped);
+    },
+    [],
+  );
+
+  const handleUseInSizingCalculator = useCallback(
+    ({
+      weeklyUsd,
+      useCustomScore,
+    }: {
+      weeklyUsd: number;
+      useCustomScore: boolean;
+    }) => {
+      const sanitizedWeeklyUsd = Number.isFinite(weeklyUsd)
+        ? Math.min(100_000, Math.max(1, Math.round(weeklyUsd)))
+        : 100;
+      handleChangeSimulatorWeeklyUsd(sanitizedWeeklyUsd);
+      setSizingSyncRequest((prev) => ({
+        id: (prev?.id ?? 0) + 1,
+        weeklyUsd: sanitizedWeeklyUsd,
+        activateCustomScore: useCustomScore,
+      }));
+      scrollToPersonalDrawer();
+    },
+    [handleChangeSimulatorWeeklyUsd, scrollToPersonalDrawer],
+  );
+
   return (
     <div
       className="min-h-screen"
@@ -380,10 +433,16 @@ export function App() {
               customWeights={prefs.customSignalWeights}
               onChangeCustomWeights={handleChangeCustomWeights}
               onResetCustomWeights={handleResetCustomWeights}
+              weeklyUsd={simulatorWeeklyUsd}
+              onChangeWeeklyUsd={handleChangeSimulatorWeeklyUsd}
+              onUseInSizingCalculator={handleUseInSizingCalculator}
             />
             <PersonalDrawer
               live={live}
               customCompositeScore={customCompositeScore}
+              simulatorWeeklyUsd={simulatorWeeklyUsd}
+              onSyncSimulatorWeeklyUsd={handleChangeSimulatorWeeklyUsd}
+              externalSyncRequest={sizingSyncRequest}
             />
           </>
         ) : null}

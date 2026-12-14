@@ -1,7 +1,9 @@
 import {
   CORE_SIGNAL_IDS,
+  DEFAULT_WEIGHT_TOLERANCE,
   computeCompositeScore,
   getCompositeZone,
+  normalizeSignalWeights,
 } from "./composite.ts";
 import { quantile, roundTo, wilsonLowerBound } from "./math.ts";
 import {
@@ -449,6 +451,23 @@ export function computeSignalBacktests(
   }));
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoDate(value: unknown): value is ISODate {
+  if (typeof value !== "string" || !ISO_DATE_RE.test(value)) return false;
+  const ms = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return false;
+  return new Date(ms).toISOString().slice(0, 10) === value;
+}
+
+function sanitizeWeeklyUsd(raw: number | undefined): number {
+  return raw !== undefined && Number.isFinite(raw) && raw > 0 ? raw : 100;
+}
+
+function sanitizeStartingCashReserveUsd(raw: number | undefined): number {
+  return raw !== undefined && Number.isFinite(raw) && raw >= 0 ? raw : 0;
+}
+
 /**
  * Zero-look-ahead equal-capital comparison between Steady Weekly DCA ($weeklyUsd/week)
  * and Causal Signal-Weighted Dry-Powder DCA.
@@ -457,17 +476,28 @@ export function simulateDcaComparison(
   rows: readonly HistoryDailyRow[],
   options: {
     startDate?: string;
+    endDate?: ISODate;
     weeklyUsd?: number;
+    startingCashReserveUsd?: number;
     multipliers?: Readonly<Record<CompositeZoneId, number>>;
   } = {},
 ): DcaComparisonSummary {
   const defaultStart =
     rows.some((r) => r.date >= "2018-01-01") ? "2018-01-01" : rows[0]?.date ?? "";
   const startDate = options.startDate ?? defaultStart;
-  const weeklyUsd = options.weeklyUsd ?? 100;
+  const endDate = options.endDate;
+  const weeklyUsd = sanitizeWeeklyUsd(options.weeklyUsd);
+  const startingCashReserveUsd = sanitizeStartingCashReserveUsd(
+    options.startingCashReserveUsd,
+  );
   const multipliers = options.multipliers ?? DYNAMIC_DCA_MULTIPLIERS;
 
-  const eligible = rows.filter((r) => r.date >= startDate && r.price > 0);
+  const eligible = rows.filter(
+    (r) =>
+      r.date >= startDate &&
+      (!endDate || r.date <= endDate) &&
+      r.price > 0,
+  );
   const weeklyRows: HistoryDailyRow[] = [];
   for (let i = 0; i < eligible.length; i += 7) {
     weeklyRows.push(eligible[i]);
@@ -476,7 +506,7 @@ export function simulateDcaComparison(
   if (weeklyRows.length === 0) {
     return {
       startDate,
-      endDate: startDate,
+      endDate: endDate ?? startDate,
       weeks: 0,
       totalInvestedUsd: 0,
       steadyDcaBtc: 0,
@@ -488,15 +518,16 @@ export function simulateDcaComparison(
   }
 
   const weeks = weeklyRows.length;
-  const totalInvestedUsd = weeks * weeklyUsd;
+  const totalInvestedUsd = weeks * weeklyUsd + startingCashReserveUsd;
 
   let steadyDcaBtc = 0;
-  let cashReserve = 0;
+  let cashReserve = startingCashReserveUsd;
   let dynamicAccumulatedBtc = 0;
 
   for (let i = 0; i < weeks; i += 1) {
     const row = weeklyRows[i];
-    steadyDcaBtc += weeklyUsd / row.price;
+    const steadyInflow = i === 0 ? weeklyUsd + startingCashReserveUsd : weeklyUsd;
+    steadyDcaBtc += steadyInflow / row.price;
 
     const zone = getCompositeZone(row.compositeScore);
     const targetSpend = weeklyUsd * multipliers[zone.id];
@@ -506,7 +537,9 @@ export function simulateDcaComparison(
     dynamicAccumulatedBtc += actualSpend / row.price;
   }
 
-  const finalPrice = weeklyRows[weeks - 1].price;
+  const lastEligible = eligible[eligible.length - 1];
+  const finalDate = lastEligible.date;
+  const finalPrice = lastEligible.price;
   const dynamicDcaBtc = dynamicAccumulatedBtc + cashReserve / finalPrice;
 
   const btcAlphaPct =
@@ -518,7 +551,7 @@ export function simulateDcaComparison(
 
   return {
     startDate: weeklyRows[0].date,
-    endDate: weeklyRows[weeklyRows.length - 1].date,
+    endDate: finalDate,
     weeks,
     totalInvestedUsd,
     steadyDcaBtc,
@@ -564,9 +597,16 @@ export interface DcaSimulationResult {
   summary: DcaComparisonSummary;
   steadyFinalValueUsd: number;
   dynamicFinalValueUsd: number;
+  steadyProfitUsd: number;
+  dynamicProfitUsd: number;
+  steadyRoiPct: number;
+  dynamicRoiPct: number;
   steadyMaxDrawdownPct: number;
   dynamicMaxDrawdownPct: number;
+  actualDynamicBtc: number;
   unspentCashUsd: number;
+  startingCashReserveUsd: number;
+  weeksConstrainedByZeroCash: number;
   points: DcaEquityPoint[];
 }
 
@@ -574,10 +614,12 @@ export function areDefaultSignalWeights(
   weights: Readonly<Record<SignalId, number>> | null | undefined,
 ): boolean {
   if (!weights) return true;
+  const norm = normalizeSignalWeights(weights);
+  if (!norm) return false;
   for (const id of CORE_SIGNAL_IDS) {
-    const val = weights[id];
-    if (!Number.isFinite(val)) return false;
-    if (Math.abs(val - CORE_SIGNAL_WEIGHTS[id]) > 1e-9) return false;
+    if (Math.abs(norm[id] - CORE_SIGNAL_WEIGHTS[id]) > DEFAULT_WEIGHT_TOLERANCE) {
+      return false;
+    }
   }
   return true;
 }
@@ -593,20 +635,24 @@ export function simulateDcaEquityCurve(
     startDate?: ISODate;
     endDate?: ISODate;
     weeklyUsd?: number;
+    startingCashReserveUsd?: number;
     multipliers?: Readonly<Record<CompositeZoneId, number>>;
     weights?: Readonly<Record<SignalId, number>>;
+    liveSpot?: {
+      date: ISODate;
+      priceUsd: number;
+      compositeScore?: number;
+    } | null;
   } = {},
 ): DcaSimulationResult {
   const defaultStart =
     rows.some((r) => r.date >= "2018-01-01") ? "2018-01-01" : rows[0]?.date ?? "";
   const startDate = options.startDate ?? defaultStart;
   const endDate = options.endDate;
-  const weeklyUsd =
-    options.weeklyUsd !== undefined &&
-    Number.isFinite(options.weeklyUsd) &&
-    options.weeklyUsd > 0
-      ? options.weeklyUsd
-      : 100;
+  const weeklyUsd = sanitizeWeeklyUsd(options.weeklyUsd);
+  const startingCashReserveUsd = sanitizeStartingCashReserveUsd(
+    options.startingCashReserveUsd,
+  );
   const multipliers = options.multipliers ?? DYNAMIC_DCA_MULTIPLIERS;
   const useCustomWeights =
     options.weights !== undefined && !areDefaultSignalWeights(options.weights);
@@ -637,33 +683,63 @@ export function simulateDcaEquityCurve(
       },
       steadyFinalValueUsd: 0,
       dynamicFinalValueUsd: 0,
+      steadyProfitUsd: 0,
+      dynamicProfitUsd: 0,
+      steadyRoiPct: 0,
+      dynamicRoiPct: 0,
       steadyMaxDrawdownPct: 0,
       dynamicMaxDrawdownPct: 0,
+      actualDynamicBtc: 0,
       unspentCashUsd: 0,
+      startingCashReserveUsd: 0,
+      weeksConstrainedByZeroCash: 0,
       points: [],
     };
   }
 
   const weeks = weeklyRows.length;
-  const totalInvestedUsd = weeks * weeklyUsd;
+  const totalInvestedUsd = weeks * weeklyUsd + startingCashReserveUsd;
+
+  const lastEligible = eligible[eligible.length - 1];
+  const lastWeekly = weeklyRows[weeks - 1];
+  const liveSpot = options.liveSpot;
+  const hasValidLiveSpot =
+    liveSpot !== null &&
+    liveSpot !== undefined &&
+    isValidIsoDate(liveSpot.date) &&
+    Number.isFinite(liveSpot.priceUsd) &&
+    liveSpot.priceUsd > 0 &&
+    liveSpot.date >= lastEligible.date;
+
+  const finalDate = hasValidLiveSpot ? liveSpot.date : lastEligible.date;
+  const finalPrice = hasValidLiveSpot ? liveSpot.priceUsd : lastEligible.price;
+  const isSameDayLiveReval =
+    finalDate === lastWeekly.date && finalPrice !== lastWeekly.price;
 
   let steadyDcaBtc = 0;
-  let cashReserve = 0;
+  let cashReserve = startingCashReserveUsd;
   let dynamicAccumulatedBtc = 0;
-  let steadyPeakValueUsd = 0;
-  let dynamicPeakValueUsd = 0;
+  let weeksConstrainedByZeroCash = 0;
+
+  let steadyNav = 1;
+  let dynamicNav = 1;
+  let steadyPeakNav = 1;
+  let dynamicPeakNav = 1;
   let steadyMaxDrawdownPct = 0;
   let dynamicMaxDrawdownPct = 0;
+  let prevSteadyVal = 0;
+  let prevDynamicVal = 0;
 
   const points: DcaEquityPoint[] = new Array(weeks);
 
   for (let i = 0; i < weeks; i += 1) {
     const row = weeklyRows[i];
-    const investedSoFar = (i + 1) * weeklyUsd;
+    const investedSoFar = (i + 1) * weeklyUsd + startingCashReserveUsd;
 
-    steadyDcaBtc += weeklyUsd / row.price;
+    const steadyInflow = i === 0 ? weeklyUsd + startingCashReserveUsd : weeklyUsd;
+    steadyDcaBtc += steadyInflow / row.price;
 
-    const score = useCustomWeights
+    let score = useCustomWeights
       ? computeCompositeScore(row.signalScores, {
           weights: options.weights,
         }).score
@@ -672,41 +748,85 @@ export function simulateDcaEquityCurve(
     const targetSpend = weeklyUsd * multipliers[zone.id];
     cashReserve += weeklyUsd;
     const actualSpend = Math.min(cashReserve, targetSpend);
+    if (actualSpend + 1e-9 < targetSpend) {
+      weeksConstrainedByZeroCash += 1;
+    }
     cashReserve -= actualSpend;
     dynamicAccumulatedBtc += actualSpend / row.price;
 
-    const steadyValueUsd = steadyDcaBtc * row.price;
-    const dynamicValueUsd = dynamicAccumulatedBtc * row.price + cashReserve;
-    const dynamicEffectiveBtc = dynamicAccumulatedBtc + cashReserve / row.price;
+    let steadyValueUsd = steadyDcaBtc * row.price;
+    let dynamicValueUsd = dynamicAccumulatedBtc * row.price + cashReserve;
 
-    if (steadyValueUsd > steadyPeakValueUsd) {
-      steadyPeakValueUsd = steadyValueUsd;
+    if (i === 0) {
+      steadyNav = 1;
+      dynamicNav = 1;
+    } else {
+      if (prevSteadyVal > 0) {
+        steadyNav = Math.max(
+          0,
+          steadyNav * ((steadyValueUsd - weeklyUsd) / prevSteadyVal),
+        );
+      }
+      if (prevDynamicVal > 0) {
+        dynamicNav = Math.max(
+          0,
+          dynamicNav * ((dynamicValueUsd - weeklyUsd) / prevDynamicVal),
+        );
+      }
     }
-    if (dynamicValueUsd > dynamicPeakValueUsd) {
-      dynamicPeakValueUsd = dynamicValueUsd;
+
+    let pointPrice = row.price;
+    let pointZoneId = zone.id;
+
+    if (i === weeks - 1 && isSameDayLiveReval) {
+      const vCloseSteady = steadyValueUsd;
+      const vCloseDynamic = dynamicValueUsd;
+      const vLiveSteady = steadyDcaBtc * finalPrice;
+      const vLiveDynamic = dynamicAccumulatedBtc * finalPrice + cashReserve;
+
+      if (vCloseSteady > 0) {
+        steadyNav = Math.max(0, steadyNav * (vLiveSteady / vCloseSteady));
+      }
+      if (vCloseDynamic > 0) {
+        dynamicNav = Math.max(0, dynamicNav * (vLiveDynamic / vCloseDynamic));
+      }
+
+      steadyValueUsd = vLiveSteady;
+      dynamicValueUsd = vLiveDynamic;
+      pointPrice = finalPrice;
+      if (
+        hasValidLiveSpot &&
+        liveSpot.compositeScore !== undefined &&
+        Number.isFinite(liveSpot.compositeScore)
+      ) {
+        score = liveSpot.compositeScore;
+        pointZoneId = getCompositeZone(score).id;
+      }
     }
+
+    steadyPeakNav = Math.max(steadyPeakNav, steadyNav);
+    dynamicPeakNav = Math.max(dynamicPeakNav, dynamicNav);
 
     const steadyDrawdownPct =
-      steadyPeakValueUsd > 0
-        ? ((steadyValueUsd / steadyPeakValueUsd) - 1) * 100
-        : 0;
+      steadyPeakNav > 0 ? Math.min(0, ((steadyNav / steadyPeakNav) - 1) * 100) : 0;
     const dynamicDrawdownPct =
-      dynamicPeakValueUsd > 0
-        ? ((dynamicValueUsd / dynamicPeakValueUsd) - 1) * 100
+      dynamicPeakNav > 0
+        ? Math.min(0, ((dynamicNav / dynamicPeakNav) - 1) * 100)
         : 0;
 
-    if (steadyDrawdownPct < steadyMaxDrawdownPct) {
-      steadyMaxDrawdownPct = steadyDrawdownPct;
-    }
-    if (dynamicDrawdownPct < dynamicMaxDrawdownPct) {
-      dynamicMaxDrawdownPct = dynamicDrawdownPct;
-    }
+    steadyMaxDrawdownPct = Math.min(steadyMaxDrawdownPct, steadyDrawdownPct);
+    dynamicMaxDrawdownPct = Math.min(dynamicMaxDrawdownPct, dynamicDrawdownPct);
+
+    prevSteadyVal = steadyValueUsd;
+    prevDynamicVal = dynamicValueUsd;
+
+    const dynamicEffectiveBtc = dynamicAccumulatedBtc + cashReserve / pointPrice;
 
     points[i] = {
       date: row.date,
-      price: row.price,
+      price: pointPrice,
       compositeScore: score,
-      zoneId: zone.id,
+      zoneId: pointZoneId,
       totalInvestedUsd: investedSoFar,
       steadyBtc: steadyDcaBtc,
       dynamicBtc: dynamicAccumulatedBtc,
@@ -719,10 +839,69 @@ export function simulateDcaEquityCurve(
     };
   }
 
-  const finalPrice = weeklyRows[weeks - 1].price;
+  if (finalDate > lastWeekly.date) {
+    const steadyValueUsd = steadyDcaBtc * finalPrice;
+    const dynamicValueUsd = dynamicAccumulatedBtc * finalPrice + cashReserve;
+    const dynamicEffectiveBtc = dynamicAccumulatedBtc + cashReserve / finalPrice;
+
+    if (prevSteadyVal > 0) {
+      steadyNav = Math.max(0, steadyNav * (steadyValueUsd / prevSteadyVal));
+    }
+    if (prevDynamicVal > 0) {
+      dynamicNav = Math.max(0, dynamicNav * (dynamicValueUsd / prevDynamicVal));
+    }
+
+    steadyPeakNav = Math.max(steadyPeakNav, steadyNav);
+    dynamicPeakNav = Math.max(dynamicPeakNav, dynamicNav);
+
+    const steadyDrawdownPct =
+      steadyPeakNav > 0 ? Math.min(0, ((steadyNav / steadyPeakNav) - 1) * 100) : 0;
+    const dynamicDrawdownPct =
+      dynamicPeakNav > 0
+        ? Math.min(0, ((dynamicNav / dynamicPeakNav) - 1) * 100)
+        : 0;
+
+    steadyMaxDrawdownPct = Math.min(steadyMaxDrawdownPct, steadyDrawdownPct);
+    dynamicMaxDrawdownPct = Math.min(dynamicMaxDrawdownPct, dynamicDrawdownPct);
+
+    const trailingScore =
+      hasValidLiveSpot &&
+      liveSpot.compositeScore !== undefined &&
+      Number.isFinite(liveSpot.compositeScore)
+        ? liveSpot.compositeScore
+        : useCustomWeights
+          ? computeCompositeScore(lastEligible.signalScores, {
+              weights: options.weights,
+            }).score
+          : lastEligible.compositeScore;
+    const trailingZone = getCompositeZone(trailingScore);
+
+    points.push({
+      date: finalDate,
+      price: finalPrice,
+      compositeScore: trailingScore,
+      zoneId: trailingZone.id,
+      totalInvestedUsd,
+      steadyBtc: steadyDcaBtc,
+      dynamicBtc: dynamicAccumulatedBtc,
+      dynamicEffectiveBtc,
+      steadyValueUsd,
+      dynamicValueUsd,
+      cashReserveUsd: cashReserve,
+      steadyDrawdownPct,
+      dynamicDrawdownPct,
+    });
+  }
+
   const dynamicDcaBtc = dynamicAccumulatedBtc + cashReserve / finalPrice;
   const steadyFinalValueUsd = steadyDcaBtc * finalPrice;
-  const dynamicFinalValueUsd = dynamicDcaBtc * finalPrice;
+  const dynamicFinalValueUsd = dynamicAccumulatedBtc * finalPrice + cashReserve;
+  const steadyProfitUsd = steadyFinalValueUsd - totalInvestedUsd;
+  const dynamicProfitUsd = dynamicFinalValueUsd - totalInvestedUsd;
+  const steadyRoiPct =
+    totalInvestedUsd > 0 ? (steadyProfitUsd / totalInvestedUsd) * 100 : 0;
+  const dynamicRoiPct =
+    totalInvestedUsd > 0 ? (dynamicProfitUsd / totalInvestedUsd) * 100 : 0;
 
   const btcAlphaPct =
     steadyDcaBtc > 0 ? ((dynamicDcaBtc / steadyDcaBtc) - 1) * 100 : 0;
@@ -734,7 +913,7 @@ export function simulateDcaEquityCurve(
   return {
     summary: {
       startDate: weeklyRows[0].date,
-      endDate: weeklyRows[weeklyRows.length - 1].date,
+      endDate: finalDate,
       weeks,
       totalInvestedUsd,
       steadyDcaBtc,
@@ -745,9 +924,92 @@ export function simulateDcaEquityCurve(
     },
     steadyFinalValueUsd,
     dynamicFinalValueUsd,
+    steadyProfitUsd,
+    dynamicProfitUsd,
+    steadyRoiPct,
+    dynamicRoiPct,
     steadyMaxDrawdownPct,
     dynamicMaxDrawdownPct,
+    actualDynamicBtc: dynamicAccumulatedBtc,
     unspentCashUsd: cashReserve,
+    startingCashReserveUsd,
+    weeksConstrainedByZeroCash,
     points,
+  };
+}
+
+export interface RollingDcaWindowResult {
+  startDate: ISODate;
+  endDate: ISODate;
+  btcAlphaPct: number;
+  dynamicFinalValueUsd: number;
+  steadyFinalValueUsd: number;
+  won: boolean;
+}
+
+export interface RollingDcaWinRateSummary {
+  wins: number;
+  total: number;
+  winRatePct: number;
+  windows: RollingDcaWindowResult[];
+}
+
+export function computeRollingDcaWinRate(
+  rows: readonly HistoryDailyRow[],
+  options: {
+    weeklyUsd?: number;
+    startingCashReserveUsd?: number;
+    multipliers?: Readonly<Record<CompositeZoneId, number>>;
+    weights?: Readonly<Record<SignalId, number>>;
+    firstStartYear?: number;
+    horizonYears?: number;
+  } = {},
+): RollingDcaWinRateSummary {
+  const firstDate = rows[0]?.date ?? "";
+  const lastDate = rows[rows.length - 1]?.date ?? "";
+  if (!firstDate || !lastDate) {
+    return { wins: 0, total: 0, winRatePct: 0, windows: [] };
+  }
+
+  const firstStartYear = options.firstStartYear ?? 2012;
+  const horizonYears = options.horizonYears ?? 4;
+  const windows: RollingDcaWindowResult[] = [];
+  let wins = 0;
+
+  for (let year = firstStartYear; ; year += 1) {
+    const startDate = `${year}-01-01`;
+    const endDate = `${year + horizonYears}-01-01`;
+    if (endDate > lastDate) break;
+    if (firstDate > startDate) continue;
+
+    const sim = simulateDcaEquityCurve(rows, {
+      startDate,
+      endDate,
+      weeklyUsd: options.weeklyUsd,
+      startingCashReserveUsd: options.startingCashReserveUsd,
+      multipliers: options.multipliers,
+      weights: options.weights,
+    });
+    if (sim.summary.weeks <= 0) continue;
+
+    const won = sim.summary.btcAlphaPct > 0;
+    if (won) wins += 1;
+    windows.push({
+      startDate,
+      endDate,
+      btcAlphaPct: sim.summary.btcAlphaPct,
+      dynamicFinalValueUsd: sim.dynamicFinalValueUsd,
+      steadyFinalValueUsd: sim.steadyFinalValueUsd,
+      won,
+    });
+  }
+
+  const total = windows.length;
+  const winRatePct = total > 0 ? roundTo((wins / total) * 100, 1) : 0;
+  return {
+    wins,
+    total,
+    winRatePct,
+    windows,
   };
 }
