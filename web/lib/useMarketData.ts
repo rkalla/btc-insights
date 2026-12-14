@@ -8,6 +8,10 @@ import type {
 } from "../../shared/types.ts";
 
 export const LIVE_POLL_INTERVAL_MS = 60_000;
+export const MARKET_FEED_SCHEMA_VERSION = 3;
+export const HISTORY_FEED_URL = `/data/history.json?v=${MARKET_FEED_SCHEMA_VERSION}`;
+export const MODELS_FEED_URL = `/data/models.json?v=${MARKET_FEED_SCHEMA_VERSION}`;
+export const LIVE_FEED_URL = `/data/live.json?v=${MARKET_FEED_SCHEMA_VERSION}`;
 
 export interface MarketDataState {
   history: HistoryDocument | null;
@@ -24,14 +28,18 @@ export interface MarketDataState {
 export function isValidHistoryDocument(doc: unknown): doc is HistoryDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<HistoryDocument>;
-  return d.schemaVersion === 3 && Array.isArray(d.rows) && d.rows.length > 0;
+  return (
+    d.schemaVersion === MARKET_FEED_SCHEMA_VERSION &&
+    Array.isArray(d.rows) &&
+    d.rows.length > 0
+  );
 }
 
 export function isValidModelsDocument(doc: unknown): doc is ModelsDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<ModelsDocument>;
   return (
-    d.schemaVersion === 3 &&
+    d.schemaVersion === MARKET_FEED_SCHEMA_VERSION &&
     Array.isArray(d.projections2027To2040) &&
     Array.isArray(d.cowenRoadmap)
   );
@@ -41,7 +49,7 @@ export function isValidLiveDocument(doc: unknown): doc is LiveDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<LiveDocument>;
   return (
-    d.schemaVersion === 3 &&
+    d.schemaVersion === MARKET_FEED_SCHEMA_VERSION &&
     typeof d.spot?.priceUsd === "number" &&
     typeof d.composite?.score === "number" &&
     Array.isArray(d.signals)
@@ -101,17 +109,57 @@ export function shouldRefreshDailyFeeds(
 
 async function fetchJson<T>(
   url: string,
-  options: { signal?: AbortSignal; noCache?: boolean } = {},
+  options: { signal?: AbortSignal; cache?: RequestCache } = {},
 ): Promise<T> {
   const res = await fetch(url, {
     signal: options.signal,
-    cache: options.noCache ? "no-cache" : "default",
+    cache: options.cache ?? "default",
     headers: { Accept: "application/json" },
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} loading ${url}`);
   }
   return (await res.json()) as T;
+}
+
+/**
+ * Fetches and validates a JSON feed, automatically retrying once with
+ * `cache: "reload"` if a cached response fails schema validation or JSON
+ * parsing (e.g., stale pre-bump cache or truncated body).
+ */
+export async function fetchValidatedJson<T>(
+  url: string,
+  validate: (doc: unknown) => doc is T,
+  errorMessage: string,
+  options: { signal?: AbortSignal; cache?: RequestCache } = {},
+): Promise<T> {
+  const initialCache: RequestCache = options.cache ?? "default";
+  try {
+    const first = await fetchJson<unknown>(url, {
+      signal: options.signal,
+      cache: initialCache,
+    });
+    if (validate(first)) {
+      return first;
+    }
+  } catch (err) {
+    if (!(err instanceof SyntaxError) || initialCache === "reload") {
+      throw err;
+    }
+  }
+
+  if (initialCache === "reload") {
+    throw new Error(errorMessage);
+  }
+
+  const retried = await fetchJson<unknown>(url, {
+    signal: options.signal,
+    cache: "reload",
+  });
+  if (!validate(retried)) {
+    throw new Error(errorMessage);
+  }
+  return retried;
 }
 
 export function useMarketData(
@@ -141,13 +189,13 @@ export function useMarketData(
       dailyInFlightRef.current = true;
       try {
         const [nextHistory, nextModels] = await Promise.all([
-          fetchJson<HistoryDocument>("/data/history.json", {
+          fetchJson<HistoryDocument>(HISTORY_FEED_URL, {
             signal,
-            noCache: true,
+            cache: "no-cache",
           }),
-          fetchJson<ModelsDocument>("/data/models.json", {
+          fetchJson<ModelsDocument>(MODELS_FEED_URL, {
             signal,
-            noCache: true,
+            cache: "no-cache",
           }),
         ]);
         if (!mountedRef.current) return;
@@ -182,14 +230,13 @@ export function useMarketData(
       liveInFlightRef.current = true;
       setIsRefreshing(true);
       try {
-        const nextLive = await fetchJson<LiveDocument>("/data/live.json", {
-          signal,
-          noCache: true,
-        });
+        const nextLive = await fetchValidatedJson(
+          LIVE_FEED_URL,
+          isValidLiveDocument,
+          "Invalid live.json schema",
+          { signal, cache: "no-cache" },
+        );
         if (!mountedRef.current) return;
-        if (!isValidLiveDocument(nextLive)) {
-          throw new Error("Invalid live.json schema");
-        }
 
         const needsDailyRefresh =
           historyEndDateRef.current === null ||
@@ -226,26 +273,40 @@ export function useMarketData(
   );
 
   const loadAll = useCallback(
-    async (signal?: AbortSignal) => {
+    async (
+      signal?: AbortSignal,
+      options: { forceReload?: boolean } = {},
+    ) => {
       setLoading(true);
       setError(null);
       try {
+        const dailyCache: RequestCache = options.forceReload
+          ? "reload"
+          : "default";
+        const liveCache: RequestCache = options.forceReload
+          ? "reload"
+          : "no-cache";
         const [nextHistory, nextModels, nextLive] = await Promise.all([
-          fetchJson<HistoryDocument>("/data/history.json", { signal }),
-          fetchJson<ModelsDocument>("/data/models.json", { signal }),
-          fetchJson<LiveDocument>("/data/live.json", { signal, noCache: true }),
+          fetchValidatedJson(
+            HISTORY_FEED_URL,
+            isValidHistoryDocument,
+            "Malformed /data/history.json",
+            { signal, cache: dailyCache },
+          ),
+          fetchValidatedJson(
+            MODELS_FEED_URL,
+            isValidModelsDocument,
+            "Malformed /data/models.json",
+            { signal, cache: dailyCache },
+          ),
+          fetchValidatedJson(
+            LIVE_FEED_URL,
+            isValidLiveDocument,
+            "Malformed /data/live.json",
+            { signal, cache: liveCache },
+          ),
         ]);
         if (!mountedRef.current) return;
-
-        if (!isValidHistoryDocument(nextHistory)) {
-          throw new Error("Malformed /data/history.json");
-        }
-        if (!isValidModelsDocument(nextModels)) {
-          throw new Error("Malformed /data/models.json");
-        }
-        if (!isValidLiveDocument(nextLive)) {
-          throw new Error("Malformed /data/live.json");
-        }
 
         historyEndDateRef.current = nextHistory.endDate;
         lastPollAtRef.current = Date.now();
@@ -344,7 +405,7 @@ export function useMarketData(
 
   const refresh = useCallback(async () => {
     if (!history || !models || !live) {
-      await loadAll();
+      await loadAll(undefined, { forceReload: true });
       return;
     }
     await pollLive();
