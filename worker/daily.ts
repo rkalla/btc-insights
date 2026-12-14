@@ -103,6 +103,7 @@ export interface DailySnapshotState {
   macroLiquidityAsOf: ISOTimestamp;
   derivativesFundingAsOf: ISOTimestamp;
   latestBtc: BtcDailySeedRow;
+  lastKnownRealizedPrice?: number | null;
   latestGold: GoldDailySeedRow;
   latestMacro: MacroDailySeedRow;
   latestFunding: FundingDailySeedRow;
@@ -448,6 +449,21 @@ export function buildDailyArtifacts(
   const macroLiquidityAsOf = `${latestMacro.walclDate}T21:00:00.000Z`;
   const derivativesFundingAsOf = `${asOfDate}T23:59:59.000Z`;
 
+  let lastKnownRealizedPrice: number | null = latestBtc.realizedPrice;
+  if (lastKnownRealizedPrice === null) {
+    for (
+      let i = btcRows.length - 1;
+      i >= Math.max(0, btcRows.length - 14);
+      i -= 1
+    ) {
+      const rp = btcRows[i].realizedPrice;
+      if (rp !== null && Number.isFinite(rp) && rp > 0) {
+        lastKnownRealizedPrice = rp;
+        break;
+      }
+    }
+  }
+
   const snapshot: DailySnapshotState = {
     version: DAILY_SNAPSHOT_VERSION,
     generatedAt,
@@ -456,6 +472,7 @@ export function buildDailyArtifacts(
     macroLiquidityAsOf,
     derivativesFundingAsOf,
     latestBtc,
+    lastKnownRealizedPrice,
     latestGold,
     latestMacro,
     latestFunding,
@@ -836,6 +853,44 @@ export function backfillFilledGoldRows(
   return { gold, backfilledCount };
 }
 
+export function backfillNullMvrvRows(
+  btcRows: readonly BtcDailySeedRow[],
+  newBars: readonly CoinMetricsDailyBar[],
+  lookbackDays = 7,
+): { btc: BtcDailySeedRow[]; backfilledCount: number } {
+  if (btcRows.length === 0 || newBars.length === 0) {
+    return { btc: [...btcRows], backfilledCount: 0 };
+  }
+  const barByDate = new Map(newBars.map((b) => [b.date, b]));
+  const startIdx = Math.max(0, btcRows.length - lookbackDays);
+  const btc = btcRows.map((row) => ({ ...row }));
+  let backfilledCount = 0;
+
+  for (let i = startIdx; i < btc.length; i += 1) {
+    const row = btc[i];
+    if (row.mvrv !== null && row.realizedPrice !== null) continue;
+    const fresh = barByDate.get(row.date);
+    if (
+      fresh &&
+      fresh.mvrv !== null &&
+      Number.isFinite(fresh.mvrv) &&
+      fresh.mvrv > 0 &&
+      fresh.realizedPrice !== null &&
+      Number.isFinite(fresh.realizedPrice) &&
+      fresh.realizedPrice > 0
+    ) {
+      btc[i] = {
+        ...row,
+        mvrv: fresh.mvrv,
+        realizedPrice: fresh.realizedPrice,
+      };
+      backfilledCount += 1;
+    }
+  }
+
+  return { btc, backfilledCount };
+}
+
 export function mergeDailyRows(
   base: PersistedDailyRows,
   newBtcBars: readonly CoinMetricsDailyBar[],
@@ -1055,24 +1110,35 @@ export async function runDailyWorker(
       const recentFilledWeekdays = currentRows.gold
         .slice(-14)
         .filter((g) => g.filled && g.date < currentNyDate && isUtcWeekday(g.date));
+      const recentNullMvrv = currentRows.btc
+        .slice(-7)
+        .filter((b) => b.mvrv === null || b.realizedPrice === null);
       const needsBtcUpdate = fetchStart < todayUtc;
+      const needsMvrvBackfill = recentNullMvrv.length > 0;
       const needsGoldBackfill = recentFilledWeekdays.length > 0;
+      const cmFetchStart = needsMvrvBackfill
+        ? recentNullMvrv[0].date < fetchStart
+          ? recentNullMvrv[0].date
+          : fetchStart
+        : fetchStart;
       const goldFetchStart = needsGoldBackfill
         ? recentFilledWeekdays[0].date < lastDate
           ? recentFilledWeekdays[0].date
           : lastDate
         : lastDate;
 
-      if (needsBtcUpdate || needsGoldBackfill) {
-        const goldPromise = fetchYahooGoldDailySince(
-          goldFetchStart,
-          vendorDeps,
-        ).catch((err) => {
-          console.warn(
-            `[daily] Yahoo GC=F update failed (${err instanceof Error ? err.message : String(err)}); using forward-fill <= 10d`,
-          );
-          return new Map<ISODate, number>();
-        });
+      if (needsBtcUpdate || needsMvrvBackfill || needsGoldBackfill) {
+        const goldPromise =
+          needsBtcUpdate || needsGoldBackfill
+            ? fetchYahooGoldDailySince(goldFetchStart, vendorDeps).catch(
+                (err) => {
+                  console.warn(
+                    `[daily] Yahoo GC=F update failed (${err instanceof Error ? err.message : String(err)}); using forward-fill <= 10d`,
+                  );
+                  return new Map<ISODate, number>();
+                },
+              )
+            : Promise.resolve(new Map<ISODate, number>());
 
         const fredPromise = needsBtcUpdate
           ? fetchFredMacroMaps(vendorDeps).catch((err) => {
@@ -1097,10 +1163,10 @@ export async function runDailyWorker(
           : Promise.resolve(new Map<ISODate, DailyFundingBar>());
 
         let newBars: CoinMetricsDailyBar[] = [];
-        if (needsBtcUpdate) {
+        if (needsBtcUpdate || needsMvrvBackfill) {
           try {
             newBars = await fetchCoinMetricsDailySince(
-              fetchStart,
+              cmFetchStart,
               env,
               vendorDeps,
             );
@@ -1126,6 +1192,13 @@ export async function runDailyWorker(
           fredPromise,
           fundingPromise,
         ]);
+
+        if (needsMvrvBackfill && !coinMetricsFailed && newBars.length > 0) {
+          const mvrvBf = backfillNullMvrvRows(currentRows.btc, newBars);
+          if (mvrvBf.backfilledCount > 0) {
+            currentRows = { ...currentRows, btc: mvrvBf.btc };
+          }
+        }
 
         if (needsGoldBackfill && newGoldMap.size > 0) {
           const bf = backfillFilledGoldRows(currentRows.gold, newGoldMap);
