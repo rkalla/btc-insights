@@ -439,6 +439,7 @@ function InsightsSkeleton() {
   return (
     <div
       className="space-y-6"
+      role="status"
       aria-busy="true"
       aria-label="Loading traffic insights"
     >

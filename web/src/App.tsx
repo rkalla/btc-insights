@@ -50,7 +50,12 @@ function clearLocationHash(): void {
 
 function DashboardSkeleton() {
   return (
-    <div className="space-y-6" aria-busy="true" aria-label="Loading market data">
+    <div
+      className="space-y-6"
+      role="status"
+      aria-busy="true"
+      aria-label="Loading market data"
+    >
       <div className="btc-card h-72 animate-pulse rounded-2xl p-6">
         <div
           className="h-5 w-48 rounded"
@@ -161,38 +166,49 @@ export function App() {
     }));
   }, []);
 
+  const scrollToElementAfterCommit = useCallback(
+    (resolveTarget: () => HTMLElement | null) => {
+      if (typeof document === "undefined") return;
+      const run = () => {
+        const el = resolveTarget();
+        if (!el || typeof el.scrollIntoView !== "function") return;
+        const reduced =
+          typeof window !== "undefined" &&
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        el.scrollIntoView({
+          behavior: reduced ? "auto" : "smooth",
+          block: "start",
+        });
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          run();
+        });
+      } else {
+        run();
+      }
+    },
+    [],
+  );
+
   const scrollToMasterChart = useCallback(() => {
-    if (typeof document === "undefined") return;
-    const isMobileViewport =
-      typeof window !== "undefined" && window.innerWidth < 768;
-    const el = isMobileViewport
-      ? (document.getElementById("master-chart-hud") ??
-        document.getElementById("master-chart"))
-      : document.getElementById("master-chart");
-    if (!el || typeof el.scrollIntoView !== "function") return;
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({
-      behavior: reduced ? "auto" : "smooth",
-      block: "start",
+    scrollToElementAfterCommit(() => {
+      const isMobileViewport =
+        typeof window !== "undefined" && window.innerWidth < 768;
+      return isMobileViewport
+        ? (document.getElementById("master-chart-hud") ??
+            document.getElementById("master-chart"))
+        : document.getElementById("master-chart");
     });
-  }, []);
+  }, [scrollToElementAfterCommit]);
 
   const scrollToPersonalDrawer = useCallback(() => {
-    if (typeof document === "undefined") return;
-    const el =
-      document.getElementById("personal-drawer-wrapper") ??
-      document.getElementById("personal-drawer");
-    if (!el || typeof el.scrollIntoView !== "function") return;
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({
-      behavior: reduced ? "auto" : "smooth",
-      block: "start",
-    });
-  }, []);
+    scrollToElementAfterCommit(
+      () =>
+        document.getElementById("personal-drawer-wrapper") ??
+        document.getElementById("personal-drawer"),
+    );
+  }, [scrollToElementAfterCommit]);
 
   const handleClearSpotlight = useCallback(() => {
     setSpotlightOverlay(null);
