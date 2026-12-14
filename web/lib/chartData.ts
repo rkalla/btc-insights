@@ -1825,7 +1825,7 @@ export function buildMasterChartOption(
         type: "value",
         min: 0,
         max: 100,
-        interval: 25,
+        interval: 20,
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: splitLineColor } },
@@ -1855,14 +1855,14 @@ export function buildMasterChartOption(
           data: [
             [
               { yAxis: 0, itemStyle: { color: isDark ? "rgba(16,185,129,0.12)" : "rgba(4,120,87,0.10)" } },
-              { yAxis: 30 },
+              { yAxis: 20 },
             ],
             [
-              { yAxis: 45, itemStyle: { color: isDark ? "rgba(148,163,184,0.06)" : "rgba(71,85,105,0.05)" } },
+              { yAxis: 40, itemStyle: { color: isDark ? "rgba(148,163,184,0.06)" : "rgba(71,85,105,0.05)" } },
               { yAxis: 60 },
             ],
             [
-              { yAxis: 75, itemStyle: { color: isDark ? "rgba(244,63,94,0.12)" : "rgba(190,18,60,0.10)" } },
+              { yAxis: 80, itemStyle: { color: isDark ? "rgba(244,63,94,0.12)" : "rgba(190,18,60,0.10)" } },
               { yAxis: 100 },
             ],
           ],
@@ -2092,7 +2092,7 @@ export function buildMasterChartOption(
       series.push(
         {
           id: "sub-btc-gold",
-          name: "BTC/Gold 52w Z-Score",
+          name: "BTC/Gold 4Y Z-Score",
           type: "line",
           xAxisIndex: 1,
           yAxisIndex: 1,

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DYNAMIC_DCA_MULTIPLIERS } from "../../shared/backtest.ts";
 import {
+  applyRegimeBreakToPostures,
   getCompositeZone,
   getCompositeZoneById,
 } from "../../shared/composite.ts";
@@ -49,6 +50,7 @@ export function computeSizingPreview(
   spotPriceUsd: number,
   heldCoinsPosture: string,
   explicitZoneId?: CompositeZoneId,
+  newCashPostureOverride?: string,
 ): SizingPreview {
   const displayScore = roundTo(clamp(score, 0, 100), 1);
   const zone =
@@ -93,11 +95,11 @@ export function computeSizingPreview(
       1,
     );
     if (allocationGapPct < -0.5) {
-      allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${zone.newCashPosture}`;
+      allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${newCashPostureOverride ?? zone.newCashPosture}`;
     } else if (allocationGapPct > 0.5) {
       allocationGuidance =
         zone.minScore >= 80
-          ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${zone.heldCoinsPosture}`
+          ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${heldCoinsPosture}`
           : `Over target by +${allocationGapPct.toFixed(1)} pp, but macro zone is ${zone.label} — ${heldCoinsPosture}`;
     } else {
       allocationGuidance = `On target (${sizing.targetAllocationPct.toFixed(1)}%) — ${heldCoinsPosture}`;
@@ -206,20 +208,45 @@ export function PersonalDrawer({
   const toneVar = getZoneColorVar(activeZone.tone);
   const toneSoftVar = getZoneSoftVar(activeZone.tone);
 
+  const regimeBreak = live.composite.regimeBreak;
+  const effectivePostures = useMemo(
+    () =>
+      !usingCustomScore
+        ? {
+            newCashPosture: live.composite.newCashPosture,
+            heldCoinsPosture: live.composite.heldCoinsPosture,
+          }
+        : regimeBreak?.active
+          ? applyRegimeBreakToPostures(activeZone, regimeBreak)
+          : {
+              newCashPosture: activeZone.newCashPosture,
+              heldCoinsPosture: activeZone.heldCoinsPosture,
+            },
+    [
+      usingCustomScore,
+      live.composite.newCashPosture,
+      live.composite.heldCoinsPosture,
+      regimeBreak,
+      activeZone,
+    ],
+  );
+
   const preview = useMemo(
     () =>
       computeSizingPreview(
         sizing,
         effectiveScore,
         live.spot.priceUsd,
-        activeZone.heldCoinsPosture,
+        effectivePostures.heldCoinsPosture,
         activeZone.id,
+        effectivePostures.newCashPosture,
       ),
     [
       sizing,
       effectiveScore,
       live.spot.priceUsd,
-      activeZone.heldCoinsPosture,
+      effectivePostures.heldCoinsPosture,
+      effectivePostures.newCashPosture,
       activeZone.id,
     ],
   );
@@ -307,6 +334,23 @@ export function PersonalDrawer({
           data-testid="personal-drawer-content"
         >
           {/* Privacy Assurance & Optional Custom Score Switch */}
+          {regimeBreak?.active ? (
+            <div
+              role="alert"
+              data-testid="sizing-regime-break-notice"
+              className="font-mono-tabular rounded-xl border px-3 py-2 text-[11px]"
+              style={{
+                backgroundColor: "var(--tone-amber-soft)",
+                borderColor: "var(--tone-amber)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <strong style={{ color: "var(--tone-amber)" }}>
+                Regime-Break Caution Active:
+              </strong>{" "}
+              {regimeBreak.caveat}
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p
               className="font-mono-tabular text-[11px]"

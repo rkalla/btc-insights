@@ -891,6 +891,36 @@ export function backfillNullMvrvRows(
   return { btc, backfilledCount };
 }
 
+export function backfillNullFundingRows(
+  fundingRows: readonly FundingDailySeedRow[],
+  fundingMap: ReadonlyMap<ISODate, DailyFundingBar>,
+  lookbackDays = 7,
+): { funding: FundingDailySeedRow[]; backfilledCount: number } {
+  if (fundingRows.length === 0 || fundingMap.size === 0) {
+    return { funding: [...fundingRows], backfilledCount: 0 };
+  }
+  const startIdx = Math.max(0, fundingRows.length - lookbackDays);
+  const funding = fundingRows.map((row) => ({ ...row }));
+  let backfilledCount = 0;
+
+  for (let i = startIdx; i < funding.length; i += 1) {
+    const row = funding[i];
+    if (row.annualizedPct !== null && Number.isFinite(row.annualizedPct)) continue;
+    const fresh = fundingMap.get(row.date);
+    if (fresh && Number.isFinite(fresh.annualizedPct)) {
+      funding[i] = {
+        date: row.date,
+        annualizedPct: fresh.annualizedPct,
+        sampleHours: fresh.sampleHours,
+        source: fresh.source,
+      };
+      backfilledCount += 1;
+    }
+  }
+
+  return { funding, backfilledCount };
+}
+
 export function mergeDailyRows(
   base: PersistedDailyRows,
   newBtcBars: readonly CoinMetricsDailyBar[],
@@ -1113,9 +1143,13 @@ export async function runDailyWorker(
       const recentNullMvrv = currentRows.btc
         .slice(-7)
         .filter((b) => b.mvrv === null || b.realizedPrice === null);
+      const recentNullFunding = currentRows.funding
+        .slice(-7)
+        .filter((f) => f.date >= "2019-04-30" && f.annualizedPct === null);
       const needsBtcUpdate = fetchStart < todayUtc;
       const needsMvrvBackfill = recentNullMvrv.length > 0;
       const needsGoldBackfill = recentFilledWeekdays.length > 0;
+      const needsFundingBackfill = recentNullFunding.length > 0;
       const cmFetchStart = needsMvrvBackfill
         ? recentNullMvrv[0].date < fetchStart
           ? recentNullMvrv[0].date
@@ -1126,8 +1160,19 @@ export async function runDailyWorker(
           ? recentFilledWeekdays[0].date
           : lastDate
         : lastDate;
+      const fundingFetchStart = needsFundingBackfill
+        ? recentNullFunding[0].date < fetchStart
+          ? recentNullFunding[0].date
+          : fetchStart
+        : fetchStart;
+      const fundingFetchEnd = addDays(todayUtc, -1);
 
-      if (needsBtcUpdate || needsMvrvBackfill || needsGoldBackfill) {
+      if (
+        needsBtcUpdate ||
+        needsMvrvBackfill ||
+        needsGoldBackfill ||
+        needsFundingBackfill
+      ) {
         const goldPromise =
           needsBtcUpdate || needsGoldBackfill
             ? fetchYahooGoldDailySince(goldFetchStart, vendorDeps).catch(
@@ -1149,18 +1194,19 @@ export async function runDailyWorker(
             })
           : Promise.resolve(null);
 
-        const fundingPromise = needsBtcUpdate
-          ? fetchDailyFundingSince(
-              fetchStart,
-              addDays(todayUtc, -1),
-              vendorDeps,
-            ).catch((err) => {
-              console.warn(
-                `[daily] Perpetual funding update failed (${err instanceof Error ? err.message : String(err)}); continuing without new daily funding bars`,
-              );
-              return new Map<ISODate, DailyFundingBar>();
-            })
-          : Promise.resolve(new Map<ISODate, DailyFundingBar>());
+        const fundingPromise =
+          needsBtcUpdate || needsFundingBackfill
+            ? fetchDailyFundingSince(
+                fundingFetchStart,
+                fundingFetchEnd,
+                vendorDeps,
+              ).catch((err) => {
+                console.warn(
+                  `[daily] Perpetual funding update failed (${err instanceof Error ? err.message : String(err)}); continuing without new daily funding bars`,
+                );
+                return new Map<ISODate, DailyFundingBar>();
+              })
+            : Promise.resolve(new Map<ISODate, DailyFundingBar>());
 
         let newBars: CoinMetricsDailyBar[] = [];
         if (needsBtcUpdate || needsMvrvBackfill) {
@@ -1205,6 +1251,13 @@ export async function runDailyWorker(
           if (bf.backfilledCount > 0) {
             currentRows = { ...currentRows, gold: bf.gold };
             backfilledGoldCount = bf.backfilledCount;
+          }
+        }
+
+        if (needsFundingBackfill && fundingMap.size > 0) {
+          const fundBf = backfillNullFundingRows(currentRows.funding, fundingMap);
+          if (fundBf.backfilledCount > 0) {
+            currentRows = { ...currentRows, funding: fundBf.funding };
           }
         }
 

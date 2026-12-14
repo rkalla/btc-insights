@@ -72,6 +72,35 @@ describe("FRED Macro Liquidity Pillar (Safeguard #4)", () => {
     });
     // Future 2026-12-16 observation (released 2026-12-17) must NOT appear on 2026-12-13
     assert.equal(nextRow.walclMillions, prev.walclMillions);
+
+    // Holiday-delayed or transiently missed FRED release (nominal releaseDate <= prevRow.date
+    // that became available on the next day) MUST be picked up immediately rather than skipped for a week!
+    const holidayPrev = {
+      ...prev,
+      date: "2026-11-26", // Thanksgiving Thursday: Wed 2026-11-25 print delayed to Friday 2026-11-27
+      walclMillions: 6_700_000,
+      wtregenMillions: 850_000,
+      walclDate: "2026-11-18",
+      nfciDate: "2026-11-13",
+    };
+    const recoveredRow = buildNextMacroDailyRow({
+      date: "2026-11-27",
+      prevRow: holidayPrev,
+      priorYearNetLiquidityMillions: 5_600_000,
+      walclByRelease: parseFredCsvWithPublicationLag(
+        "observation_date,WALCL\n2026-11-18,6700000\n2026-11-25,6755000\n",
+        FRED_PUBLICATION_LAGS.WALCL,
+      ),
+      wtregenByRelease: parseFredCsvWithPublicationLag(
+        "observation_date,WTREGEN\n2026-11-18,850000\n2026-11-25,840000\n",
+        FRED_PUBLICATION_LAGS.WTREGEN,
+      ),
+      rrpByRelease: new Map(),
+      nfciByRelease: new Map(),
+    });
+    assert.equal(recoveredRow.walclDate, "2026-11-25");
+    assert.equal(recoveredRow.walclMillions, 6_755_000);
+    assert.equal(recoveredRow.wtregenMillions, 840_000);
   });
 
   test("strict prefix-invariance and same-day live parity", () => {

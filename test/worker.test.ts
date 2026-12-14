@@ -23,6 +23,7 @@ import type {
 import {
   DAILY_SNAPSHOT_VERSION,
   backfillFilledGoldRows,
+  backfillNullFundingRows,
   backfillNullMvrvRows,
   buildDailyArtifacts,
   mergeDailyRows,
@@ -1729,5 +1730,22 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(bf.backfilledCount, 1);
     assert.equal(bf.btc[bf.btc.length - 1].mvrv, 0.935);
     assert.ok(Math.abs(bf.btc[bf.btc.length - 1].realizedPrice! - 47_662 / 0.935) < 1e-6);
+
+    // backfillNullFundingRows repairs transiently missing recent funding bars cleanly.
+    const fundingWithNull = [
+      ...seed.funding,
+      { date: nextDate, annualizedPct: null, sampleHours: 0, source: null },
+    ];
+    const fundBf = backfillNullFundingRows(
+      fundingWithNull,
+      new Map([[nextDate, { annualizedPct: -4.25, sampleHours: 24, source: "deribit" as const }]]),
+    );
+    assert.equal(fundBf.backfilledCount, 1);
+    assert.deepEqual(fundBf.funding[fundBf.funding.length - 1], {
+      date: nextDate,
+      annualizedPct: -4.25,
+      sampleHours: 24,
+      source: "deribit",
+    });
   });
 });

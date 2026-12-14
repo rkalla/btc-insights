@@ -86,7 +86,7 @@ html.dark {
   --accent-brand: #fbbf24;
   --accent-brand-soft: rgba(245, 158, 11, 0.14);
 
-  /* Semantic 7-zone spectrum tokens (WCAG 2 AA >= 4.5:1 over dark & soft surfaces) */
+  /* Semantic 5-quintile spectrum tokens (WCAG 2 AA >= 4.5:1 over dark & soft surfaces) */
   --tone-emerald: #34d399;
   --tone-emerald-soft: rgba(16, 185, 129, 0.14);
   --tone-teal: #2dd4bf;
