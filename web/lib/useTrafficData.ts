@@ -119,16 +119,18 @@ export function useTrafficData(
     url?: string;
     pollIntervalMs?: number;
     initialData?: TrafficDocument | null;
+    disabled?: boolean;
   } = {},
 ): TrafficDataState {
   const url = options.url ?? "/data/traffic.json";
   const pollIntervalMs = options.pollIntervalMs ?? TRAFFIC_POLL_INTERVAL_MS;
   const hasInitialData = options.initialData != null;
+  const disabled = options.disabled === true;
 
   const [data, setData] = useState<TrafficDocument | null>(
     options.initialData ?? null,
   );
-  const [loading, setLoading] = useState(!hasInitialData);
+  const [loading, setLoading] = useState(!hasInitialData && !disabled);
   const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -183,7 +185,7 @@ export function useTrafficData(
 
   useEffect(() => {
     mountedRef.current = true;
-    if (hasInitialData) {
+    if (hasInitialData || disabled) {
       return () => {
         mountedRef.current = false;
       };
@@ -224,7 +226,7 @@ export function useTrafficData(
         document.removeEventListener("visibilitychange", handleVisibility);
       }
     };
-  }, [hasInitialData, load, pollIntervalMs]);
+  }, [disabled, hasInitialData, load, pollIntervalMs]);
 
   const refresh = useCallback(async () => {
     await load({ background: true });

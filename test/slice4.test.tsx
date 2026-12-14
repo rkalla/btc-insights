@@ -28,6 +28,7 @@ import {
 import {
   PersonalDrawer,
   computeSizingPreview,
+  formatZoneStripAmounts,
 } from "../web/components/PersonalDrawer.tsx";
 import { SignalGrid } from "../web/components/SignalGrid.tsx";
 import {
@@ -930,5 +931,49 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.equal(explicitElevated.zoneId, "elevated");
     assert.equal(explicitElevated.allocationGuidance.includes("overheated zone"), false);
     assert.ok(explicitElevated.allocationGuidance.includes("macro zone is Elevated"));
+
+    // PersonalDrawer 5-zone strip renders full untruncated labels & harmonized USD decimals
+    assert.deepEqual(formatZoneStripAmounts(100), {
+      "deep-value": "$250",
+      value: "$150",
+      neutral: "$100",
+      elevated: "$50",
+      overheated: "$0",
+    });
+    assert.deepEqual(formatZoneStripAmounts(50), {
+      "deep-value": "$125",
+      value: "$75",
+      neutral: "$50",
+      elevated: "$25",
+      overheated: "$0",
+    });
+    assert.deepEqual(formatZoneStripAmounts(55), {
+      "deep-value": "$137.50",
+      value: "$82.50",
+      neutral: "$55.00",
+      elevated: "$27.50",
+      overheated: "$0.00",
+    });
+    assert.deepEqual(formatZoneStripAmounts(500), {
+      "deep-value": "$1.25k",
+      value: "$750",
+      neutral: "$500",
+      elevated: "$250",
+      overheated: "$0",
+    });
+    assert.deepEqual(formatZoneStripAmounts(0), {
+      "deep-value": "$0",
+      value: "$0",
+      neutral: "$0",
+      elevated: "$0",
+      overheated: "$0",
+    });
+
+    assert.ok(openHtml.includes('data-testid="sizing-zone-strip"'));
+    assert.ok(openHtml.includes(">Deep Value<"));
+    assert.ok(openHtml.includes(">Overheated<"));
+    const stripStart = openHtml.indexOf('data-testid="sizing-zone-strip"');
+    const stripHtml = openHtml.slice(stripStart, stripStart + 2500);
+    assert.equal(stripHtml.includes("truncate"), false);
   });
 });

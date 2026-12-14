@@ -170,6 +170,63 @@ describe("Header component rendering", () => {
     );
     assert.ok(staleBlock.includes('data-testid="stale-badge"'));
   });
+
+  test("renders live 5-min traffic freshness on /insights/ without ever showing Static Feed", () => {
+    const trafficDoc = createEmptyTrafficDocument("2026-12-05T12:55:00.000Z");
+
+    const freshInsights = renderToStaticMarkup(
+      <Header
+        activeRoute="insights"
+        theme="dark"
+        onToggleTheme={() => {}}
+        traffic={trafficDoc}
+        nowMs={Date.parse("2026-12-05T13:05:00.000Z")}
+      />,
+    );
+    assert.equal(freshInsights.includes("Static Feed"), false);
+    assert.ok(freshInsights.includes('data-testid="live-status-pill"'));
+    assert.ok(freshInsights.includes("Live · 5m"));
+    assert.ok(freshInsights.includes("12:55 UTC"));
+    assert.ok(freshInsights.includes("10m ago"));
+    assert.equal(freshInsights.includes('data-testid="stale-badge"'), false);
+
+    const staleInsights = renderToStaticMarkup(
+      <Header
+        activeRoute="insights"
+        theme="light"
+        onToggleTheme={() => {}}
+        traffic={trafficDoc}
+        nowMs={Date.parse("2026-12-05T13:35:00.000Z")}
+      />,
+    );
+    assert.equal(staleInsights.includes("Static Feed"), false);
+    assert.ok(staleInsights.includes("Feed Stale"));
+    assert.ok(staleInsights.includes('data-testid="stale-badge"'));
+    assert.ok(staleInsights.includes("Stale &gt;30m"));
+
+    const loadingInsights = renderToStaticMarkup(
+      <Header
+        activeRoute="insights"
+        theme="dark"
+        onToggleTheme={() => {}}
+        traffic={null}
+      />,
+    );
+    assert.equal(loadingInsights.includes("Static Feed"), false);
+    assert.ok(loadingInsights.includes("5m Rollup"));
+
+    const errorInsights = renderToStaticMarkup(
+      <Header
+        activeRoute="insights"
+        theme="dark"
+        onToggleTheme={() => {}}
+        traffic={null}
+        feedError={true}
+      />,
+    );
+    assert.equal(errorInsights.includes("Static Feed"), false);
+    assert.ok(errorInsights.includes("Feed Offline"));
+  });
 });
 
 describe("HeroSpectrum component rendering", () => {

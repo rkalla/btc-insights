@@ -157,7 +157,42 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
 
     const status = summarizeStatusHealth(doc.statusCodes24h);
     assert.equal(status.total, 2186);
+    assert.equal(status.validTotal, 1890 + 64 + 2);
     assert.ok(status.healthyPct > 89 && status.healthyPct < 90);
+    assert.ok(status.originHealthPct !== null && status.originHealthPct > 99.8);
+
+    // Scanner-dominated traffic (64.7% 4xx blocked probes, 0% 5xx) separates 100.0% origin delivery health from 35.3% all-traffic share
+    const scannerHeavy = summarizeStatusHealth({
+      s2xx: 340,
+      s3xx: 13,
+      s4xx: 647,
+      s5xx: 0,
+    });
+    assert.equal(scannerHeavy.total, 1000);
+    assert.equal(scannerHeavy.validTotal, 353);
+    assert.equal(scannerHeavy.originHealthPct, 100);
+    assert.ok(Math.abs(scannerHeavy.healthyPct - 35.3) < 1e-9);
+
+    // 5xx degradation lowers originHealthPct
+    const degradedOrigin = summarizeStatusHealth({
+      s2xx: 90,
+      s3xx: 5,
+      s4xx: 50,
+      s5xx: 5,
+    });
+    assert.equal(degradedOrigin.validTotal, 100);
+    assert.equal(degradedOrigin.originHealthPct, 95);
+
+    // 100% 4xx edge case -> originHealthPct is null
+    const only4xx = summarizeStatusHealth({
+      s2xx: 0,
+      s3xx: 0,
+      s4xx: 40,
+      s5xx: 0,
+    });
+    assert.equal(only4xx.validTotal, 0);
+    assert.equal(only4xx.originHealthPct, null);
+    assert.equal(only4xx.healthyPct, 0);
 
     const emptyStatus = summarizeStatusHealth({
       s2xx: 0,
@@ -167,6 +202,7 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
     });
     assert.equal(emptyStatus.total, 0);
     assert.equal(emptyStatus.healthyPct, 100);
+    assert.equal(emptyStatus.originHealthPct, 100);
 
     // When doc.daily does not contain generatedAt's UTC date, todayHumans is 0 (not yesterday's count)
     const yesterdayDoc = {
@@ -246,12 +282,15 @@ describe("InsightsPage data transforms, chart builder, and SSR rendering", () =>
     );
 
     assert.ok(html.includes("Updated every 5 min · Zero cookies or PII stored"));
-    assert.ok(html.includes("Today&#x27;s Humans"));
-    assert.ok(html.includes("Unique Visitors"));
+    assert.ok(html.includes("Updated every 5m · Zero PII"));
+    assert.ok(html.includes("Today&#x27;s Humans (UTC)"));
+    assert.ok(html.includes("Unique Visitors (24h)"));
     assert.ok(html.includes("30D Total"));
-    assert.ok(html.includes("AI Agents / Bots"));
-    assert.ok(html.includes("Blocked Scanners"));
-    assert.ok(html.includes("JSON Feed Hits"));
+    assert.ok(html.includes("AI Agents / Bots (24h)"));
+    assert.ok(html.includes("Blocked Scanners (24h)"));
+    assert.ok(html.includes("JSON Feed Hits (24h)"));
+    assert.ok(html.includes("Valid-Request Delivery Health (excl. 4xx probes)"));
+    assert.ok(html.includes("All-Traffic 2xx + 3xx Share"));
     assert.ok(html.includes("24h Hourly"));
     assert.ok(html.includes("30D Daily"));
     assert.ok(html.includes("90D Daily"));

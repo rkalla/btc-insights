@@ -164,6 +164,29 @@ function formatWholeOrUsd(amount: number): string {
   return formatUsd(amount);
 }
 
+export function formatZoneStripAmounts(
+  budgetUsd: number,
+): Record<CompositeZoneId, string> {
+  const safeBudget = Number.isFinite(budgetUsd) ? Math.max(0, budgetUsd) : 0;
+  const rawAmounts = COMPOSITE_ZONES.map((z) => ({
+    id: z.id,
+    amount: roundTo(safeBudget * DYNAMIC_DCA_MULTIPLIERS[z.id], 2),
+  }));
+  const hasFractionalCents = rawAmounts.some(
+    (entry) =>
+      entry.amount < 1000 &&
+      Math.abs(entry.amount - Math.round(entry.amount)) > 1e-6,
+  );
+  const out = {} as Record<CompositeZoneId, string>;
+  for (const { id, amount } of rawAmounts) {
+    out[id] =
+      amount >= 1000
+        ? formatUsd(amount, { compact: true })
+        : formatUsd(amount, { decimals: hasFractionalCents ? 2 : 0 });
+  }
+  return out;
+}
+
 export function PersonalDrawer({
   live,
   customCompositeScore = null,
@@ -292,6 +315,10 @@ export function PersonalDrawer({
   );
 
   const periodNoun = sizing.cadence === "monthly" ? "month" : "week";
+  const zoneStripAmounts = useMemo(
+    () => formatZoneStripAmounts(sizing.budgetUsd),
+    [sizing.budgetUsd],
+  );
 
   const handleClear = () => {
     clearLocalSizingStorage();
@@ -822,7 +849,10 @@ export function PersonalDrawer({
               </div>
 
               {/* Full 5-Zone Quintile Schedule Preview */}
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+              <div
+                className="grid grid-cols-2 gap-1.5 sm:grid-cols-5"
+                data-testid="sizing-zone-strip"
+              >
                 {COMPOSITE_ZONES.map((z) => {
                   const mult = DYNAMIC_DCA_MULTIPLIERS[z.id];
                   const isCurrent = z.id === activeZone.id;
@@ -830,7 +860,8 @@ export function PersonalDrawer({
                   return (
                     <div
                       key={z.id}
-                      className="font-mono-tabular rounded-lg border px-2 py-1.5 text-center text-[10px]"
+                      data-testid={`sizing-zone-tile-${z.id}`}
+                      className="font-mono-tabular flex flex-col justify-center rounded-lg border px-1.5 py-2 text-center text-[10px] last:col-span-2 sm:last:col-span-1"
                       style={{
                         backgroundColor: isCurrent
                           ? getZoneSoftVar(z.tone)
@@ -841,13 +872,14 @@ export function PersonalDrawer({
                       }}
                     >
                       <div
-                        className="truncate font-semibold"
+                        className="font-semibold leading-tight"
                         style={{
                           color: isCurrent ? zColor : "var(--text-muted)",
                         }}
+                        data-testid={`sizing-zone-label-${z.id}`}
                         title={z.label}
                       >
-                        {z.label.split(" ")[0]}
+                        {z.label}
                       </div>
                       <div
                         className="mt-0.5 font-bold"
@@ -855,10 +887,11 @@ export function PersonalDrawer({
                       >
                         {mult.toFixed(1)}×
                       </div>
-                      <div style={{ color: "var(--text-dim)" }}>
-                        {formatUsd(sizing.budgetUsd * mult, {
-                          compact: sizing.budgetUsd * mult >= 1000,
-                        })}
+                      <div
+                        style={{ color: "var(--text-dim)" }}
+                        data-testid={`sizing-zone-amount-${z.id}`}
+                      >
+                        {zoneStripAmounts[z.id]}
                       </div>
                     </div>
                   );
