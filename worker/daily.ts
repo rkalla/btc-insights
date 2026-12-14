@@ -85,8 +85,8 @@ export interface DailySnapshotState {
   powerLawFit: OlsFitStats;
   powerLawSortedResiduals: number[];
   latestPowerLawResidual: number;
-  cycleLowsBlockFit: OlsFitStats;
-  logLogPeakFit: OlsFitStats;
+  cycleLowsBlockFit: OlsFitStats | null;
+  logLogPeakFit: OlsFitStats | null;
   troughMultiplier: number;
   tail200dPrices: number[];
   tail200wPrices: number[];
@@ -383,9 +383,9 @@ export function buildDailyArtifacts(
     powerLawFit: powerLaw.fullHistoryFit,
     powerLawSortedResiduals: powerLaw.sortedResiduals,
     latestPowerLawResidual: latestPlPoint.logResidual,
-    cycleLowsBlockFit: cycleLows.blockHeightOls,
-    logLogPeakFit: logLogPeaks.peakOls,
-    troughMultiplier: logLogPeaks.troughMultiplier,
+    cycleLowsBlockFit: cycleLows.activeBlockHeightOls,
+    logLogPeakFit: logLogPeaks.activePeakOls,
+    troughMultiplier: logLogPeaks.activeTroughMultiplier,
     tail200dPrices: btcRows.slice(-200).map((r) => r.priceUsd),
     tail200wPrices: btcRows.slice(-1400).map((r) => r.priceUsd),
     sortedMayerHistory: technical.sortedMayerHistory,

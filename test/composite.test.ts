@@ -339,6 +339,7 @@ describe("Composite Signal Spectrum & Consensus Engine", () => {
     // Power Law and Log-Log Peak must evaluate at spotAsOf date (asOfDate), NOT generatedAt date.
     const plLive = sameDayLive.live.signals.find((s) => s.id === "power-law")!;
     const llLive = sameDayLive.live.signals.find((s) => s.id === "log-log-peaks")!;
+    assert.ok(snap.logLogPeakFit !== null);
     assert.equal(plLive.modelValue, roundTo(evaluatePowerLaw(snap.powerLawFit, asOfDate), 2));
     assert.equal(llLive.modelValue, roundTo(evaluateLogLogPeak(snap.logLogPeakFit, asOfDate), 2));
 

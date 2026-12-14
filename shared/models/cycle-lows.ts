@@ -50,6 +50,8 @@ export interface CycleLowsSeriesOutput {
   anchors: BearLowAnchor[];
   blockHeightOls: OlsFitStats;
   daysSinceGenesisOls: OlsFitStats;
+  /** Strictly causal walk-forward block-height OLS active on the latest row (`null` when < 2 anchors are confirmed). */
+  activeBlockHeightOls: OlsFitStats | null;
   points: CycleLowsPointResult[];
 }
 
@@ -60,6 +62,33 @@ function emptyOlsFit(sampleCount: number): OlsFitStats {
     rSquared: 0,
     sampleCount,
   };
+}
+
+function isValidPriceRow(row: Pick<BtcDailySeedRow, "priceUsd">): boolean {
+  return Number.isFinite(row.priceUsd) && row.priceUsd > 0;
+}
+
+function isValidBlockHeightRow(
+  row: Pick<BtcDailySeedRow, "priceUsd" | "blockHeight">,
+): boolean {
+  return (
+    isValidPriceRow(row) &&
+    Number.isFinite(row.blockHeight) &&
+    row.blockHeight > 0
+  );
+}
+
+function getMaxValidDate(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
+): ISODate | null {
+  let maxDate: ISODate | null = null;
+  for (const row of rows) {
+    if (!isValidPriceRow(row)) continue;
+    if (maxDate === null || row.date > maxDate) {
+      maxDate = row.date;
+    }
+  }
+  return maxDate;
 }
 
 /**
@@ -75,14 +104,15 @@ function resolveBearLowConfirmDate(
   lowRow: Pick<BtcDailySeedRow, "date" | "priceUsd">,
   lastRowDate: ISODate,
 ): ISODate | null {
-  if (lastRowDate < spec.endDate) return null;
+  if (lastRowDate < spec.endDate || !isValidPriceRow(lowRow)) return null;
   const threshold = lowRow.priceUsd * CYCLE_LOW_RECOVERY_MULTIPLIER;
   let recoveryDate: ISODate | null = null;
   for (const row of rows) {
-    if (row.date <= lowRow.date) continue;
+    if (!isValidPriceRow(row) || row.date <= lowRow.date) continue;
     if (row.priceUsd >= threshold) {
-      recoveryDate = row.date;
-      break;
+      if (recoveryDate === null || row.date < recoveryDate) {
+        recoveryDate = row.date;
+      }
     }
   }
   if (!recoveryDate) return null;
@@ -91,21 +121,26 @@ function resolveBearLowConfirmDate(
 
 /**
  * Extracts causally confirmed bear-low price anchors (without requiring blockHeight),
- * sorted chronologically by `confirmDate`. Strictly prefix-invariant.
+ * sorted chronologically by `confirmDate`. Strictly prefix-invariant and order-independent.
  */
 export function extractConfirmedBearLowPriceAnchors(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
 ): CausalBearLowPriceAnchor[] {
-  if (rows.length === 0) return [];
-  const lastRowDate = rows[rows.length - 1].date;
+  const lastRowDate = getMaxValidDate(rows);
+  if (!lastRowDate) return [];
   const confirmed: CausalBearLowPriceAnchor[] = [];
 
   for (const spec of BEAR_LOW_WINDOWS) {
     if (lastRowDate < spec.endDate) continue;
     let best: (typeof rows)[number] | null = null;
     for (const row of rows) {
+      if (!isValidPriceRow(row)) continue;
       if (row.date < spec.startDate || row.date > spec.endDate) continue;
-      if (!best || row.priceUsd < best.priceUsd) {
+      if (
+        !best ||
+        row.priceUsd < best.priceUsd ||
+        (row.priceUsd === best.priceUsd && row.date < best.date)
+      ) {
         best = row;
       }
     }
@@ -127,21 +162,26 @@ export function extractConfirmedBearLowPriceAnchors(
 
 /**
  * Extracts causally confirmed bear-low anchors (including blockHeight),
- * sorted chronologically by `confirmDate`. Strictly prefix-invariant.
+ * sorted chronologically by `confirmDate`. Strictly prefix-invariant and order-independent.
  */
 export function extractConfirmedBearLowAnchors(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
 ): CausalBearLowAnchor[] {
-  if (rows.length === 0) return [];
-  const lastRowDate = rows[rows.length - 1].date;
+  const lastRowDate = getMaxValidDate(rows);
+  if (!lastRowDate) return [];
   const confirmed: CausalBearLowAnchor[] = [];
 
   for (const spec of BEAR_LOW_WINDOWS) {
     if (lastRowDate < spec.endDate) continue;
     let best: (typeof rows)[number] | null = null;
     for (const row of rows) {
+      if (!isValidBlockHeightRow(row)) continue;
       if (row.date < spec.startDate || row.date > spec.endDate) continue;
-      if (!best || row.priceUsd < best.priceUsd) {
+      if (
+        !best ||
+        row.priceUsd < best.priceUsd ||
+        (row.priceUsd === best.priceUsd && row.date < best.date)
+      ) {
         best = row;
       }
     }
@@ -171,15 +211,20 @@ export function extractBearLowAnchors(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
   options: { includeCurrentCycleLow?: boolean } = {},
 ): BearLowAnchor[] {
-  if (rows.length === 0) return [];
-  const lastRowDate = rows[rows.length - 1].date;
+  const lastRowDate = getMaxValidDate(rows);
+  if (!lastRowDate) return [];
   const anchors: BearLowAnchor[] = [];
 
   for (const spec of BEAR_LOW_WINDOWS) {
     let best: (typeof rows)[number] | null = null;
     for (const row of rows) {
+      if (!isValidBlockHeightRow(row)) continue;
       if (row.date < spec.startDate || row.date > spec.endDate) continue;
-      if (!best || row.priceUsd < best.priceUsd) {
+      if (
+        !best ||
+        row.priceUsd < best.priceUsd ||
+        (row.priceUsd === best.priceUsd && row.date < best.date)
+      ) {
         best = row;
       }
     }
@@ -199,8 +244,13 @@ export function extractBearLowAnchors(
   if (options.includeCurrentCycleLow) {
     let currentBest: (typeof rows)[number] | null = null;
     for (const row of rows) {
+      if (!isValidBlockHeightRow(row)) continue;
       if (row.date < CURRENT_CYCLE_LOW_CUTOFF) continue;
-      if (!currentBest || row.priceUsd < currentBest.priceUsd) {
+      if (
+        !currentBest ||
+        row.priceUsd < currentBest.priceUsd ||
+        (row.priceUsd === currentBest.priceUsd && row.date < currentBest.date)
+      ) {
         currentBest = row;
       }
     }
@@ -314,6 +364,11 @@ export function computeCycleLowsSeries(
       cachedCount = availableCount;
     }
 
+    if (!isValidBlockHeightRow(row)) {
+      points.push({ floor: null, gapPct: null, score: null });
+      continue;
+    }
+
     const floor = evaluateCycleLowsFloor(activeFit!, row.blockHeight);
     const gapPct = ((row.priceUsd / floor) - 1) * 100;
     const score = scoreCycleLows(row.priceUsd, floor);
@@ -321,10 +376,18 @@ export function computeCycleLowsSeries(
     points.push({ floor, gapPct, score });
   }
 
+  const activeBlockHeightOls =
+    confirmedAnchors.length >= 2
+      ? cachedCount === confirmedAnchors.length && activeFit !== null
+        ? activeFit
+        : fitCycleLowsModels(confirmedAnchors).blockHeightOls
+      : null;
+
   return {
     anchors,
     blockHeightOls,
     daysSinceGenesisOls,
+    activeBlockHeightOls,
     points,
   };
 }
