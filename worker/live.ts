@@ -105,14 +105,17 @@ export function computeLiveDocuments(
     { replaceLast: isSameDay, deltaDays },
   );
 
-  // 2. Realized Price & MVRV (3Y EWMA percentile)
-  const realizedPrice = snapshot.latestBtc.realizedPrice;
+  // 2. Realized Price & MVRV (3Y EWMA percentile; gracefully carries prior finalized realizedPrice during brief Coin Metrics CapMVRVCur lag)
+  const realizedPrice =
+    snapshot.latestBtc.realizedPrice ??
+    snapshot.lastKnownRealizedPrice ??
+    null;
   const liveMvrv =
     realizedPrice !== null && realizedPrice > 0
       ? inputs.spotPriceUsd / realizedPrice
       : snapshot.latestBtc.mvrv;
   const mvrvScore = scoreLiveMvrv(liveMvrv, snapshot.mvrvHistory, {
-    replaceLast: isSameDay,
+    replaceLast: isSameDay && snapshot.latestBtc.mvrv !== null,
     deltaDays,
   });
 
@@ -461,6 +464,13 @@ export function isValidDailySnapshot(
     latestBtc.blockHeight <= 0 ||
     !isNullablePositiveFinite(latestBtc.realizedPrice) ||
     !isNullablePositiveFinite(latestBtc.mvrv)
+  ) {
+    return false;
+  }
+
+  if (
+    s.lastKnownRealizedPrice !== undefined &&
+    !isNullablePositiveFinite(s.lastKnownRealizedPrice)
   ) {
     return false;
   }

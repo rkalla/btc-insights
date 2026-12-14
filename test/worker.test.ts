@@ -23,11 +23,17 @@ import type {
 import {
   DAILY_SNAPSHOT_VERSION,
   backfillFilledGoldRows,
+  backfillNullMvrvRows,
+  buildDailyArtifacts,
   mergeDailyRows,
   runDailyWorker,
   type PersistedDailyRows,
 } from "../worker/daily.ts";
-import { isValidDailySnapshot, runLiveWorker } from "../worker/live.ts";
+import {
+  computeLiveDocuments,
+  isValidDailySnapshot,
+  runLiveWorker,
+} from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 import {
   LockContentionError,
@@ -1649,5 +1655,79 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.ok(Math.abs(liveRate.annualizedPct - 8.76) < 1e-2);
     assert.ok(calledUrls.some((u) => u.includes("deribit.com")));
     assert.ok(calledUrls.some((u) => u.includes("futures.kraken.com")));
+  });
+
+  test("backfillNullMvrvRows repairs delayed Coin Metrics CapMVRVCur and live worker falls back to lastKnownRealizedPrice", () => {
+    const seed = loadSeedDataset();
+    const lastBtc = seed.btc[seed.btc.length - 1];
+    const nextDate = addDays(lastBtc.date, 1);
+
+    const btcWithNullMvrv = [
+      ...seed.btc,
+      {
+        date: nextDate,
+        priceUsd: 47_662,
+        mvrv: null,
+        realizedPrice: null,
+        blkCnt: 168,
+        blockHeight: lastBtc.blockHeight + 168,
+      },
+    ];
+    const goldExt = [
+      ...seed.gold,
+      { ...seed.gold[seed.gold.length - 1], date: nextDate, filled: true },
+    ];
+    const macroExt = [
+      ...seed.macro,
+      { ...seed.macro[seed.macro.length - 1], date: nextDate },
+    ];
+    const fundingExt = [
+      ...seed.funding,
+      { date: nextDate, annualizedPct: -5, sampleHours: 24, source: "deribit" as const },
+    ];
+
+    // Before Coin Metrics finalizes CapMVRVCur: live worker still scores all 5 pillars via lastKnownRealizedPrice!
+    const built = buildDailyArtifacts(btcWithNullMvrv, goldExt, macroExt, fundingExt, `${nextDate}T23:59:59.000Z`);
+    assert.equal(built.snapshot.latestBtc.realizedPrice, null);
+    assert.equal(built.snapshot.lastKnownRealizedPrice, lastBtc.realizedPrice);
+
+    const { live } = computeLiveDocuments(
+      built.snapshot,
+      {
+        spotPriceUsd: 47_200,
+        change24hPct: -1.2,
+        spotSource: "coinbase",
+        spotStale: false,
+        spotAsOf: `${addDays(nextDate, 1)}T02:15:00.000Z`,
+        blockHeight: lastBtc.blockHeight + 200,
+        blockHeightSource: "mempool.space",
+        blockHeightStale: false,
+        blockHeightAsOf: `${addDays(nextDate, 1)}T02:15:00.000Z`,
+        goldPriceUsd: goldExt[goldExt.length - 1].closeUsd,
+        goldFilled: true,
+        goldSourceDate: goldExt[goldExt.length - 1].sourceDate,
+        goldSource: "comex-gc-f",
+        goldStale: false,
+        goldAsOf: `${goldExt[goldExt.length - 1].sourceDate}T21:00:00.000Z`,
+      },
+      `${addDays(nextDate, 1)}T02:15:00.000Z`,
+    );
+    const mvrvSig = live.signals.find((s) => s.id === "onchain-mvrv");
+    assert.ok(mvrvSig && mvrvSig.effectiveWeight === 0.2);
+    assert.ok(mvrvSig.displayReading !== "Unavailable");
+
+    // Once Coin Metrics publishes CapMVRVCur, backfillNullMvrvRows repairs the row cleanly.
+    const bf = backfillNullMvrvRows(btcWithNullMvrv, [
+      {
+        date: nextDate,
+        priceUsd: 47_662,
+        mvrv: 0.935,
+        realizedPrice: 47_662 / 0.935,
+        blkCnt: 168,
+      },
+    ]);
+    assert.equal(bf.backfilledCount, 1);
+    assert.equal(bf.btc[bf.btc.length - 1].mvrv, 0.935);
+    assert.ok(Math.abs(bf.btc[bf.btc.length - 1].realizedPrice! - 47_662 / 0.935) < 1e-6);
   });
 });
