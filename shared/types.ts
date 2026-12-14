@@ -230,6 +230,7 @@ export interface StartYearSensitivityFit extends OlsFitStats {
 export interface BearLowAnchor {
   label: string;
   date: ISODate;
+  confirmDate?: ISODate;
   price: number;
   blockHeight: number;
   daysSinceGenesis: number;

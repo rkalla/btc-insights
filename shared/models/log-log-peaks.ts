@@ -5,26 +5,48 @@ import type {
   ISODate,
   OlsFitStats,
 } from "../types.ts";
+import { extractConfirmedBearLowPriceAnchors } from "./cycle-lows.ts";
 
 interface PeakWindowSpec {
   label: string;
-  startDate: string;
-  endDate: string;
+  startDate: ISODate;
+  endDate: ISODate;
 }
 
-const INSTITUTIONAL_PEAK_WINDOWS: readonly PeakWindowSpec[] = [
+export const INSTITUTIONAL_PEAK_WINDOWS: readonly PeakWindowSpec[] = [
   { label: "Cycle 2 Peak (Dec 2017)", startDate: "2017-01-01", endDate: "2018-03-01" },
   { label: "Cycle 3 Peak (Nov 2021)", startDate: "2021-01-01", endDate: "2022-01-01" },
   { label: "Cycle 4 Peak (Oct 2025)", startDate: "2024-01-01", endDate: "2026-01-01" },
 ];
 
-export const DEFAULT_TROUGH_MULTIPLIER = 0.2087;
+/**
+ * Post-peak drawdown threshold (-40% off the window peak) required in addition
+ * to window closure before admitting a cycle peak anchor into the walk-forward
+ * historical series.
+ */
+export const PEAK_CONFIRM_DRAWDOWN_MULTIPLIER = 0.6;
+
+/**
+ * Transparent pre-confirmation fallback trough multiplier (0.20 = -80% below peak curve)
+ * used only if no post-2017 bear low has been causally confirmed yet (or as a UI fallback
+ * if models.json lacks a valid multiplier). Never hardcodes an ex-post fitted ratio.
+ */
+export const PRE_CONFIRMATION_TROUGH_MULTIPLIER = 0.2;
+
+const POST_2017_BEAR_CUTOFF: ISODate = "2018-01-01";
+const TROUGH_MULTIPLIER_MIN = 0.12;
+const TROUGH_MULTIPLIER_MAX = 0.45;
 
 export interface PeakAnchor {
   label: string;
   date: ISODate;
+  confirmDate?: ISODate;
   price: number;
   daysSinceGenesis: number;
+}
+
+export interface CausalPeakAnchor extends PeakAnchor {
+  confirmDate: ISODate;
 }
 
 export interface LogLogPeaksPointResult {
@@ -42,9 +64,87 @@ export interface LogLogPeaksSeriesOutput {
   points: LogLogPeaksPointResult[];
 }
 
+function emptyOlsFit(sampleCount: number): OlsFitStats {
+  return {
+    intercept: 0,
+    slope: 0,
+    rSquared: 0,
+    sampleCount,
+  };
+}
+
+/**
+ * Resolves the strictly causal confirmation date for a finalized cycle peak window.
+ * A window peak is confirmed on `max(spec.endDate, firstDrawdownDate)` where:
+ *   1. The dataset extends through `spec.endDate` (so the window max cannot change), and
+ *   2. Spot has subsequently drawn down >= 40% (`<= 0.60 * peakPrice`) from the peak.
+ * Returns `null` if either condition has not yet occurred in `rows`.
+ */
+function resolvePeakConfirmDate(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
+  spec: PeakWindowSpec,
+  peakRow: Pick<BtcDailySeedRow, "date" | "priceUsd">,
+  lastRowDate: ISODate,
+): ISODate | null {
+  if (lastRowDate < spec.endDate) return null;
+  const threshold = peakRow.priceUsd * PEAK_CONFIRM_DRAWDOWN_MULTIPLIER;
+  let drawdownDate: ISODate | null = null;
+  for (const row of rows) {
+    if (row.date <= peakRow.date) continue;
+    if (row.priceUsd <= threshold) {
+      drawdownDate = row.date;
+      break;
+    }
+  }
+  if (!drawdownDate) return null;
+  return drawdownDate > spec.endDate ? drawdownDate : spec.endDate;
+}
+
+/**
+ * Extracts causally confirmed institutional peak anchors sorted by `confirmDate`.
+ * Strictly prefix-invariant.
+ */
+export function extractConfirmedPeakAnchors(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
+): CausalPeakAnchor[] {
+  if (rows.length === 0) return [];
+  const lastRowDate = rows[rows.length - 1].date;
+  const confirmed: CausalPeakAnchor[] = [];
+
+  for (const spec of INSTITUTIONAL_PEAK_WINDOWS) {
+    if (lastRowDate < spec.endDate) continue;
+    let best: (typeof rows)[number] | null = null;
+    for (const row of rows) {
+      if (row.date < spec.startDate || row.date > spec.endDate) continue;
+      if (!best || row.priceUsd > best.priceUsd) {
+        best = row;
+      }
+    }
+    if (!best) continue;
+    const confirmDate = resolvePeakConfirmDate(rows, spec, best, lastRowDate);
+    if (!confirmDate) continue;
+    confirmed.push({
+      label: spec.label,
+      date: best.date,
+      confirmDate,
+      price: best.priceUsd,
+      daysSinceGenesis: daysSinceGenesis(best.date),
+    });
+  }
+
+  confirmed.sort((a, b) => a.confirmDate.localeCompare(b.confirmDate));
+  return confirmed;
+}
+
+/**
+ * Extracts full-sample institutional peak anchors for latest/forward `models.json` display.
+ * Walk-forward scoring uses `extractConfirmedPeakAnchors` exclusively.
+ */
 export function extractPeakAnchors(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
 ): PeakAnchor[] {
+  if (rows.length === 0) return [];
+  const lastRowDate = rows[rows.length - 1].date;
   const anchors: PeakAnchor[] = [];
   for (const spec of INSTITUTIONAL_PEAK_WINDOWS) {
     let best: (typeof rows)[number] | null = null;
@@ -55,9 +155,11 @@ export function extractPeakAnchors(
       }
     }
     if (best) {
+      const confirmDate = resolvePeakConfirmDate(rows, spec, best, lastRowDate);
       anchors.push({
         label: spec.label,
         date: best.date,
+        ...(confirmDate ? { confirmDate } : {}),
         price: best.priceUsd,
         daysSinceGenesis: daysSinceGenesis(best.date),
       });
@@ -71,20 +173,39 @@ export function evaluateLogLogPeak(peakOls: OlsFitStats, date: ISODate): number 
   return 10 ** (peakOls.intercept + peakOls.slope * Math.log10(days));
 }
 
+function troughMultiplierFromLow(
+  lowPrice: number,
+  lowDate: ISODate,
+  peakOls: OlsFitStats,
+): number {
+  const peakAtLow = evaluateLogLogPeak(peakOls, lowDate);
+  if (peakAtLow <= 0 || !Number.isFinite(peakAtLow)) {
+    return PRE_CONFIRMATION_TROUGH_MULTIPLIER;
+  }
+  return clamp(lowPrice / peakAtLow, TROUGH_MULTIPLIER_MIN, TROUGH_MULTIPLIER_MAX);
+}
+
+/**
+ * Computes the parallel trough multiplier causally using only post-2017 bear lows
+ * confirmed on or before `asOfDate` (defaulting to the final row's date).
+ * Falls back to `PRE_CONFIRMATION_TROUGH_MULTIPLIER` (0.20) only if no post-2017
+ * bear low has been confirmed yet.
+ */
 export function computeTroughMultiplier(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
   peakOls: OlsFitStats,
+  asOfDate?: ISODate,
 ): number {
-  let bear2022: (typeof rows)[number] | null = null;
-  for (const row of rows) {
-    if (row.date < "2022-01-01" || row.date > "2023-06-01") continue;
-    if (!bear2022 || row.priceUsd < bear2022.priceUsd) {
-      bear2022 = row;
-    }
+  if (rows.length === 0) return PRE_CONFIRMATION_TROUGH_MULTIPLIER;
+  const cutoffDate = asOfDate ?? rows[rows.length - 1].date;
+  const confirmedPost2017Lows = extractConfirmedBearLowPriceAnchors(rows).filter(
+    (a) => a.date >= POST_2017_BEAR_CUTOFF && a.confirmDate <= cutoffDate,
+  );
+  if (confirmedPost2017Lows.length === 0) {
+    return PRE_CONFIRMATION_TROUGH_MULTIPLIER;
   }
-  if (!bear2022) return DEFAULT_TROUGH_MULTIPLIER;
-  const peakAtLow = evaluateLogLogPeak(peakOls, bear2022.date);
-  return peakAtLow > 0 ? clamp(bear2022.priceUsd / peakAtLow, 0.12, 0.45) : DEFAULT_TROUGH_MULTIPLIER;
+  const latestLow = confirmedPost2017Lows[confirmedPost2017Lows.length - 1];
+  return troughMultiplierFromLow(latestLow.price, latestLow.date, peakOls);
 }
 
 export function scoreLogLogPeaks(
@@ -125,47 +246,91 @@ export function buildForwardPeakTargets(
 }
 
 /**
- * Walk-forward Post-2017 Diminishing-Return Log-Log Model (P ∝ days^~2.96–2.98).
+ * Strictly causal walk-forward Post-2017 Diminishing-Return Log-Log Model (P ∝ days^~2.96–2.98).
+ * Historical walk-forward `points` admit each peak anchor only on `row.date >= confirmDate`
+ * (window closed AND >= 40% post-peak drawdown), and compute `troughMultiplier` on each day t
+ * using only post-2017 bear lows confirmed on or before day t against the active peak OLS.
+ * Guarantees bit-exact prefix invariance.
  */
 export function computeLogLogPeaksSeries(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
 ): LogLogPeaksSeriesOutput {
   const anchors = extractPeakAnchors(rows);
-  if (anchors.length < 2) {
-    throw new Error(`Log-Log Peaks requires >= 2 peak anchors (got ${anchors.length})`);
+  let peakOls: OlsFitStats;
+  let troughMultiplier: number;
+  let cycleTargets: ForwardPeakTarget[];
+
+  if (anchors.length >= 2) {
+    peakOls = fitOls(
+      anchors.map((a) => Math.log10(a.daysSinceGenesis)),
+      anchors.map((a) => Math.log10(a.price)),
+    );
+    troughMultiplier = computeTroughMultiplier(rows, peakOls);
+    cycleTargets = buildForwardPeakTargets(peakOls);
+  } else {
+    peakOls = emptyOlsFit(anchors.length);
+    troughMultiplier = PRE_CONFIRMATION_TROUGH_MULTIPLIER;
+    cycleTargets = [];
   }
 
-  const peakOls = fitOls(
-    anchors.map((a) => Math.log10(a.daysSinceGenesis)),
-    anchors.map((a) => Math.log10(a.price)),
+  const confirmedPeaks = extractConfirmedPeakAnchors(rows);
+  const confirmedPost2017Lows = extractConfirmedBearLowPriceAnchors(rows).filter(
+    (a) => a.date >= POST_2017_BEAR_CUTOFF,
   );
-  const troughMultiplier = computeTroughMultiplier(rows, peakOls);
 
   const points: LogLogPeaksPointResult[] = [];
-  let cachedCount = -1;
+  let cachedPeakCount = -1;
+  let cachedBearLowCount = -1;
   let activeFit: OlsFitStats | null = null;
-  let activeTroughMult = DEFAULT_TROUGH_MULTIPLIER;
+  let activeTroughMult = PRE_CONFIRMATION_TROUGH_MULTIPLIER;
 
   for (const row of rows) {
-    let availableCount = 0;
-    for (const anchor of anchors) {
-      if (anchor.date <= row.date) availableCount += 1;
+    let availablePeakCount = 0;
+    for (const anchor of confirmedPeaks) {
+      if (anchor.confirmDate <= row.date) {
+        availablePeakCount += 1;
+      } else {
+        break;
+      }
     }
 
-    if (availableCount < 2) {
+    if (availablePeakCount < 2) {
       points.push({ peak: null, trough: null, gapPct: null, score: null });
       continue;
     }
 
-    if (availableCount !== cachedCount) {
-      const subset = anchors.slice(0, availableCount);
+    let availableBearLowCount = 0;
+    for (const low of confirmedPost2017Lows) {
+      if (low.confirmDate <= row.date) {
+        availableBearLowCount += 1;
+      } else {
+        break;
+      }
+    }
+
+    if (availablePeakCount !== cachedPeakCount) {
+      const subset = confirmedPeaks.slice(0, availablePeakCount);
       activeFit = fitOls(
         subset.map((a) => Math.log10(a.daysSinceGenesis)),
         subset.map((a) => Math.log10(a.price)),
       );
-      activeTroughMult =
-        availableCount >= 3 ? troughMultiplier : DEFAULT_TROUGH_MULTIPLIER;
-      cachedCount = availableCount;
+      cachedPeakCount = availablePeakCount;
+      // Re-evaluate troughMultiplier whenever the active peak curve updates.
+      cachedBearLowCount = -1;
+    }
+
+    if (availableBearLowCount !== cachedBearLowCount) {
+      if (availableBearLowCount > 0) {
+        const latestLow = confirmedPost2017Lows[availableBearLowCount - 1];
+        activeTroughMult = troughMultiplierFromLow(
+          latestLow.price,
+          latestLow.date,
+          activeFit!,
+        );
+      } else {
+        activeTroughMult = PRE_CONFIRMATION_TROUGH_MULTIPLIER;
+      }
+      cachedBearLowCount = availableBearLowCount;
     }
 
     const peak = evaluateLogLogPeak(activeFit!, row.date);
@@ -180,7 +345,7 @@ export function computeLogLogPeaksSeries(
     anchors,
     peakOls,
     troughMultiplier,
-    cycleTargets: buildForwardPeakTargets(peakOls),
+    cycleTargets,
     points,
   };
 }

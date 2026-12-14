@@ -58,4 +58,14 @@ describe("Power Law of Cycle Lows (Krueger / PlanC)", () => {
     assert.ok(scoreCycleLows(42_500, floor) < 10);
     assert.ok(scoreCycleLows(latest.priceUsd, floor) < 10);
   });
+
+  test("records strictly causal confirmDate for every finalized bear-low anchor", () => {
+    assert.deepEqual(
+      series.anchors.map((a) => a.confirmDate),
+      ["2012-03-01", "2015-12-31", "2019-06-01", "2023-10-23"],
+    );
+    for (const anchor of series.anchors) {
+      assert.ok(anchor.confirmDate && anchor.confirmDate > anchor.date);
+    }
+  });
 });

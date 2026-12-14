@@ -2,23 +2,43 @@ import { clamp, daysSinceGenesis, fitOls } from "../math.ts";
 import type {
   BearLowAnchor,
   BtcDailySeedRow,
+  ISODate,
   OlsFitStats,
 } from "../types.ts";
 
 interface AnchorWindowSpec {
   label: string;
-  startDate: string;
-  endDate: string;
+  startDate: ISODate;
+  endDate: ISODate;
 }
 
-const BEAR_LOW_WINDOWS: readonly AnchorWindowSpec[] = [
+export const BEAR_LOW_WINDOWS: readonly AnchorWindowSpec[] = [
   { label: "Genesis Era Low (Nov 2011)", startDate: "2011-06-01", endDate: "2012-03-01" },
   { label: "Cycle 1 Low (Jan 2015)", startDate: "2014-01-01", endDate: "2015-12-31" },
   { label: "Cycle 2 Low (Dec 2018)", startDate: "2018-01-01", endDate: "2019-06-01" },
   { label: "Cycle 3 Low (Nov 2022)", startDate: "2022-01-01", endDate: "2023-06-01" },
 ];
 
+/**
+ * Minimum post-low spot recovery multiple (+100% off the window low) required
+ * in addition to window closure before admitting a bear-low anchor into the
+ * walk-forward historical series.
+ */
+export const CYCLE_LOW_RECOVERY_MULTIPLIER = 2.0;
+
 export const CURRENT_CYCLE_LOW_CUTOFF = "2025-11-01";
+
+export interface CausalBearLowPriceAnchor {
+  label: string;
+  date: ISODate;
+  confirmDate: ISODate;
+  price: number;
+  daysSinceGenesis: number;
+}
+
+export interface CausalBearLowAnchor extends BearLowAnchor {
+  confirmDate: ISODate;
+}
 
 export interface CycleLowsPointResult {
   floor: number | null;
@@ -33,10 +53,126 @@ export interface CycleLowsSeriesOutput {
   points: CycleLowsPointResult[];
 }
 
+function emptyOlsFit(sampleCount: number): OlsFitStats {
+  return {
+    intercept: 0,
+    slope: 0,
+    rSquared: 0,
+    sampleCount,
+  };
+}
+
+/**
+ * Resolves the strictly causal confirmation date for a finalized bear-low window.
+ * A window minimum is confirmed on `max(spec.endDate, firstRecoveryDate)` where:
+ *   1. The dataset extends through `spec.endDate` (so the window min cannot change), and
+ *   2. Spot has subsequently rallied >= +100% (`2.0x`) above the window low.
+ * Returns `null` if either condition has not yet occurred in `rows`.
+ */
+function resolveBearLowConfirmDate(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
+  spec: AnchorWindowSpec,
+  lowRow: Pick<BtcDailySeedRow, "date" | "priceUsd">,
+  lastRowDate: ISODate,
+): ISODate | null {
+  if (lastRowDate < spec.endDate) return null;
+  const threshold = lowRow.priceUsd * CYCLE_LOW_RECOVERY_MULTIPLIER;
+  let recoveryDate: ISODate | null = null;
+  for (const row of rows) {
+    if (row.date <= lowRow.date) continue;
+    if (row.priceUsd >= threshold) {
+      recoveryDate = row.date;
+      break;
+    }
+  }
+  if (!recoveryDate) return null;
+  return recoveryDate > spec.endDate ? recoveryDate : spec.endDate;
+}
+
+/**
+ * Extracts causally confirmed bear-low price anchors (without requiring blockHeight),
+ * sorted chronologically by `confirmDate`. Strictly prefix-invariant.
+ */
+export function extractConfirmedBearLowPriceAnchors(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
+): CausalBearLowPriceAnchor[] {
+  if (rows.length === 0) return [];
+  const lastRowDate = rows[rows.length - 1].date;
+  const confirmed: CausalBearLowPriceAnchor[] = [];
+
+  for (const spec of BEAR_LOW_WINDOWS) {
+    if (lastRowDate < spec.endDate) continue;
+    let best: (typeof rows)[number] | null = null;
+    for (const row of rows) {
+      if (row.date < spec.startDate || row.date > spec.endDate) continue;
+      if (!best || row.priceUsd < best.priceUsd) {
+        best = row;
+      }
+    }
+    if (!best) continue;
+    const confirmDate = resolveBearLowConfirmDate(rows, spec, best, lastRowDate);
+    if (!confirmDate) continue;
+    confirmed.push({
+      label: spec.label,
+      date: best.date,
+      confirmDate,
+      price: best.priceUsd,
+      daysSinceGenesis: daysSinceGenesis(best.date),
+    });
+  }
+
+  confirmed.sort((a, b) => a.confirmDate.localeCompare(b.confirmDate));
+  return confirmed;
+}
+
+/**
+ * Extracts causally confirmed bear-low anchors (including blockHeight),
+ * sorted chronologically by `confirmDate`. Strictly prefix-invariant.
+ */
+export function extractConfirmedBearLowAnchors(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
+): CausalBearLowAnchor[] {
+  if (rows.length === 0) return [];
+  const lastRowDate = rows[rows.length - 1].date;
+  const confirmed: CausalBearLowAnchor[] = [];
+
+  for (const spec of BEAR_LOW_WINDOWS) {
+    if (lastRowDate < spec.endDate) continue;
+    let best: (typeof rows)[number] | null = null;
+    for (const row of rows) {
+      if (row.date < spec.startDate || row.date > spec.endDate) continue;
+      if (!best || row.priceUsd < best.priceUsd) {
+        best = row;
+      }
+    }
+    if (!best) continue;
+    const confirmDate = resolveBearLowConfirmDate(rows, spec, best, lastRowDate);
+    if (!confirmDate) continue;
+    confirmed.push({
+      label: spec.label,
+      date: best.date,
+      confirmDate,
+      price: best.priceUsd,
+      blockHeight: best.blockHeight,
+      daysSinceGenesis: daysSinceGenesis(best.date),
+    });
+  }
+
+  confirmed.sort((a, b) => a.confirmDate.localeCompare(b.confirmDate));
+  return confirmed;
+}
+
+/**
+ * Extracts full-sample bear-low anchors for latest/forward `models.json` display.
+ * Each finalized historical anchor includes its causal `confirmDate` when confirmed.
+ * Walk-forward scoring uses `extractConfirmedBearLowAnchors` exclusively.
+ */
 export function extractBearLowAnchors(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
   options: { includeCurrentCycleLow?: boolean } = {},
 ): BearLowAnchor[] {
+  if (rows.length === 0) return [];
+  const lastRowDate = rows[rows.length - 1].date;
   const anchors: BearLowAnchor[] = [];
 
   for (const spec of BEAR_LOW_WINDOWS) {
@@ -48,9 +184,11 @@ export function extractBearLowAnchors(
       }
     }
     if (best) {
+      const confirmDate = resolveBearLowConfirmDate(rows, spec, best, lastRowDate);
       anchors.push({
         label: spec.label,
         date: best.date,
+        ...(confirmDate ? { confirmDate } : {}),
         price: best.priceUsd,
         blockHeight: best.blockHeight,
         daysSinceGenesis: daysSinceGenesis(best.date),
@@ -131,24 +269,38 @@ export function scoreCycleLows(price: number, floor: number): number {
 }
 
 /**
- * Walk-forward Power Law of Cycle Lows (Krueger / PlanC).
- * Only uses historical bear-low anchors strictly known on or before day t.
+ * Strictly causal walk-forward Power Law of Cycle Lows (Krueger / PlanC).
+ * Historical walk-forward `points` admit a bear-low anchor only on `row.date >= confirmDate`
+ * (window closed AND >= +100% post-low recovery), guaranteeing bit-exact prefix invariance.
+ * Full-sample `anchors`, `blockHeightOls`, and `daysSinceGenesisOls` are kept cleanly
+ * separated for latest/forward `models.json` display.
  */
 export function computeCycleLowsSeries(
   rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
   options: { includeCurrentCycleLow?: boolean } = {},
 ): CycleLowsSeriesOutput {
   const anchors = extractBearLowAnchors(rows, options);
-  const { blockHeightOls, daysSinceGenesisOls } = fitCycleLowsModels(anchors);
+  const { blockHeightOls, daysSinceGenesisOls } =
+    anchors.length >= 2
+      ? fitCycleLowsModels(anchors)
+      : {
+          blockHeightOls: emptyOlsFit(anchors.length),
+          daysSinceGenesisOls: emptyOlsFit(anchors.length),
+        };
 
+  const confirmedAnchors = extractConfirmedBearLowAnchors(rows);
   const points: CycleLowsPointResult[] = [];
   let cachedCount = -1;
   let activeFit: OlsFitStats | null = null;
 
   for (const row of rows) {
     let availableCount = 0;
-    for (const anchor of anchors) {
-      if (anchor.date <= row.date) availableCount += 1;
+    for (const anchor of confirmedAnchors) {
+      if (anchor.confirmDate <= row.date) {
+        availableCount += 1;
+      } else {
+        break;
+      }
     }
 
     if (availableCount < 2) {
@@ -157,7 +309,7 @@ export function computeCycleLowsSeries(
     }
 
     if (availableCount !== cachedCount) {
-      const subset = anchors.slice(0, availableCount);
+      const subset = confirmedAnchors.slice(0, availableCount);
       activeFit = fitCycleLowsModels(subset).blockHeightOls;
       cachedCount = availableCount;
     }

@@ -9,7 +9,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { clamp, parseUtcDateMs, roundTo } from "../../shared/math.ts";
-import { DEFAULT_TROUGH_MULTIPLIER } from "../../shared/models/log-log-peaks.ts";
+import { PRE_CONFIRMATION_TROUGH_MULTIPLIER } from "../../shared/models/log-log-peaks.ts";
 import {
   VOL_COMPRESSED_DRAWDOWN_MAX,
   VOL_COMPRESSED_DRAWDOWN_MIN,
@@ -158,7 +158,7 @@ export function buildCycleRoadmapRows(
     Number.isFinite(models.logLogPeaks.troughMultiplier) &&
     models.logLogPeaks.troughMultiplier > 0
       ? models.logLogPeaks.troughMultiplier
-      : DEFAULT_TROUGH_MULTIPLIER;
+      : PRE_CONFIRMATION_TROUGH_MULTIPLIER;
 
   const byDate = new Map(models.projections2027To2040.map((p) => [p.date, p]));
 
@@ -454,7 +454,7 @@ export function VolatilityLab({
       (Number.isFinite(models.logLogPeaks.troughMultiplier) &&
       models.logLogPeaks.troughMultiplier > 0
         ? models.logLogPeaks.troughMultiplier
-        : DEFAULT_TROUGH_MULTIPLIER)) *
+        : PRE_CONFIRMATION_TROUGH_MULTIPLIER)) *
       100,
   );
 
