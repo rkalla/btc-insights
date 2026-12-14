@@ -62,33 +62,45 @@ export interface VolatilityCurveToggles {
   analogues: boolean;
 }
 
+export interface VolatilityOptionFlags {
+  isMobile?: boolean;
+}
+
 const MARKET_ANALOGUES: ReadonlyArray<{
   label: string;
+  mobileLabel: string;
   volPct: number;
   colorDark: string;
   colorLight: string;
   labelPosition: "insideEndTop" | "insideEndBottom";
+  mobileLabelPosition: "insideStartTop" | "insideStartBottom";
 }> = [
   {
     label: "NVDA / TSLA (~50%)",
+    mobileLabel: "NVDA ~50%",
     volPct: 50,
     colorDark: "#fb923c",
     colorLight: "#c2410c",
     labelPosition: "insideEndTop",
+    mobileLabelPosition: "insideStartTop",
   },
   {
     label: "QQQ / Nasdaq 100 (~22%)",
+    mobileLabel: "QQQ ~22%",
     volPct: 22,
     colorDark: "#38bdf8",
     colorLight: "#0369a1",
     labelPosition: "insideEndTop",
+    mobileLabelPosition: "insideStartTop",
   },
   {
     label: "S&P 500 & Gold Floor (~15%)",
+    mobileLabel: "S&P/Gold ~15%",
     volPct: 15,
     colorDark: "#fbbf24",
     colorLight: "#92400e",
     labelPosition: "insideEndBottom",
+    mobileLabelPosition: "insideStartBottom",
   },
 ];
 
@@ -220,7 +232,9 @@ export function buildVolatilityExplorerOption(
   history: HistoryDocument,
   theme: ThemeMode,
   toggles: VolatilityCurveToggles,
+  options: VolatilityOptionFlags = {},
 ): EChartsCoreOption {
+  const isMobile = Boolean(options?.isMobile);
   const isDark = theme === "dark";
   const textColor = isDark ? "#9fb0c7" : "#475569";
   const gridLine = isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.08)";
@@ -289,10 +303,11 @@ export function buildVolatilityExplorerOption(
           opacity: 0.75,
         },
         label: {
-          position: a.labelPosition,
-          formatter: a.label,
+          position: isMobile ? a.mobileLabelPosition : a.labelPosition,
+          formatter: isMobile ? a.mobileLabel : a.label,
           color: isDark ? a.colorDark : a.colorLight,
-          fontSize: 10,
+          fontSize: isMobile ? 9.5 : 10,
+          ...(isMobile ? { distance: 2 } : {}),
           fontFamily: "Geist Mono, monospace",
         },
       });
@@ -380,8 +395,8 @@ export function buildVolatilityExplorerOption(
     animation: false,
     backgroundColor: "transparent",
     grid: {
-      left: 52,
-      right: 20,
+      left: isMobile ? 42 : 52,
+      right: isMobile ? 12 : 20,
       top: 24,
       bottom: 34,
     },
@@ -441,6 +456,9 @@ export function VolatilityLab({
   const chartRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
 
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false,
+  );
   const [toggles, setToggles] = useState<VolatilityCurveToggles>({
     rawExponential: true,
     asymptoticGoldFloor: true,
@@ -474,8 +492,8 @@ export function VolatilityLab({
   );
 
   const chartOption = useMemo(
-    () => buildVolatilityExplorerOption(history, theme, toggles),
-    [history, theme, toggles],
+    () => buildVolatilityExplorerOption(history, theme, toggles, { isMobile }),
+    [history, theme, toggles, isMobile],
   );
 
   useEffect(() => {
@@ -489,7 +507,11 @@ export function VolatilityLab({
       ro = new ResizeObserver(() => chart.resize());
       ro.observe(el);
     }
-    const onResize = () => chart.resize();
+    const onResize = () => {
+      setIsMobile(window.innerWidth < 640);
+      chart.resize();
+    };
+    onResize();
     window.addEventListener("resize", onResize);
 
     return () => {
@@ -548,7 +570,7 @@ export function VolatilityLab({
             type="button"
             onClick={onOpenProjectionsPreset}
             data-testid="vol-lab-open-chart"
-            className="btc-btn rounded-lg px-3 py-1.5 text-xs font-semibold"
+            className="btc-btn min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-semibold sm:min-h-[32px]"
           >
             Open 2030s Preset on Chart ↑
           </button>
@@ -573,13 +595,146 @@ export function VolatilityLab({
         </div>
 
         <div
-          className="btc-inset overflow-x-auto rounded-xl"
+          className="btc-inset rounded-xl"
           data-testid="cycle-roadmap-table"
           tabIndex={0}
           role="region"
           aria-label="2030s Cycle Roadmap comparison table"
         >
-          <table className="font-mono-tabular w-full min-w-[700px] border-collapse text-xs">
+          {/* Mobile (< md) stacked card view */}
+          <div
+            className="space-y-2.5 p-3 md:hidden"
+            data-testid="cycle-roadmap-mobile-cards"
+          >
+            {roadmapRows.map((row) => (
+              <div
+                key={row.peakYear}
+                data-testid={`roadmap-card-${row.bearYear}`}
+                className="font-mono-tabular rounded-xl border p-3 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div
+                  className="flex flex-wrap items-baseline justify-between gap-1 border-b pb-2"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div
+                    className="font-semibold"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    {row.peakYear} Peak → {row.bearYear} Bear
+                  </div>
+                  <div
+                    className="text-[11px]"
+                    style={{ color: "var(--text-dim)" }}
+                  >
+                    {row.studyLabel}
+                  </div>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                  <div>
+                    <div
+                      className="text-[11px]"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      Linear Channel
+                    </div>
+                    <div
+                      className="font-semibold"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {formatUsd(row.linearCeiling, { compact: true })}
+                    </div>
+                  </div>
+                  <div>
+                    <div
+                      className="text-[11px]"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      Log-Log (Base)
+                    </div>
+                    <div
+                      className="font-bold"
+                      style={{ color: "var(--tone-emerald)" }}
+                    >
+                      {formatUsd(row.logLogPeak, { compact: true })}
+                    </div>
+                  </div>
+                  <div>
+                    <div
+                      className="text-[11px]"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      Semi-Log (~27%)
+                    </div>
+                    <div
+                      className="font-semibold"
+                      style={{ color: "var(--tone-cyan)" }}
+                    >
+                      {formatUsd(row.semiLogCagr, { compact: true })}
+                    </div>
+                  </div>
+                  <div>
+                    <div
+                      className="text-[11px]"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      Static -{staticCrashPct}% Floor
+                    </div>
+                    <div
+                      className="font-semibold"
+                      style={{ color: "var(--tone-rose)" }}
+                    >
+                      {formatUsd(row.staticBearFloor, { compact: true })}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="mt-2.5 rounded-lg border px-2.5 py-2"
+                  style={{
+                    backgroundColor: "var(--bg-inset)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div
+                    className="text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Vol-Compressed Floor (Bear Year)
+                  </div>
+                  <div
+                    className="mt-0.5 font-bold"
+                    style={{ color: "var(--accent-brand)" }}
+                  >
+                    {formatUsd(row.compressedFloorLow, { compact: true })} –{" "}
+                    {formatUsd(row.compressedFloorHigh, { compact: true })}
+                  </div>
+                  <div
+                    className="mt-0.5 text-[11px]"
+                    style={{ color: "var(--text-dim)" }}
+                  >
+                    Mid {formatUsd(row.compressedFloorMid, { compact: true })} (
+                    {row.impliedDrawdownLowPct}% to {row.impliedDrawdownHighPct}%
+                    dd · Vol {row.baseVolPct}–{row.upperVolPct}%)
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tablet (md..lg) scroll cue + Desktop (md+) full table */}
+          <p
+            className="font-mono-tabular hidden px-3.5 pt-2.5 text-right text-[11px] md:block lg:hidden"
+            style={{ color: "var(--text-dim)" }}
+          >
+            Scroll horizontally for all columns →
+          </p>
+          <div className="hidden overflow-x-auto md:block">
+            <table className="font-mono-tabular w-full min-w-[700px] border-collapse text-xs">
             <thead>
               <tr
                 className="border-b text-left text-[11px]"
@@ -707,6 +862,7 @@ export function VolatilityLab({
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       </div>
 
@@ -767,7 +923,7 @@ export function VolatilityLab({
                 aria-pressed={toggles[item.key]}
                 onClick={() => toggleCurve(item.key)}
                 data-testid={`vol-toggle-${item.key}`}
-                className="btc-btn rounded-full px-2.5 py-1 text-[11px] font-medium"
+                className="btc-btn min-h-[40px] rounded-full px-2.5 py-1 text-[11px] font-medium sm:min-h-[32px]"
               >
                 <span
                   className="inline-block h-2 w-2 rounded-full"
@@ -792,13 +948,13 @@ export function VolatilityLab({
         </div>
 
         {/* Milestone Readout Cards (2026–2045) */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {milestoneYears.map((m) => (
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+          {milestoneYears.map((m, idx) => (
             <div
               key={m.year}
-              className="btc-inset font-mono-tabular rounded-xl p-2.5 text-xs"
+              className={`btc-inset font-mono-tabular rounded-xl p-2.5 text-xs${idx === milestoneYears.length - 1 ? " col-span-2 md:col-span-1" : ""}`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-1">
                 <span
                   className="font-bold"
                   style={{ color: "var(--text-primary)" }}
@@ -806,20 +962,20 @@ export function VolatilityLab({
                   {m.year}
                 </span>
                 <span
-                  className="text-[10px]"
+                  className="text-[11px]"
                   style={{ color: "var(--tone-emerald)" }}
                 >
                   Base {m.base}%
                 </span>
               </div>
               <div
-                className="mt-1 text-[10px]"
+                className="mt-1 text-[11px]"
                 style={{ color: "var(--text-muted)" }}
               >
                 Upper {m.upper}% · Raw {m.raw}%
               </div>
               <div
-                className="mt-1 truncate text-[10px]"
+                className="mt-1 text-[11px] leading-snug"
                 style={{ color: "var(--text-dim)" }}
               >
                 ≈ {m.analogue}
@@ -874,7 +1030,7 @@ export function VolatilityLab({
                 borderStyle: step.projected ? "dashed" : "solid",
               }}
             >
-              <div className="flex items-center justify-between text-[10px]">
+              <div className="flex items-center justify-between text-[11px]">
                 <span style={{ color: "var(--text-muted)" }}>{step.era}</span>
                 {step.projected ? (
                   <span style={{ color: "var(--accent-brand)" }}>Est.</span>
@@ -887,13 +1043,13 @@ export function VolatilityLab({
                 {step.bearDrawdown}
               </div>
               <div
-                className="mt-0.5 text-[10px]"
+                className="mt-0.5 text-[11px]"
                 style={{ color: "var(--tone-emerald)" }}
               >
                 Peak {step.peakMultiple}
               </div>
               <div
-                className="mt-0.5 truncate text-[10px]"
+                className="mt-0.5 text-[11px] leading-snug"
                 style={{ color: "var(--text-dim)" }}
               >
                 {step.regime}

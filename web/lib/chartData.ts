@@ -42,7 +42,9 @@ import type {
 import {
   formatBlockHeight,
   formatMonthYear,
+  formatSignedPct,
   formatUsd,
+  formatZScore,
 } from "./format.ts";
 import {
   OVERLAY_KEYS,
@@ -1052,11 +1054,19 @@ export function getDateForXValue(
   return idx >= 0 ? dataset.timeline[idx].date : null;
 }
 
+export interface MasterChartOptionFlags {
+  isMobile?: boolean;
+  isFullscreen?: boolean;
+}
+
 export function buildMasterChartOption(
   dataset: PreparedChartDataset,
   prefs: UserPrefs,
   spotlightOverlay: ChartOverlayKey | null,
+  options?: MasterChartOptionFlags,
 ): EChartsCoreOption {
+  const isMobile = Boolean(options?.isMobile);
+  const isFullscreen = Boolean(options?.isFullscreen);
   const isDark = prefs.theme === "dark";
   const isLogX = prefs.xAxis === "log-block-height";
   const isLogY = prefs.yAxis === "log";
@@ -1597,6 +1607,7 @@ export function buildMasterChartOption(
           formatter: (params: { data: { label?: string } }) =>
             params.data.label ?? "",
         },
+        labelLayout: { hideOverlap: true },
         data: visibleCowenTargets.map((t) => ({
           value: [isLogX ? t.blockHeight : t.ts, t.price],
           label: t.label,
@@ -1695,7 +1706,7 @@ export function buildMasterChartOption(
         borderWidth: 1,
       },
       label: {
-        show: !isLogX,
+        show: !isLogX && !isMobile,
         position: "top",
         distance: 5,
         color: isDark ? "#fda4af" : "#be123c",
@@ -1704,6 +1715,7 @@ export function buildMasterChartOption(
         formatter: (params: { data: { shortLabel?: string } }) =>
           params.data.shortLabel ?? "",
       },
+      labelLayout: { hideOverlap: true },
       data: peakMarkers.map((m) => ({
         value: [isLogX ? m.blockHeight : m.ts, m.price],
         shortLabel: m.shortLabel,
@@ -1727,7 +1739,7 @@ export function buildMasterChartOption(
           borderWidth: 1,
         },
         label: {
-          show: !isLogX,
+          show: !isLogX && !isMobile,
           position: "bottom",
           distance: 5,
           color: isDark ? "#6ee7b7" : "#047857",
@@ -1736,6 +1748,7 @@ export function buildMasterChartOption(
           formatter: (params: { data: { shortLabel?: string } }) =>
             params.data.shortLabel ?? "",
         },
+        labelLayout: { hideOverlap: true },
         data: lowMarkers.map((m) => ({
           value: [isLogX ? m.blockHeight : m.ts, m.price],
           shortLabel: m.shortLabel,
@@ -1748,13 +1761,61 @@ export function buildMasterChartOption(
   /* Synchronized Lower Sub-Panel                                             */
   /* ------------------------------------------------------------------------ */
 
-  const gridRight = prefs.subPanel === "btc-gold" ? 48 : 20;
+  const gridLeft = isMobile ? 48 : 68;
+  const gridRight =
+    prefs.subPanel === "btc-gold"
+      ? isMobile
+        ? 40
+        : 48
+      : isMobile
+        ? 12
+        : 20;
   const grids = hasSubPanel
     ? [
-        { left: 68, right: gridRight, top: 22, height: "58%" },
-        { left: 68, right: gridRight, top: "67%", height: "20%" },
+        { left: gridLeft, right: gridRight, top: 22, height: "58%" },
+        { left: gridLeft, right: gridRight, top: "67%", height: "20%" },
       ]
-    : [{ left: 68, right: 20, top: 22, bottom: 64 }];
+    : [{ left: gridLeft, right: gridRight, top: 22, bottom: 64 }];
+
+  const lastTimeline = dataset.timeline[dataset.timeline.length - 1];
+  const lastX = isLogX ? lastTimeline.blockHeight : lastTimeline.ts;
+  const formatXAxisPointerLabel = (params: { value?: unknown }): string => {
+    const val =
+      typeof params.value === "number" ? params.value : Number(params.value);
+    if (!Number.isFinite(val)) return "";
+    if (val > lastX) {
+      const maxHorizonMs = parseUtcDateMs("2045-12-31");
+      let targetMs: number;
+      let blockHeight: number;
+      if (isLogX) {
+        const daysBeyondToday = Math.round(
+          (val - dataset.todayBlockHeight) / 144,
+        );
+        targetMs = Math.min(
+          maxHorizonMs,
+          dataset.todayTs + daysBeyondToday * 86_400_000,
+        );
+        blockHeight = Math.max(lastTimeline.blockHeight, Math.round(val));
+      } else {
+        targetMs = Math.min(maxHorizonMs, val);
+        const iso = new Date(targetMs).toISOString().slice(0, 10);
+        blockHeight = estimateBlockHeight(
+          iso,
+          dataset.todayDate,
+          dataset.todayBlockHeight,
+        );
+      }
+      const isoDate = new Date(targetMs).toISOString().slice(0, 10);
+      return isLogX
+        ? `#${formatBlockHeight(blockHeight, true)} · ${isoDate}`
+        : isoDate;
+    }
+    const idx = findNearestTimelineIndex(dataset.timeline, val, prefs.xAxis);
+    const pt = idx >= 0 ? dataset.timeline[idx] : dataset.todayPoint;
+    return isLogX
+      ? `#${formatBlockHeight(pt.blockHeight, true)} · ${pt.date}`
+      : pt.date;
+  };
 
   const baseXAxis = {
     type: isLogX ? "log" : "time",
@@ -1782,13 +1843,31 @@ export function buildMasterChartOption(
           ...baseXAxis,
           gridIndex: 0,
           axisLabel: { show: false },
+          axisPointer: {
+            label: { show: false },
+          },
         },
         {
           ...baseXAxis,
           gridIndex: 1,
+          axisPointer: {
+            label: {
+              formatter: formatXAxisPointerLabel,
+            },
+          },
         },
       ]
-    : [{ ...baseXAxis, gridIndex: 0 }];
+    : [
+        {
+          ...baseXAxis,
+          gridIndex: 0,
+          axisPointer: {
+            label: {
+              formatter: formatXAxisPointerLabel,
+            },
+          },
+        },
+      ];
 
   const yAxes: Array<Record<string, unknown>> = [
     {
@@ -1802,9 +1881,17 @@ export function buildMasterChartOption(
       splitLine: { lineStyle: { color: splitLineColor } },
       axisLabel: {
         color: labelColor,
-        fontSize: 10.5,
+        fontSize: isMobile ? 9.5 : 10.5,
         fontFamily: "Geist Mono, monospace",
         formatter: (val: number) => formatUsd(val, { compact: true }),
+      },
+      axisPointer: {
+        label: {
+          formatter: (params: { value?: unknown }) =>
+            typeof params.value === "number"
+              ? formatUsd(params.value)
+              : String(params.value ?? ""),
+        },
       },
     },
   ];
@@ -1833,6 +1920,14 @@ export function buildMasterChartOption(
           color: labelColor,
           fontSize: 10,
           fontFamily: "Geist Mono, monospace",
+        },
+        axisPointer: {
+          label: {
+            formatter: (params: { value?: unknown }) =>
+              typeof params.value === "number"
+                ? String(Math.round(params.value))
+                : String(params.value ?? ""),
+          },
         },
       });
 
@@ -1885,6 +1980,14 @@ export function buildMasterChartOption(
           fontSize: 10,
           fontFamily: "Geist Mono, monospace",
           formatter: (val: number) => `${val}%`,
+        },
+        axisPointer: {
+          label: {
+            formatter: (params: { value?: unknown }) =>
+              typeof params.value === "number"
+                ? `${params.value.toFixed(1)}%`
+                : String(params.value ?? ""),
+          },
         },
       });
 
@@ -1985,6 +2088,14 @@ export function buildMasterChartOption(
           fontFamily: "Geist Mono, monospace",
           formatter: (val: number) => `${val}x`,
         },
+        axisPointer: {
+          label: {
+            formatter: (params: { value?: unknown }) =>
+              typeof params.value === "number"
+                ? `${params.value.toFixed(2)}x`
+                : String(params.value ?? ""),
+          },
+        },
       });
 
       series.push({
@@ -2040,6 +2151,14 @@ export function buildMasterChartOption(
             fontFamily: "Geist Mono, monospace",
             formatter: (val: number) => `${val > 0 ? "+" : ""}${val}σ`,
           },
+          axisPointer: {
+            label: {
+              formatter: (params: { value?: unknown }) =>
+                typeof params.value === "number"
+                  ? formatZScore(params.value, 2)
+                  : String(params.value ?? ""),
+            },
+          },
         },
         {
           gridIndex: 1,
@@ -2053,6 +2172,14 @@ export function buildMasterChartOption(
             fontSize: 9.5,
             fontFamily: "Geist Mono, monospace",
             formatter: (val: number) => `${val > 0 ? "+" : ""}${Math.round(val)}%`,
+          },
+          axisPointer: {
+            label: {
+              formatter: (params: { value?: unknown }) =>
+                typeof params.value === "number"
+                  ? formatSignedPct(params.value, 1)
+                  : String(params.value ?? ""),
+            },
           },
         },
       );
@@ -2187,6 +2314,7 @@ export function buildMasterChartOption(
     },
     tooltip: {
       trigger: "axis",
+      triggerOn: "mousemove|click",
       axisPointer: { type: "cross" },
       // Keep the crosshair active & drive our dedicated top HUD without obscuring the canvas
       formatter: () => "",
@@ -2203,7 +2331,7 @@ export function buildMasterChartOption(
         filterMode: "none",
         startValue: zoomStartVal,
         endValue: zoomEndVal,
-        zoomOnMouseWheel: true,
+        zoomOnMouseWheel: isFullscreen ? true : "ctrl",
         moveOnMouseMove: true,
         moveOnMouseWheel: false,
       },
@@ -2211,7 +2339,7 @@ export function buildMasterChartOption(
         type: "slider",
         xAxisIndex: xAxisIndices,
         filterMode: "none",
-        left: 68,
+        left: gridLeft,
         right: gridRight,
         startValue: zoomStartVal,
         endValue: zoomEndVal,

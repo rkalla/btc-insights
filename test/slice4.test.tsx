@@ -414,6 +414,8 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       );
     }
 
+    assert.ok(html.includes("Signal Breakdown"));
+    assert.equal(html.includes("Layer 3 · The Proof"), false);
     assert.ok(html.includes("Where This Model Breaks"));
     assert.ok(html.includes("W90"));
     assert.ok(html.includes("Base Rate"));
@@ -500,6 +502,47 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       const goldLine = markData.find((m) => m.yAxis === 15);
       assert.equal(qqqLine?.label?.position, "insideEndTop");
       assert.equal(goldLine?.label?.position, "insideEndBottom");
+
+      // Mobile Volatility Explorer: left=42, right=12, insideStartTop/Bottom, shortened labels, distance=2
+      const mobileVolOpt = buildVolatilityExplorerOption(
+        history,
+        theme,
+        {
+          rawExponential: true,
+          asymptoticGoldFloor: true,
+          powerLawDecay: true,
+          analogues: true,
+        },
+        { isMobile: true },
+      );
+      const mobileGrid = mobileVolOpt.grid as { left?: number; right?: number };
+      assert.equal(mobileGrid.left, 42);
+      assert.equal(mobileGrid.right, 12);
+      const mobileSeries = mobileVolOpt.series as Array<{
+        markLine?: {
+          data?: Array<{
+            yAxis?: number;
+            label?: {
+              position?: string;
+              formatter?: string;
+              distance?: number;
+              fontSize?: number;
+            };
+          }>;
+        };
+      }>;
+      const mobileMarks = mobileSeries[0].markLine?.data ?? [];
+      const mobNvda = mobileMarks.find((m) => m.yAxis === 50);
+      const mobQqq = mobileMarks.find((m) => m.yAxis === 22);
+      const mobGold = mobileMarks.find((m) => m.yAxis === 15);
+      assert.equal(mobNvda?.label?.position, "insideStartTop");
+      assert.equal(mobNvda?.label?.formatter, "NVDA ~50%");
+      assert.equal(mobNvda?.label?.distance, 2);
+      assert.equal(mobNvda?.label?.fontSize, 9.5);
+      assert.equal(mobQqq?.label?.position, "insideStartTop");
+      assert.equal(mobQqq?.label?.formatter, "QQQ ~22%");
+      assert.equal(mobGold?.label?.position, "insideStartBottom");
+      assert.equal(mobGold?.label?.formatter, "S&P/Gold ~15%");
     }
 
     // MasterChart ignores spotlightOverlay when the spotlit overlay is turned off
@@ -555,6 +598,11 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     );
     assert.ok(html.includes('data-testid="volatility-lab"'));
     assert.ok(html.includes('data-testid="cycle-roadmap-table"'));
+    assert.ok(html.includes('data-testid="cycle-roadmap-mobile-cards"'));
+    assert.ok(html.includes('data-testid="roadmap-card-2030"'));
+    assert.ok(html.includes('data-testid="roadmap-card-2034"'));
+    assert.ok(html.includes('data-testid="roadmap-card-2038"'));
+    assert.ok(html.includes("col-span-2 md:col-span-1"));
     assert.ok(html.includes("Cycles 5–7 Forward, 2029–2038"));
     assert.equal(html.includes("Cycles 4–6 Forward"), false);
     assert.ok(html.includes("Static -79% Floor"));

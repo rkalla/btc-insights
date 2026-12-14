@@ -19,6 +19,7 @@ import {
 } from "react";
 import { addDays } from "../../shared/math.ts";
 import type {
+  AllModelId,
   ChartPresetId,
   HistoryDocument,
   ISODate,
@@ -41,6 +42,7 @@ import {
   formatZScore,
 } from "../lib/format.ts";
 import {
+  CHART_PRESET_MAP,
   DEFAULT_FUTURE_END_DATE,
   DEFAULT_PREFS,
   MIN_CHART_DATE,
@@ -62,7 +64,7 @@ import {
   type XAxisMode,
   type YAxisScale,
 } from "../lib/prefs.ts";
-import { OverlayControls } from "./OverlayControls.tsx";
+import { OverlayControls, resolveSpotlightLabel } from "./OverlayControls.tsx";
 
 echarts.use([
   LineChart,
@@ -88,6 +90,8 @@ export interface MasterChartProps {
   sectionId?: string;
   spotlightOverlay?: ChartOverlayKey | null;
   onSpotlightOverlayChange?: (key: ChartOverlayKey | null) => void;
+  activeSpotlightModel?: AllModelId | null;
+  onClearSpotlight?: () => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -100,6 +104,8 @@ function isEditableElement(target: EventTarget | null): boolean {
 function getStructuralChartSignature(
   prefs: UserPrefs,
   spotlightOverlay: ChartOverlayKey | null,
+  isMobile: boolean,
+  isFullscreen: boolean,
 ): string {
   return JSON.stringify([
     prefs.theme,
@@ -111,25 +117,62 @@ function getStructuralChartSignature(
     prefs.subPanel,
     prefs.visibleOverlays,
     spotlightOverlay,
+    isMobile,
+    isFullscreen,
   ]);
 }
 
 function CrosshairHud({
   hud,
   subPanel,
+  sectionId,
+  isPinned,
+  onResetPinned,
+  spotlightLabel,
+  onClearSpotlight,
 }: {
   hud: HudSnapshot;
   subPanel: SubPanelChoice;
+  sectionId: string;
+  isPinned: boolean;
+  onResetPinned?: () => void;
+  spotlightLabel: string | null;
+  onClearSpotlight?: () => void;
 }) {
+  const visibleModels = hud.models.filter(
+    (m) => m.primaryValue !== null || Boolean(m.textValue),
+  );
+
   return (
     <div
-      className="border-b px-3.5 py-2.5 sm:px-4"
+      id={`${sectionId}-hud`}
+      className="scroll-mt-16 border-b px-3 py-2 sm:scroll-mt-20 sm:px-4 sm:py-2"
       style={{
         backgroundColor: "var(--bg-inset)",
         borderColor: "var(--border-subtle)",
       }}
       data-testid="crosshair-hud"
     >
+      {spotlightLabel ? (
+        <div className="mb-2">
+          <button
+            type="button"
+            onClick={onClearSpotlight}
+            data-testid="spotlight-banner"
+            className="font-mono-tabular inline-flex min-h-[32px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors sm:min-h-[28px] sm:w-auto"
+            style={{
+              backgroundColor: "var(--accent-brand-soft)",
+              borderColor: "var(--border-accent)",
+              color: "var(--accent-brand)",
+              cursor: "pointer",
+            }}
+          >
+            <span className="truncate">Spotlight: {spotlightLabel}</span>
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* Primary Crosshair Row */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -141,7 +184,7 @@ function CrosshairHud({
             {formatShortDate(hud.date)}
           </span>
           <span
-            className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-medium"
+            className="font-mono-tabular rounded px-1.5 py-0.5 text-[11px] font-medium"
             style={{
               backgroundColor: hud.isFuture
                 ? "var(--accent-brand-soft)"
@@ -157,6 +200,24 @@ function CrosshairHud({
                 ? `TODAY · #${formatBlockHeight(hud.blockHeight)}`
                 : `Block #${formatBlockHeight(hud.blockHeight)}`}
           </span>
+
+          {isPinned && onResetPinned ? (
+            <button
+              type="button"
+              onClick={onResetPinned}
+              data-testid="hud-reset-today"
+              aria-label="Reset crosshair to today"
+              className="font-mono-tabular inline-flex min-h-[28px] items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors sm:min-h-[26px]"
+              style={{
+                backgroundColor: "var(--accent-brand-soft)",
+                borderColor: "var(--border-accent)",
+                color: "var(--accent-brand)",
+                cursor: "pointer",
+              }}
+            >
+              Reset to Today
+            </button>
+          ) : null}
 
           <span className="font-mono-tabular flex items-baseline gap-1.5 text-xs">
             <span style={{ color: "var(--text-muted)" }}>BTC</span>
@@ -266,7 +327,7 @@ function CrosshairHud({
                 </span>
                 {hud.goldDriven ? (
                   <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                    className="rounded px-1.5 py-0.5 text-[11px] font-semibold"
                     style={{
                       backgroundColor: "var(--tone-amber-soft)",
                       color: "var(--tone-amber)",
@@ -282,12 +343,12 @@ function CrosshairHud({
       </div>
 
       {/* Visible Model Values & % Gaps */}
-      {hud.models.length > 0 ? (
+      {visibleModels.length > 0 ? (
         <div
-          className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t pt-2"
+          className="mt-1.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t pt-1.5"
           style={{ borderColor: "var(--border-subtle)" }}
         >
-          {hud.models.map((m) => (
+          {visibleModels.map((m) => (
             <div
               key={m.key}
               className="font-mono-tabular inline-flex items-center gap-1.5 text-[11px]"
@@ -322,7 +383,7 @@ function CrosshairHud({
               ) : null}
               {m.gapPct !== null ? (
                 <span
-                  className="text-[10px] font-medium"
+                  className="text-[11px] font-medium"
                   style={{
                     color:
                       m.gapPct <= 0
@@ -351,7 +412,10 @@ export function MasterChart({
   sectionId = "master-chart",
   spotlightOverlay: controlledSpotlight,
   onSpotlightOverlayChange,
+  activeSpotlightModel = null,
+  onClearSpotlight,
 }: MasterChartProps) {
+  const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
   const preSoloOverlaysRef = useRef<VisibleOverlaysMap | null>(null);
@@ -392,7 +456,16 @@ export function MasterChart({
     [onSpotlightOverlayChange],
   );
   const [hoveredX, setHoveredX] = useState<number | null>(null);
+  const [pinnedX, setPinnedX] = useState<number | null>(null);
+  const pinnedXRef = useRef<number | null>(null);
+  pinnedXRef.current = pinnedX;
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const isFullscreenRef = useRef(false);
+  isFullscreenRef.current = isFullscreen;
+  const [showFullscreenControls, setShowFullscreenControls] = useState(false);
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false,
+  );
   const [copiedLink, setCopiedLink] = useState(false);
 
   const dataset = useMemo(
@@ -403,13 +476,18 @@ export function MasterChart({
   datasetRef.current = dataset;
 
   const chartOption = useMemo(
-    () => buildMasterChartOption(dataset, prefs, spotlightOverlay),
-    [dataset, prefs, spotlightOverlay],
+    () =>
+      buildMasterChartOption(dataset, prefs, spotlightOverlay, {
+        isMobile,
+        isFullscreen,
+      }),
+    [dataset, prefs, spotlightOverlay, isMobile, isFullscreen],
   );
 
+  const activeHudX = pinnedX ?? hoveredX;
   const hud = useMemo(
-    () => lookupHudSnapshot(dataset, hoveredX, prefs),
-    [dataset, hoveredX, prefs],
+    () => lookupHudSnapshot(dataset, activeHudX, prefs),
+    [dataset, activeHudX, prefs],
   );
 
   const customized = useMemo(() => isCustomized(prefs), [prefs]);
@@ -420,15 +498,39 @@ export function MasterChart({
     [prefs.subPanel],
   );
 
+  const activePresetShortLabel = useMemo(() => {
+    if (prefs.preset === "custom") return "Custom";
+    return CHART_PRESET_MAP[prefs.preset]?.shortLabel ?? "Chart";
+  }, [prefs.preset]);
+
+  const spotlightLabel = useMemo(
+    () =>
+      resolveSpotlightLabel(spotlightOverlay, activeSpotlightModel, prefs),
+    [spotlightOverlay, activeSpotlightModel, prefs],
+  );
+
+  const handleClearAllSpotlight = useCallback(() => {
+    onClearSpotlight?.();
+    setSpotlightOverlay(null);
+  }, [onClearSpotlight, setSpotlightOverlay]);
+
+  const handleResetPinnedToday = useCallback(() => {
+    pinnedXRef.current = null;
+    setPinnedX(null);
+    setHoveredX(null);
+    chartInstanceRef.current?.dispatchAction({ type: "hideTip" });
+  }, []);
+
   // Handlers
   const handleSelectPreset = useCallback(
     (presetId: ChartPresetId) => {
       preSoloOverlaysRef.current = null;
       recentToggleRef.current = null;
+      onClearSpotlight?.();
       setSpotlightOverlay(null);
       onChangePrefs((prev) => applyPreset(prev, presetId));
     },
-    [onChangePrefs, setSpotlightOverlay],
+    [onChangePrefs, onClearSpotlight, setSpotlightOverlay],
   );
 
   const handleToggleOverlay = useCallback(
@@ -481,6 +583,8 @@ export function MasterChart({
 
   const handleChangeXAxis = useCallback(
     (xAxis: XAxisMode) => {
+      pinnedXRef.current = null;
+      setPinnedX(null);
       setHoveredX(null);
       onChangePrefs((prev) => updatePrefs(prev, { xAxis }));
     },
@@ -580,10 +684,14 @@ export function MasterChart({
 
   const handleResetDefaults = useCallback(() => {
     preSoloOverlaysRef.current = null;
+    onClearSpotlight?.();
     setSpotlightOverlay(null);
+    pinnedXRef.current = null;
+    setPinnedX(null);
     setHoveredX(null);
+    chartInstanceRef.current?.dispatchAction({ type: "hideTip" });
     onResetPrefs();
-  }, [onResetPrefs, setSpotlightOverlay]);
+  }, [onClearSpotlight, onResetPrefs, setSpotlightOverlay]);
 
   const handleCopyShareLink = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -648,16 +756,40 @@ export function MasterChart({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handleResetDefaults, isFullscreen]);
 
-  // Body scroll lock while Fullscreen Focus Mode is active
+  // Body scroll lock & control drawer reset when Fullscreen Focus Mode changes
   useEffect(() => {
+    if (!isFullscreen) {
+      setShowFullscreenControls(false);
+      return;
+    }
     if (typeof document === "undefined") return;
-    if (!isFullscreen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prevOverflow;
     };
   }, [isFullscreen]);
+
+  // Capture-phase wheel guard: prevent ECharts RoamController from hijacking page scroll
+  // unless Ctrl/Meta is held or Fullscreen Focus Mode is active.
+  useEffect(() => {
+    const wrapper = canvasWrapperRef.current;
+    if (!wrapper) return;
+    const handleWheelCapture = (e: WheelEvent) => {
+      if (!isFullscreenRef.current && !e.ctrlKey && !e.metaKey) {
+        e.stopPropagation();
+      }
+    };
+    wrapper.addEventListener("wheel", handleWheelCapture, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      wrapper.removeEventListener("wheel", handleWheelCapture, {
+        capture: true,
+      });
+    };
+  }, []);
 
   // Initialize Apache ECharts Canvas instance once
   useEffect(() => {
@@ -667,7 +799,62 @@ export function MasterChart({
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartInstanceRef.current = chart;
 
+    const zr = chart.getZr();
+    const zrDownPos = { x: 0, y: 0, active: false };
+    const handleZrDown = (params: { offsetX?: number; offsetY?: number }) => {
+      if (
+        typeof params.offsetX === "number" &&
+        typeof params.offsetY === "number"
+      ) {
+        zrDownPos.x = params.offsetX;
+        zrDownPos.y = params.offsetY;
+        zrDownPos.active = true;
+      }
+    };
+
+    const handleZrClick = (params: { offsetX?: number; offsetY?: number }) => {
+      const ox = params.offsetX;
+      const oy = params.offsetY;
+      if (typeof ox !== "number" || typeof oy !== "number") return;
+
+      if (zrDownPos.active) {
+        const dx = ox - zrDownPos.x;
+        const dy = oy - zrDownPos.y;
+        zrDownPos.active = false;
+        if (Math.hypot(dx, dy) >= 6) return;
+      }
+
+      const pt: [number, number] = [ox, oy];
+      const hasSub = prefsRef.current.subPanel !== "hidden";
+      let targetGridIndex: number | null = null;
+      if (chart.containPixel({ gridIndex: 0 }, pt)) {
+        targetGridIndex = 0;
+      } else if (hasSub && chart.containPixel({ gridIndex: 1 }, pt)) {
+        targetGridIndex = 1;
+      }
+      if (targetGridIndex === null) return;
+
+      const coord = chart.convertFromPixel({ gridIndex: targetGridIndex }, pt);
+      const xVal = Array.isArray(coord) ? coord[0] : null;
+      if (typeof xVal !== "number" || !Number.isFinite(xVal)) return;
+      if (prefsRef.current.xAxis === "log-block-height" && xVal <= 0) return;
+
+      if (hoverRafRef.current !== null) {
+        cancelAnimationFrame(hoverRafRef.current);
+        hoverRafRef.current = null;
+      }
+      pinnedXRef.current = xVal;
+      setPinnedX(xVal);
+      setHoveredX(xVal);
+      chart.dispatchAction({
+        type: "showTip",
+        x: ox,
+        y: oy,
+      });
+    };
+
     const handleAxisPointer = (event: unknown) => {
+      if (pinnedXRef.current !== null) return;
       const ev = event as {
         axesInfo?: Array<{ axisDim?: string; value?: number }>;
       };
@@ -679,12 +866,15 @@ export function MasterChart({
         cancelAnimationFrame(hoverRafRef.current);
       }
       hoverRafRef.current = requestAnimationFrame(() => {
-        setHoveredX(val);
+        if (pinnedXRef.current === null) {
+          setHoveredX(val);
+        }
         hoverRafRef.current = null;
       });
     };
 
     const handleGlobalOut = () => {
+      if (pinnedXRef.current !== null) return;
       if (hoverRafRef.current !== null) {
         cancelAnimationFrame(hoverRafRef.current);
         hoverRafRef.current = null;
@@ -769,19 +959,30 @@ export function MasterChart({
     window.addEventListener("pointerup", handlePointerRelease);
     window.addEventListener("pointercancel", handlePointerRelease);
 
+    zr.on("mousedown", handleZrDown);
+    zr.on("click", handleZrClick);
     chart.on("updateAxisPointer", handleAxisPointer);
     chart.on("globalout", handleGlobalOut);
     chart.on("datazoom", handleDataZoom);
 
+    const syncViewportFlags = () => {
+      if (typeof window !== "undefined") {
+        const nextMobile = window.innerWidth < 640;
+        setIsMobile((prev) => (prev !== nextMobile ? nextMobile : prev));
+      }
+      chart.resize();
+    };
+    syncViewportFlags();
+
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
-        chart.resize();
+        syncViewportFlags();
       });
       resizeObserver.observe(el);
     }
 
-    const handleWindowResize = () => chart.resize();
+    const handleWindowResize = () => syncViewportFlags();
     window.addEventListener("resize", handleWindowResize);
 
     return () => {
@@ -791,6 +992,8 @@ export function MasterChart({
       if (hoverRafRef.current !== null) {
         cancelAnimationFrame(hoverRafRef.current);
       }
+      zr.off("mousedown", handleZrDown);
+      zr.off("click", handleZrClick);
       el.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("pointerup", handlePointerRelease);
       window.removeEventListener("pointercancel", handlePointerRelease);
@@ -802,12 +1005,17 @@ export function MasterChart({
     };
   }, [onChangePrefs]);
 
-  // Apply ECharts options whenever dataset, prefs, or spotlight changes
+  // Apply ECharts options whenever dataset, prefs, spotlight, or viewport mode changes
   useEffect(() => {
     const chart = chartInstanceRef.current;
     if (!chart) return;
 
-    const structural = getStructuralChartSignature(prefs, spotlightOverlay);
+    const structural = getStructuralChartSignature(
+      prefs,
+      spotlightOverlay,
+      isMobile,
+      isFullscreen,
+    );
     const prevSig = lastAppliedSignatureRef.current;
     const zoomOrigin = zoomOriginatedWindowRef.current;
     const isZoomOnlyRescale =
@@ -840,22 +1048,28 @@ export function MasterChart({
       isProgrammaticOptionRef.current = false;
     });
     return () => cancelAnimationFrame(releaseId);
-  }, [chartOption, dataset, prefs, spotlightOverlay]);
+  }, [chartOption, dataset, prefs, spotlightOverlay, isMobile, isFullscreen]);
 
-  // Resize canvas smoothly when fullscreen toggles
+  // Resize canvas smoothly when fullscreen or controls drawer toggles
   useEffect(() => {
     const chart = chartInstanceRef.current;
     if (!chart) return;
     const id = requestAnimationFrame(() => chart.resize());
     return () => cancelAnimationFrame(id);
-  }, [isFullscreen]);
+  }, [isFullscreen, showFullscreenControls]);
 
   const containerClass = isFullscreen
     ? "btc-fullscreen-overlay"
     : "btc-card rounded-2xl overflow-hidden";
 
+  const canvasWrapperClass = isFullscreen
+    ? showFullscreenControls
+      ? "relative flex-1 min-h-0 w-full"
+      : "relative flex-1 min-h-[260px] w-full"
+    : "relative w-full";
+
   const chartHeightClass = isFullscreen
-    ? "flex-1 min-h-[480px]"
+    ? "h-full min-h-[200px] sm:min-h-[260px]"
     : prefs.subPanel === "hidden"
       ? "h-[460px] sm:h-[540px]"
       : "h-[540px] sm:h-[640px]";
@@ -864,7 +1078,7 @@ export function MasterChart({
     <section
       id={sectionId}
       aria-label="Interactive Multi-Trend Chart"
-      className={containerClass}
+      className={`${containerClass} scroll-mt-16 sm:scroll-mt-20`}
       data-testid="master-chart-section"
       data-fullscreen={isFullscreen ? "true" : "false"}
       data-spotlight={spotlightOverlay ?? ""}
@@ -876,43 +1090,140 @@ export function MasterChart({
             : "flex flex-col"
         }
       >
-        <OverlayControls
-          prefs={prefs}
-          customized={customized}
-          isFullscreen={isFullscreen}
-          copiedLink={copiedLink}
-          spotlightOverlay={spotlightOverlay}
-          onSelectPreset={handleSelectPreset}
-          onToggleOverlay={handleToggleOverlay}
-          onSoloOverlay={handleSoloOverlay}
-          onSpotlightOverlay={setSpotlightOverlay}
-          onChangeYAxis={handleChangeYAxis}
-          onChangeXAxis={handleChangeXAxis}
-          onToggleFutureHorizon={handleToggleFutureHorizon}
-          onToggleCyclePhaseShading={handleToggleCyclePhaseShading}
-          onToggleExtremeMarkers={handleToggleExtremeMarkers}
-          onSelectTimeRange={handleSelectTimeRange}
-          onChangeDateFrom={handleChangeDateFrom}
-          onChangeDateTo={handleChangeDateTo}
-          onChangeSubPanel={handleChangeSubPanel}
-          onCopyShareLink={handleCopyShareLink}
-          onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
-          onResetDefaults={handleResetDefaults}
-        />
+        {isFullscreen ? (
+          <>
+            <div
+              className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 sm:px-4"
+              style={{ borderColor: "var(--border-subtle)" }}
+              data-testid="fullscreen-focus-bar"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="font-mono-tabular text-xs font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  Focus Mode
+                </span>
+                <span
+                  className="font-mono-tabular truncate rounded px-1.5 py-0.5 text-[11px]"
+                  style={{
+                    backgroundColor: "var(--bg-inset)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  {activePresetShortLabel} ·{" "}
+                  {prefs.yAxis === "log" ? "Log" : "Linear"}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowFullscreenControls((prev) => !prev)}
+                  aria-expanded={showFullscreenControls}
+                  data-testid="fullscreen-controls-toggle"
+                  className="btc-btn min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium"
+                >
+                  {showFullscreenControls ? "Hide Controls" : "Controls"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFullscreen(false)}
+                  data-testid="fullscreen-exit-btn"
+                  className="btc-btn font-mono-tabular min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-medium"
+                >
+                  <span className="sm:hidden">Exit</span>
+                  <span className="hidden sm:inline">Exit (Esc)</span>
+                </button>
+              </div>
+            </div>
+            {showFullscreenControls ? (
+              <div
+                className="max-h-[36vh] shrink-0 overflow-y-auto border-b sm:max-h-[42vh]"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <OverlayControls
+                  prefs={prefs}
+                  customized={customized}
+                  isFullscreen={isFullscreen}
+                  copiedLink={copiedLink}
+                  spotlightOverlay={spotlightOverlay}
+                  activeSpotlightModel={activeSpotlightModel}
+                  onClearSpotlight={handleClearAllSpotlight}
+                  forceExpanded={true}
+                  onSelectPreset={handleSelectPreset}
+                  onToggleOverlay={handleToggleOverlay}
+                  onSoloOverlay={handleSoloOverlay}
+                  onSpotlightOverlay={setSpotlightOverlay}
+                  onChangeYAxis={handleChangeYAxis}
+                  onChangeXAxis={handleChangeXAxis}
+                  onToggleFutureHorizon={handleToggleFutureHorizon}
+                  onToggleCyclePhaseShading={handleToggleCyclePhaseShading}
+                  onToggleExtremeMarkers={handleToggleExtremeMarkers}
+                  onSelectTimeRange={handleSelectTimeRange}
+                  onChangeDateFrom={handleChangeDateFrom}
+                  onChangeDateTo={handleChangeDateTo}
+                  onChangeSubPanel={handleChangeSubPanel}
+                  onCopyShareLink={handleCopyShareLink}
+                  onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
+                  onResetDefaults={handleResetDefaults}
+                />
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <OverlayControls
+            prefs={prefs}
+            customized={customized}
+            isFullscreen={isFullscreen}
+            copiedLink={copiedLink}
+            spotlightOverlay={spotlightOverlay}
+            activeSpotlightModel={activeSpotlightModel}
+            onClearSpotlight={handleClearAllSpotlight}
+            onSelectPreset={handleSelectPreset}
+            onToggleOverlay={handleToggleOverlay}
+            onSoloOverlay={handleSoloOverlay}
+            onSpotlightOverlay={setSpotlightOverlay}
+            onChangeYAxis={handleChangeYAxis}
+            onChangeXAxis={handleChangeXAxis}
+            onToggleFutureHorizon={handleToggleFutureHorizon}
+            onToggleCyclePhaseShading={handleToggleCyclePhaseShading}
+            onToggleExtremeMarkers={handleToggleExtremeMarkers}
+            onSelectTimeRange={handleSelectTimeRange}
+            onChangeDateFrom={handleChangeDateFrom}
+            onChangeDateTo={handleChangeDateTo}
+            onChangeSubPanel={handleChangeSubPanel}
+            onCopyShareLink={handleCopyShareLink}
+            onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
+            onResetDefaults={handleResetDefaults}
+          />
+        )}
 
-        <CrosshairHud hud={hud} subPanel={prefs.subPanel} />
+        <CrosshairHud
+          hud={hud}
+          subPanel={prefs.subPanel}
+          sectionId={sectionId}
+          isPinned={pinnedX !== null}
+          onResetPinned={handleResetPinnedToday}
+          spotlightLabel={spotlightLabel}
+          onClearSpotlight={handleClearAllSpotlight}
+        />
 
         {/* Canvas Container */}
         <div
-          className="relative w-full"
-          onMouseLeave={() => setHoveredX(null)}
+          ref={canvasWrapperRef}
+          className={canvasWrapperClass}
+          onMouseLeave={() => {
+            if (pinnedXRef.current === null) {
+              setHoveredX(null);
+            }
+          }}
         >
           {/* Subtle sub-panel title badge inside lower panel */}
           {prefs.subPanel !== "hidden" ? (
             <div
-              className="font-mono-tabular pointer-events-none absolute left-[76px] z-10 text-[10px] font-semibold uppercase tracking-wider"
+              className="font-mono-tabular pointer-events-none absolute left-[52px] z-10 text-[10px] font-semibold uppercase tracking-wider sm:left-[72px]"
               style={{
-                top: "64%",
+                top: "62.5%",
                 color: "var(--text-muted)",
               }}
               data-testid="active-subpanel-label"
@@ -931,36 +1242,41 @@ export function MasterChart({
         </div>
 
         {/* Chart Footer Meta Strip */}
-        <div
-          className="font-mono-tabular flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[11px]"
-          style={{
-            borderColor: "var(--border-subtle)",
-            color: "var(--text-dim)",
-          }}
-        >
-          <span>
-            {history.rowCount.toLocaleString("en-US")} daily bars (
-            {history.startDate} → {history.endDate}) +{" "}
-            {models.projections2027To2040.length} monthly projections to 2040
-          </span>
-          <span>
-            Scroll to zoom · Drag to pan · Press{" "}
-            <kbd
-              className="rounded border px-1 py-0.5 text-[10px]"
-              style={{ borderColor: "var(--border-subtle)" }}
-            >
-              F
-            </kbd>{" "}
-            focus ·{" "}
-            <kbd
-              className="rounded border px-1 py-0.5 text-[10px]"
-              style={{ borderColor: "var(--border-subtle)" }}
-            >
-              R
-            </kbd>{" "}
-            reset ({DEFAULT_PREFS.preset})
-          </span>
-        </div>
+        {!isFullscreen ? (
+          <div
+            className="font-mono-tabular flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-[11px]"
+            style={{
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-dim)",
+            }}
+          >
+            <span>
+              {history.rowCount.toLocaleString("en-US")} daily bars (
+              {history.startDate} → {history.endDate}) +{" "}
+              {models.projections2027To2040.length} monthly projections to 2040
+            </span>
+            <span className="hidden md:inline">
+              Ctrl + scroll to zoom · Drag to pan · Press{" "}
+              <kbd
+                className="rounded border px-1 py-0.5 text-[10px]"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                F
+              </kbd>{" "}
+              focus ·{" "}
+              <kbd
+                className="rounded border px-1 py-0.5 text-[10px]"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                R
+              </kbd>{" "}
+              reset ({DEFAULT_PREFS.preset})
+            </span>
+            <span className="md:hidden">
+              Tap chart to inspect · Drag slider to zoom
+            </span>
+          </div>
+        ) : null}
       </div>
     </section>
   );
