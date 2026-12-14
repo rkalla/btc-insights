@@ -2,6 +2,7 @@ import { clamp, roundTo } from "./math.ts";
 import {
   COMPOSITE_ZONES,
   CORE_SIGNAL_WEIGHTS,
+  type CompositeZoneId,
   type CompositeZoneSpec,
   type DailySignalScores,
   type LiveSignalReading,
@@ -154,6 +155,13 @@ export function getCompositeZone(score: number): CompositeZoneSpec {
   return COMPOSITE_ZONES[COMPOSITE_ZONES.length - 1];
 }
 
+export function getCompositeZoneById(
+  zoneId: CompositeZoneId | null | undefined,
+): CompositeZoneSpec | undefined {
+  if (!zoneId) return undefined;
+  return COMPOSITE_ZONES.find((zone) => zone.id === zoneId);
+}
+
 export function classifySignalStance(score: number): SignalStance {
   if (score < 45) return "value";
   if (score < 60) return "neutral";
@@ -212,7 +220,8 @@ export function computeCompositeScore(
     rawActiveWeights[id] = w;
     weightSum += w;
 
-    const stance = classifySignalStance(val);
+    const clampedVal = clamp(val, 0, 100);
+    const stance = classifySignalStance(roundTo(clampedVal, 1));
     if (stance === "value") valueCount += 1;
     else if (stance === "neutral") neutralCount += 1;
     else overheatedCount += 1;
@@ -240,7 +249,9 @@ export function computeCompositeScore(
     }
   }
 
-  composite = clamp(composite, 0, 100);
+  // Round to the displayed 1-decimal precision before deriving the composite zone
+  // so score, zoneId, zoneLabel, badge color, and DCA multiplier never contradict at cliffs (e.g. 14.96 -> 15.0).
+  composite = roundTo(clamp(composite, 0, 100), 1);
   const zone = getCompositeZone(composite);
   const summary = `${valueCount}/${totalSignals} Value · ${neutralCount} Neutral · ${overheatedCount} Overheated`;
 
@@ -264,7 +275,7 @@ function normalizeZero(value: number): number {
 
 function formatSignedPct(value: number, decimals = 1): string {
   const rounded = normalizeZero(roundTo(value, decimals));
-  return `${rounded >= 0 ? "+" : ""}${rounded}%`;
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(decimals)}%`;
 }
 
 export function formatGoldDrivenNote(
@@ -316,11 +327,12 @@ export function buildLiveSignalReadings(
         : 50;
     const baseWeight = CORE_SIGNAL_WEIGHTS[id];
     const effectiveWeight = roundTo(inputs.effectiveWeights[id], 4);
+    const roundedScore = roundTo(rawScore, 1);
     const common = {
       id,
       name: SIGNAL_LABELS[id],
-      score: roundTo(rawScore, 1),
-      stance: classifySignalStance(rawScore),
+      score: roundedScore,
+      stance: classifySignalStance(roundedScore),
       baseWeight,
       effectiveWeight,
     };
@@ -356,8 +368,10 @@ export function buildLiveSignalReadings(
         const formattedPeak = Math.round(peak).toLocaleString("en-US");
         displayReading =
           roundedGap < 0
-            ? `${Math.abs(roundedGap)}% below $${formattedPeak} peak curve`
-            : `+${roundedGap}% above $${formattedPeak} peak curve`;
+            ? `${Math.abs(roundedGap).toFixed(1)}% below $${formattedPeak} peak curve`
+            : roundedGap > 0
+              ? `+${roundedGap.toFixed(1)}% above $${formattedPeak} peak curve`
+              : `0.0% vs $${formattedPeak} peak curve`;
       }
       return {
         ...common,

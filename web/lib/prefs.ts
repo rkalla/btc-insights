@@ -981,7 +981,7 @@ export type BudgetCadence = "weekly" | "monthly";
 export interface LocalSizingPrefs {
   budgetUsd: number;
   cadence: BudgetCadence;
-  dryPowderUsd: number;
+  dryPowderUsd: number | null;
   targetAllocationPct: number | null;
   currentAllocationPct: number | null;
 }
@@ -989,7 +989,7 @@ export interface LocalSizingPrefs {
 export const DEFAULT_LOCAL_SIZING: LocalSizingPrefs = {
   budgetUsd: 250,
   cadence: "weekly",
-  dryPowderUsd: 0,
+  dryPowderUsd: null,
   targetAllocationPct: 10,
   currentAllocationPct: null,
 };
@@ -1011,9 +1011,11 @@ export function sanitizeLocalSizing(
       ? obj.cadence
       : fallback.cadence;
   const dryPowderUsd =
-    typeof obj.dryPowderUsd === "number" && Number.isFinite(obj.dryPowderUsd)
-      ? roundTo(clamp(obj.dryPowderUsd, 0, 10_000_000), 2)
-      : fallback.dryPowderUsd;
+    obj.dryPowderUsd === null
+      ? null
+      : typeof obj.dryPowderUsd === "number" && Number.isFinite(obj.dryPowderUsd)
+        ? roundTo(clamp(obj.dryPowderUsd, 0, 10_000_000), 2)
+        : fallback.dryPowderUsd;
   const targetAllocationPct =
     obj.targetAllocationPct === null
       ? null

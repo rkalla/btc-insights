@@ -113,33 +113,49 @@ describe("Slice 4: Client-side backtest math matches worker outputs 1:1", () => 
     assert.ok(clientSim.dynamicMaxDrawdownPct >= -100);
   });
 
-  test("computeSignalDetailedBacktests full-history Value horizons match worker models.backtest.signals 1:1", () => {
+  test("computeSignalDetailedBacktests 2012-Present and full-history Value horizons match worker models.backtest.signals 1:1", () => {
+    // Default (2012-01-01) matches models.backtest.signals and SignalGrid 1:1
+    const detailed2012 = computeSignalDetailedBacktests(history.rows, {
+      startDate: "2012-01-01",
+      valueThresholdScore: 30,
+      overheatedThresholdScore: 70,
+    });
+    const workerSignals2012 = computeSignalBacktests(history.rows, 30);
+
+    assert.equal(detailed2012.length, 6);
+    assert.equal(workerSignals2012.length, 6);
+
+    for (let i = 0; i < 6; i += 1) {
+      assert.equal(models.backtest.signals[i].startDate, "2012-01-01");
+      assert.equal(workerSignals2012[i].startDate, "2012-01-01");
+      assert.equal(detailed2012[i].signalId, workerSignals2012[i].signalId);
+      assert.deepEqual(
+        detailed2012[i].valueHorizons,
+        models.backtest.signals[i].horizons,
+      );
+      assert.deepEqual(
+        detailed2012[i].valueHorizons,
+        workerSignals2012[i].horizons,
+      );
+    }
+
+    // Explicit full-history (startDate: null) still matches 1:1 between detailed and summary builders
     const fullDetailed = computeSignalDetailedBacktests(history.rows, {
       startDate: null,
       valueThresholdScore: 30,
       overheatedThresholdScore: 70,
     });
-    const workerSignals = computeSignalBacktests(history.rows, 30);
-
-    assert.equal(fullDetailed.length, 6);
-    assert.equal(workerSignals.length, 6);
-
+    const workerSignalsFull = computeSignalBacktests(history.rows, 30, {
+      startDate: null,
+    });
     for (let i = 0; i < 6; i += 1) {
-      assert.equal(fullDetailed[i].signalId, workerSignals[i].signalId);
       assert.deepEqual(
         fullDetailed[i].valueHorizons,
-        models.backtest.signals[i].horizons,
-      );
-      assert.deepEqual(
-        fullDetailed[i].valueHorizons,
-        workerSignals[i].horizons,
+        workerSignalsFull[i].horizons,
       );
     }
 
     // 2012–Present detailed backtest check (Value & Overheated)
-    const detailed2012 = computeSignalDetailedBacktests(history.rows, {
-      startDate: "2012-01-01",
-    });
     for (const s of detailed2012) {
       assert.equal(s.valueHorizons.length, 3);
       assert.equal(s.overheatedHorizons.length, 3);
@@ -288,6 +304,11 @@ describe("Slice 4: Custom weights & local-only sizing persistence", () => {
     assert.equal(sanitized.targetAllocationPct, 100);
     assert.equal(sanitized.currentAllocationPct, null);
 
+    // Null dryPowderUsd (unconstrained) and 0 dryPowderUsd ($0 cap) are distinct and preserved
+    assert.equal(DEFAULT_LOCAL_SIZING.dryPowderUsd, null);
+    assert.equal(sanitizeLocalSizing({ dryPowderUsd: null }).dryPowderUsd, null);
+    assert.equal(sanitizeLocalSizing({ dryPowderUsd: 0 }).dryPowderUsd, 0);
+
     clearLocalSizingStorage(storage);
     assert.deepEqual(loadLocalSizingFromStorage(storage), DEFAULT_LOCAL_SIZING);
   });
@@ -329,11 +350,49 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.ok(html.includes("W90"));
     assert.ok(html.includes("Non-Voting Context"));
     assert.ok(html.includes("Core Voting"));
+
+    // SignalGrid computes logLogTrough from live logLogPeak * models.logLogPeaks.troughMultiplier,
+    // NOT from stale historical latestRow.models.logLogTrough.
+    const liveShiftedPeak: LiveDocument = {
+      ...live,
+      signals: live.signals.map((s) =>
+        s.id === "log-log-peaks" ? { ...s, modelValue: 200_000 } : s,
+      ),
+    };
+    const shiftedHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={liveShiftedPeak}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    const expectedTroughRounded = Math.round(
+      200_000 * models.logLogPeaks.troughMultiplier,
+    ).toLocaleString("en-US");
+    assert.ok(
+      shiftedHtml.includes(`Trough band $${expectedTroughRounded}`),
+      `Expected SignalGrid to render live trough band $${expectedTroughRounded}`,
+    );
   });
 
-  test("VolatilityLab roadmap & explorer render all 3 decay curves and accurate 2030s compressed bear floors", () => {
+  test("VolatilityLab roadmap & explorer render all 3 decay curves, Cycles 5-7 numbering, and troughMultiplier static floor", () => {
     const roadmap = buildCycleRoadmapRows(models);
     assert.equal(roadmap.length, 3);
+
+    // Cycle numbering matches log-log-peaks.ts & HeroSpectrum (Cycles 5–7 Forward for 2029–2038)
+    assert.equal(roadmap[0].studyLabel, "Cycle 5 Forward (2029–2030)");
+    assert.equal(roadmap[1].studyLabel, "Cycle 6 Forward (2033–2034)");
+    assert.equal(roadmap[2].studyLabel, "Cycle 7 Forward (2037–2038)");
+
+    // Static bear floor sources models.logLogPeaks.troughMultiplier instead of hardcoded 0.23
+    for (const row of roadmap) {
+      assert.ok(
+        Math.abs(
+          row.staticBearFloor - row.logLogPeak * models.logLogPeaks.troughMultiplier,
+        ) < 1e-6,
+      );
+    }
 
     // 2030 floor ~$100k–$125k, 2034 ~$190k–$245k, 2038 ~$335k–$430k
     const r2030 = roadmap[0];
@@ -394,6 +453,9 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     );
     assert.ok(html.includes('data-testid="volatility-lab"'));
     assert.ok(html.includes('data-testid="cycle-roadmap-table"'));
+    assert.ok(html.includes("Cycles 5–7 Forward, 2029–2038"));
+    assert.equal(html.includes("Cycles 4–6 Forward"), false);
+    assert.ok(html.includes("Static -79% Floor"));
     assert.ok(html.includes('data-testid="volatility-explorer"'));
     assert.ok(html.includes('data-testid="volatility-symmetry-box"'));
     assert.ok(html.includes("-94%"));
@@ -488,5 +550,67 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     assert.equal(overheated.effectiveDeploymentUsd, 0);
     assert.equal(overheated.dryPowderDeltaUsd, 250);
     assert.ok(overheated.allocationGuidance.includes("Over target"));
+
+    // Dry-powder continuity at 2.5x and $100 budget:
+    // null = unconstrained ($250), 0 = capped at $0 extra ($100), 1 = $101
+    const basePrefs = {
+      budgetUsd: 100,
+      cadence: "weekly" as const,
+      targetAllocationPct: null,
+      currentAllocationPct: null,
+    };
+    const unconstrained = computeSizingPreview(
+      { ...basePrefs, dryPowderUsd: null },
+      5,
+      50_000,
+      "Hold",
+    );
+    assert.equal(unconstrained.effectiveDeploymentUsd, 250);
+    assert.equal(unconstrained.dryPowderDeltaUsd, 0);
+
+    const zeroReserve = computeSizingPreview(
+      { ...basePrefs, dryPowderUsd: 0 },
+      5,
+      50_000,
+      "Hold",
+    );
+    assert.equal(zeroReserve.effectiveDeploymentUsd, 100);
+    assert.equal(zeroReserve.dryPowderDeltaUsd, 0);
+
+    const oneDollarReserve = computeSizingPreview(
+      { ...basePrefs, dryPowderUsd: 1 },
+      5,
+      50_000,
+      "Hold",
+    );
+    assert.equal(oneDollarReserve.effectiveDeploymentUsd, 101);
+    assert.equal(oneDollarReserve.dryPowderDeltaUsd, -1);
+
+    // Rounding-cliff parity: 14.96 rounds to 15.0 -> Strong Accumulate (1.8x), not Maximum Accumulation (2.5x)
+    const cliff15 = computeSizingPreview(
+      { ...basePrefs, dryPowderUsd: null },
+      14.96,
+      50_000,
+      "Hold",
+    );
+    assert.equal(cliff15.zoneId, "strong-accumulate");
+    assert.equal(cliff15.multiplier, 1.8);
+    assert.equal(cliff15.effectiveDeploymentUsd, 180);
+
+    const cliff75 = computeSizingPreview(
+      {
+        budgetUsd: 100,
+        cadence: "weekly",
+        dryPowderUsd: null,
+        targetAllocationPct: 10,
+        currentAllocationPct: 20,
+      },
+      74.96,
+      120_000,
+      "Hold",
+    );
+    assert.equal(cliff75.zoneId, "distribution");
+    assert.equal(cliff75.multiplier, 0.2);
+    assert.ok(cliff75.allocationGuidance.includes("overheated zone"));
   });
 });

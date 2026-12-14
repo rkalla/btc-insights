@@ -1,7 +1,11 @@
-import { getCompositeZone } from "../../shared/composite.ts";
+import {
+  getCompositeZone,
+  getCompositeZoneById,
+} from "../../shared/composite.ts";
 import { clamp, roundTo } from "../../shared/math.ts";
 import {
   COMPOSITE_ZONES,
+  type CompositeZoneId,
   type LiveDocument,
 } from "../../shared/types.ts";
 import {
@@ -34,9 +38,11 @@ export function formatConsensusHeadline(
 
 function GaugeArc({
   score,
+  activeZoneId,
   toneVar,
 }: {
   score: number;
+  activeZoneId: CompositeZoneId;
   toneVar: string;
 }) {
   const clamped = clamp(score, 0, 100);
@@ -78,11 +84,7 @@ function GaugeArc({
         />
         {/* 7 colored zone arcs */}
         {COMPOSITE_ZONES.map((zone) => {
-          const isActive =
-            clamped >= zone.minScore &&
-            (zone.maxScore === 100
-              ? clamped <= zone.maxScore
-              : clamped < zone.maxScore);
+          const isActive = zone.id === activeZoneId;
           return (
             <path
               key={zone.id}
@@ -135,8 +137,9 @@ function GaugeArc({
 }
 
 export function HeroSpectrum({ live }: HeroSpectrumProps) {
-  const score = clamp(live.composite.score, 0, 100);
-  const activeZone = getCompositeZone(score);
+  const score = roundTo(clamp(live.composite.score, 0, 100), 1);
+  const activeZone =
+    getCompositeZoneById(live.composite.zoneId) ?? getCompositeZone(score);
   const toneVar = getZoneColorVar(activeZone.tone);
   const toneSoftVar = getZoneSoftVar(activeZone.tone);
 
@@ -159,7 +162,11 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
       <div className="grid gap-5 lg:grid-cols-12 lg:items-center">
         {/* Composite Gauge & Active Zone */}
         <div className="flex flex-col items-center justify-center rounded-xl border p-4 lg:col-span-4 btc-inset">
-          <GaugeArc score={score} toneVar={toneVar} />
+          <GaugeArc
+            score={score}
+            activeZoneId={activeZone.id}
+            toneVar={toneVar}
+          />
           <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
             <span
               className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tracking-tight"

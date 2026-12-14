@@ -82,4 +82,29 @@ describe("Full-History Power Law", () => {
       ),
     );
   });
+
+  test("live Power Law uses virtual mid-rank on next day and exact parity with replaceLast on same day", () => {
+    const lastRow = btc[btc.length - 1];
+    const lastPt = series.points[series.points.length - 1];
+
+    const sameDay = scoreLivePowerLaw(
+      lastRow.priceUsd,
+      lastRow.date,
+      series.fullHistoryFit,
+      series.sortedResiduals,
+      { replaceLast: true },
+    );
+    assert.ok(Math.abs(sameDay.fairValue - lastPt.fairValue) < 1e-8);
+    assert.ok(Math.abs(sameDay.score - lastPt.score) < 1e-10);
+
+    // Extreme low below all historical residuals: virtual mid-rank is 0.5 / (n + 1) * 100 > 0, not 0.
+    const extremeLow = scoreLivePowerLaw(
+      1,
+      "2026-12-05",
+      series.fullHistoryFit,
+      series.sortedResiduals,
+    );
+    const expectedMinPct = (0.5 / (series.sortedResiduals.length + 1)) * 100;
+    assert.ok(Math.abs(extremeLow.score - expectedMinPct) < 1e-12);
+  });
 });

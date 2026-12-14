@@ -27,17 +27,31 @@ export function formatUsd(
   const sign = value < 0 ? "-" : "";
 
   if (options.compact) {
+    if (abs === 0) {
+      return "$0";
+    }
+    const formatMillions = (val: number): string => {
+      const m = val / 1_000_000;
+      return `${sign}$${roundTo(m, 2) >= 10 ? roundTo(m, 1).toFixed(1) : m.toFixed(2)}M`;
+    };
     if (abs >= 1_000_000) {
-      const m = abs / 1_000_000;
-      return `${sign}$${m >= 10 ? m.toFixed(1) : m.toFixed(2)}M`;
+      return formatMillions(abs);
     }
     if (abs >= 1_000) {
       const k = abs / 1_000;
       const decimals = options.decimals ?? (k >= 100 ? 1 : k >= 10 ? 1 : 2);
-      return `${sign}$${roundTo(k, decimals).toFixed(decimals)}k`;
+      const roundedK = roundTo(k, decimals);
+      if (roundedK >= 1_000) {
+        return formatMillions(abs);
+      }
+      return `${sign}$${roundedK.toFixed(decimals)}k`;
     }
     if (abs >= 1) {
-      return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
+      const rounded = Math.round(abs);
+      if (rounded >= 1_000) {
+        return `${sign}$1.00k`;
+      }
+      return `${sign}$${rounded.toLocaleString("en-US")}`;
     }
     if (abs >= 0.01) {
       return `${sign}$${abs.toFixed(2)}`;
@@ -46,12 +60,18 @@ export function formatUsd(
   }
 
   if (options.decimals !== undefined) {
-    return `${sign}$${abs.toLocaleString("en-US", {
+    const rounded = roundTo(value, options.decimals);
+    const normalized = Object.is(rounded, -0) ? 0 : value;
+    const normSign = normalized < 0 ? "-" : "";
+    return `${normSign}$${Math.abs(normalized).toLocaleString("en-US", {
       minimumFractionDigits: options.decimals,
       maximumFractionDigits: options.decimals,
     })}`;
   }
 
+  if (abs === 0) {
+    return "$0";
+  }
   if (abs >= 100) {
     return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
   }

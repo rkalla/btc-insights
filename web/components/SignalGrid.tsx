@@ -154,7 +154,7 @@ function getStanceColors(stance: "value" | "neutral" | "overheated"): {
 }
 
 function getScoreBarColor(score: number): string {
-  const zone = getCompositeZone(score);
+  const zone = getCompositeZone(roundTo(score, 1));
   return `var(--tone-${zone.tone})`;
 }
 
@@ -216,10 +216,16 @@ function resolveCardMetrics(
   }
 
   if (meta.id === "log-log-peaks" && reading) {
-    const trough = latestRow?.models.logLogTrough ?? null;
+    const peak = reading.modelValue;
+    const trough =
+      peak !== null &&
+      Number.isFinite(models.logLogPeaks.troughMultiplier) &&
+      models.logLogPeaks.troughMultiplier > 0
+        ? roundTo(peak * models.logLogPeaks.troughMultiplier, 2)
+        : latestRow?.models.logLogTrough ?? null;
     return {
       levelLabel: "Peak Curve",
-      levelValue: formatUsd(reading.modelValue),
+      levelValue: formatUsd(peak),
       gapLabel: "% Gap vs Peak",
       gapValue: formatSignedPct(reading.gapPct, 1),
       gapNumeric: reading.gapPct,

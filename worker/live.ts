@@ -78,7 +78,13 @@ export function computeLiveDocuments(
   inputs: LiveTelemetryInputs,
   generatedAt: ISOTimestamp = new Date().toISOString(),
 ): { live: LiveDocument; summary: SummaryDocument } {
-  const liveDate: ISODate = generatedAt.slice(0, 10);
+  // Align date-based model evaluation with the spot quote's UTC date (`asOf.btcSpot`)
+  // so worker and frontend evaluate Power Law, Log-Log Peaks, and Cycle Phase on the exact same date.
+  const spotDateCandidate = inputs.spotAsOf.slice(0, 10);
+  const liveDate: ISODate = isIsoDateString(spotDateCandidate)
+    ? spotDateCandidate
+    : generatedAt.slice(0, 10);
+  const isSameDay = liveDate === snapshot.asOfDate;
 
   // 1. Power Law
   const pl = scoreLivePowerLaw(
@@ -86,6 +92,7 @@ export function computeLiveDocuments(
     liveDate,
     snapshot.powerLawFit,
     snapshot.powerLawSortedResiduals,
+    { replaceLast: isSameDay },
   );
 
   // 2. Cycle Lows
@@ -117,6 +124,7 @@ export function computeLiveDocuments(
     snapshot.tail200wPrices,
     snapshot.sortedMayerHistory,
     snapshot.sortedSma200wHistory,
+    { replaceLast: isSameDay },
   );
 
   // 6. BTC / Gold 52w Z-Score + Gold-Move Decomposition Guard
@@ -126,6 +134,7 @@ export function computeLiveDocuments(
     snapshot.btcGoldTailRatios,
     snapshot.btcGoldLastDownCross,
     snapshot.btcGoldPrevClose,
+    { replaceLast: isSameDay },
   );
 
   const signalScores = {

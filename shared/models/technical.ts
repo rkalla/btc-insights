@@ -91,16 +91,26 @@ export function scoreLiveTechnical(
   tail200wPrices: readonly number[],
   sortedMayerHistory: readonly number[],
   sortedSma200wHistory: readonly number[],
+  options: { replaceLast?: boolean } = {},
 ): TechnicalPointResult {
-  // Form rolling N-day windows by taking the most recent (N - 1) daily closes and appending liveSpot.
+  // When liveDate === snapshot.asOfDate (replaceLast: true), drop the final daily close
+  // so today's close is replaced rather than double-counted in the rolling SMA windows.
+  const base200d = options.replaceLast
+    ? tail200dPrices.slice(0, -1)
+    : tail200dPrices;
+  const base200w = options.replaceLast
+    ? tail200wPrices.slice(0, -1)
+    : tail200wPrices;
+
+  // Form rolling N-day windows by taking the most recent (N - 1) prior daily closes and appending liveSpot.
   const window200d =
-    tail200dPrices.length >= SMA_200D_WINDOW - 1
-      ? [...tail200dPrices.slice(-(SMA_200D_WINDOW - 1)), liveSpot]
+    base200d.length >= SMA_200D_WINDOW - 1
+      ? [...base200d.slice(-(SMA_200D_WINDOW - 1)), liveSpot]
       : null;
 
   const window200w =
-    tail200wPrices.length >= SMA_200W_WINDOW - 1
-      ? [...tail200wPrices.slice(-(SMA_200W_WINDOW - 1)), liveSpot]
+    base200w.length >= SMA_200W_WINDOW - 1
+      ? [...base200w.slice(-(SMA_200W_WINDOW - 1)), liveSpot]
       : null;
 
   const sma200d = window200d
@@ -113,10 +123,15 @@ export function scoreLiveTechnical(
   const mayerMultiple = sma200d !== null && sma200d > 0 ? liveSpot / sma200d : null;
   const sma200wRatio = sma200w !== null && sma200w > 0 ? liveSpot / sma200w : null;
 
+  const includeValue = !options.replaceLast;
   const mayerPct =
-    mayerMultiple !== null ? percentileFromSorted(sortedMayerHistory, mayerMultiple) : null;
+    mayerMultiple !== null
+      ? percentileFromSorted(sortedMayerHistory, mayerMultiple, { includeValue })
+      : null;
   const sma200wPct =
-    sma200wRatio !== null ? percentileFromSorted(sortedSma200wHistory, sma200wRatio) : null;
+    sma200wRatio !== null
+      ? percentileFromSorted(sortedSma200wHistory, sma200wRatio, { includeValue })
+      : null;
 
   let score: number | null = null;
   if (sma200wPct !== null && mayerPct !== null) {

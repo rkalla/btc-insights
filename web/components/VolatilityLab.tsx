@@ -9,7 +9,13 @@ import type { EChartsCoreOption } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { clamp, parseUtcDateMs, roundTo } from "../../shared/math.ts";
-import { evaluateVolatilityDecayAtYear } from "../../shared/models/volatility.ts";
+import { DEFAULT_TROUGH_MULTIPLIER } from "../../shared/models/log-log-peaks.ts";
+import {
+  VOL_COMPRESSED_DRAWDOWN_MAX,
+  VOL_COMPRESSED_DRAWDOWN_MIN,
+  VOL_DRAWDOWN_MULTIPLIER,
+  evaluateVolatilityDecayAtYear,
+} from "../../shared/models/volatility.ts";
 import type {
   HistoryDocument,
   ModelsDocument,
@@ -136,15 +142,23 @@ const DRAWDOWN_SYMMETRY_STEPS: ReadonlyArray<{
 export function buildCycleRoadmapRows(
   models: ModelsDocument,
 ): CycleRoadmapRow[] {
+  // Industry halving-epoch numbering matching log-log-peaks.ts & HeroSpectrum:
+  // Cycle 4 is 2024–2028; 2029–2038 forward windows are Cycles 5–7.
   const specs: ReadonlyArray<{
     studyLabel: string;
     peakYear: number;
     bearYear: number;
   }> = [
-    { studyLabel: "Cycle 4 Forward (2029–2030)", peakYear: 2029, bearYear: 2030 },
-    { studyLabel: "Cycle 5 Forward (2033–2034)", peakYear: 2033, bearYear: 2034 },
-    { studyLabel: "Cycle 6 Forward (2037–2038)", peakYear: 2037, bearYear: 2038 },
+    { studyLabel: "Cycle 5 Forward (2029–2030)", peakYear: 2029, bearYear: 2030 },
+    { studyLabel: "Cycle 6 Forward (2033–2034)", peakYear: 2033, bearYear: 2034 },
+    { studyLabel: "Cycle 7 Forward (2037–2038)", peakYear: 2037, bearYear: 2038 },
   ];
+
+  const troughMultiplier =
+    Number.isFinite(models.logLogPeaks.troughMultiplier) &&
+    models.logLogPeaks.troughMultiplier > 0
+      ? models.logLogPeaks.troughMultiplier
+      : DEFAULT_TROUGH_MULTIPLIER;
 
   const byDate = new Map(models.projections2027To2040.map((p) => [p.date, p]));
 
@@ -163,14 +177,18 @@ export function buildCycleRoadmapRows(
     const linearCeiling = peakPoint?.linearCeiling ?? 0;
     const logLogPeak = peakPoint?.logLogPeak ?? 0;
     const semiLogCagr = peakPoint?.semiLogCagr ?? 0;
-    const staticBearFloor = logLogPeak * 0.23; // Static -77% crash from Base peak
+    const staticBearFloor = logLogPeak * troughMultiplier;
 
     const bearDecay = evaluateVolatilityDecayAtYear(bearYear + 0.5);
-    const ddUpperVol = clamp((1.25 * bearDecay.powerLawDecay) / 100, 0.25, 0.72);
+    const ddUpperVol = clamp(
+      (VOL_DRAWDOWN_MULTIPLIER * bearDecay.powerLawDecay) / 100,
+      VOL_COMPRESSED_DRAWDOWN_MIN,
+      VOL_COMPRESSED_DRAWDOWN_MAX,
+    );
     const ddBaseVol = clamp(
-      (1.25 * bearDecay.asymptoticGoldFloor) / 100,
-      0.22,
-      0.72,
+      (VOL_DRAWDOWN_MULTIPLIER * bearDecay.asymptoticGoldFloor) / 100,
+      VOL_COMPRESSED_DRAWDOWN_MIN,
+      VOL_COMPRESSED_DRAWDOWN_MAX,
     );
 
     const compressedFloorLow = logLogPeak * (1 - ddUpperVol);
@@ -431,6 +449,14 @@ export function VolatilityLab({
   });
 
   const roadmapRows = useMemo(() => buildCycleRoadmapRows(models), [models]);
+  const staticCrashPct = Math.round(
+    (1 -
+      (Number.isFinite(models.logLogPeaks.troughMultiplier) &&
+      models.logLogPeaks.troughMultiplier > 0
+        ? models.logLogPeaks.troughMultiplier
+        : DEFAULT_TROUGH_MULTIPLIER)) *
+      100,
+  );
 
   const milestoneYears = useMemo(
     () =>
@@ -536,7 +562,7 @@ export function VolatilityLab({
             className="text-sm font-semibold tracking-tight"
             style={{ color: "var(--text-primary)" }}
           >
-            Cycle-by-Cycle Roadmap (Cycles 4–6 Forward, 2029–2038)
+            Cycle-by-Cycle Roadmap (Cycles 5–7 Forward, 2029–2038)
           </h3>
           <span
             className="font-mono-tabular text-[11px]"
@@ -593,7 +619,7 @@ export function VolatilityLab({
                   </span>
                 </th>
                 <th scope="col" className="px-3 py-2.5 font-semibold">
-                  Static -77% Floor
+                  Static -{staticCrashPct}% Floor
                   <span
                     className="block text-[10px] font-normal"
                     style={{ color: "var(--text-dim)" }}

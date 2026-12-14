@@ -337,8 +337,19 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
     assert.equal(isFeedStale("2026-12-05T13:29:59.000Z", now), true);
     assert.equal(isFeedStale("not-a-timestamp", now), true);
 
+    assert.equal(formatUsd(0), "$0");
+    assert.equal(formatUsd(-0), "$0");
+    assert.equal(formatUsd(0, { compact: true }), "$0");
+    assert.equal(formatUsd(-0, { compact: true }), "$0");
+    assert.equal(formatUsd(0, { decimals: 2 }), "$0.00");
     assert.equal(formatUsd(0.08), "$0.08");
     assert.equal(formatUsd(126_200, { compact: true }), "$126.2k");
+    assert.equal(formatUsd(999_949, { compact: true }), "$999.9k");
+    assert.equal(formatUsd(999_950, { compact: true }), "$1.00M");
+    assert.equal(formatUsd(999_990, { compact: true }), "$1.00M");
+    assert.equal(formatUsd(-999_990, { compact: true }), "-$1.00M");
+    assert.equal(formatUsd(999.6, { compact: true }), "$1.00k");
+    assert.equal(formatUsd(9_999_900, { compact: true }), "$10.0M");
     assert.equal(formatUsd(1_250_000, { compact: true }), "$1.25M");
     assert.equal(formatSignedPct(-0.001, 1), "0.0%");
     assert.equal(formatSignedPct(4.25, 1), "+4.3%");

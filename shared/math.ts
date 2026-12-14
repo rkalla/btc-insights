@@ -144,11 +144,15 @@ export class ExpandingOls {
 }
 
 /**
- * Mid-rank percentile in [0, 100]: ((less + 0.5 * equal) / n) * 100.
+ * Mid-rank percentile in [0, 100].
+ * - Default (`includeValue: false`): `((less + 0.5 * equal) / n) * 100` for values already in `sorted`.
+ * - Live virtual mode (`includeValue: true`): `((less + 0.5 * (equal + 1)) / (n + 1)) * 100`,
+ *   matching walk-forward `SortedSeries` as if `value` were inserted as observation `n + 1`.
  */
 export function percentileFromSorted(
   sorted: readonly number[],
   value: number,
+  options: { includeValue?: boolean } = {},
 ): number {
   const n = sorted.length;
   if (n === 0 || Number.isNaN(value)) return 50;
@@ -179,6 +183,9 @@ export function percentileFromSorted(
   }
   const equalCount = uLo - lessCount;
 
+  if (options.includeValue) {
+    return clamp(((lessCount + 0.5 * (equalCount + 1)) / (n + 1)) * 100, 0, 100);
+  }
   return clamp(((lessCount + 0.5 * equalCount) / n) * 100, 0, 100);
 }
 
