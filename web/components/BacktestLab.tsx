@@ -95,6 +95,7 @@ export function computeLiveCustomComposite(
     "derivatives-funding": null,
   };
   for (const s of live.signals) {
+    if (s.effectiveWeight !== undefined && s.effectiveWeight <= 0) continue;
     scores[s.id] = s.score;
   }
   const result = computeCompositeScore(scores, {
@@ -1189,9 +1190,14 @@ export function BacktestLab({
                             style={{ color: "var(--text-dim)" }}
                             title={`All-days win rate ${Math.round(h.winRate * 100)}% (${h.dayCount}d) · Independent episode median ${epMed > 0 ? "+" : ""}${epMed}% (epN=${h.episodeCount}, epWins=${h.winCount})`}
                           >
-                            epN={h.episodeCount} · W90 {Math.round(h.wilson90Lower * 100)}% · epMed{" "}
-                            {epMed > 0 ? "+" : ""}
-                            {epMed}%
+                            epN={h.episodeCount} · W90{" "}
+                            {h.episodeCount > 0
+                              ? `${Math.round(h.wilson90Lower * 100)}%`
+                              : "—"}{" "}
+                            · epMed{" "}
+                            {h.episodeCount > 0
+                              ? `${epMed > 0 ? "+" : ""}${epMed}%`
+                              : "—"}
                             {h.lowSample && h.dayCount > 0 ? (
                               <span
                                 className="ml-1 rounded px-1 py-0.25 text-[9px] font-semibold uppercase"

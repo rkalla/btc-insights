@@ -470,6 +470,12 @@ export function detectMatchingPreset(
   return "custom";
 }
 
+const LEGACY_V2_SIGNAL_KEYS = [
+  "cycle-lows",
+  "log-log-peaks",
+  "btc-gold",
+] as const;
+
 export function sanitizeSignalWeights(
   raw: unknown,
   fallback: Readonly<SignalWeightsMap> = DEFAULT_SIGNAL_WEIGHTS,
@@ -479,6 +485,18 @@ export function sanitizeSignalWeights(
     return out;
   }
   const obj = raw as Record<string, unknown>;
+  // Cleanly migrate legacy v2 weight objects (which contained cycle-lows/log-log-peaks/btc-gold
+  // or lacked both v3 macro/funding pillar keys) back to v3 defaults instead of producing
+  // partial corrupted weights (e.g. 15/20/15/20/20 = 90%).
+  const hasLegacyV2Key = LEGACY_V2_SIGNAL_KEYS.some((key) =>
+    Object.prototype.hasOwnProperty.call(obj, key),
+  );
+  const hasAnyV3NewPillarKey =
+    Object.prototype.hasOwnProperty.call(obj, "macro-liquidity") ||
+    Object.prototype.hasOwnProperty.call(obj, "derivatives-funding");
+  if (hasLegacyV2Key || !hasAnyV3NewPillarKey) {
+    return out;
+  }
   for (const id of CORE_SIGNAL_IDS) {
     const val = obj[id];
     if (typeof val === "number" && Number.isFinite(val)) {

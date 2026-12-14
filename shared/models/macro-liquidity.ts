@@ -228,11 +228,14 @@ export function buildNextMacroDailyRow(params: {
   const latestUpTo = (
     map: ReadonlyMap<ISODate, FredObservation>,
     maxDate: ISODate,
-    minDateExclusive: ISODate,
+    prevObsDate?: ISODate,
   ): FredObservation | null => {
     let best: FredObservation | null = null;
     for (const obs of map.values()) {
-      if (obs.releaseDate <= maxDate && obs.releaseDate > minDateExclusive) {
+      const isNewByRelease = obs.releaseDate > prevRow.date;
+      const isRecoveredDelayed =
+        prevObsDate !== undefined && obs.obsDate > prevObsDate;
+      if (obs.releaseDate <= maxDate && (isNewByRelease || isRecoveredDelayed)) {
         if (!best || obs.releaseDate > best.releaseDate) {
           best = obs;
         }
@@ -241,13 +244,16 @@ export function buildNextMacroDailyRow(params: {
     return best;
   };
 
-  const wObs = latestUpTo(walclByRelease, date, prevRow.date);
-  const tObs = latestUpTo(wtregenByRelease, date, prevRow.date);
+  // Accept both fresh releases (`releaseDate > prevRow.date`) and holiday-delayed or
+  // transiently missed FRED prints (`obsDate > prevRow.<series>Date`) as soon as FRED
+  // publishes them, while strictly enforcing `releaseDate <= date` (zero look-ahead).
+  const wObs = latestUpTo(walclByRelease, date, prevRow.walclDate);
+  const tObs = latestUpTo(wtregenByRelease, date, prevRow.walclDate);
   const rObs =
     date >= FRED_RRP_FACILITY_START_DATE
-      ? latestUpTo(rrpByRelease, date, prevRow.date)
+      ? latestUpTo(rrpByRelease, date, addDays(prevRow.date, -7))
       : null;
-  const nObs = latestUpTo(nfciByRelease, date, prevRow.date);
+  const nObs = latestUpTo(nfciByRelease, date, prevRow.nfciDate);
 
   const walclMillions = wObs ? wObs.value : prevRow.walclMillions;
   const wtregenMillions = tObs ? tObs.value : prevRow.wtregenMillions;

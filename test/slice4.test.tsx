@@ -269,6 +269,61 @@ describe("Slice 4: Custom weights & local-only sizing persistence", () => {
       recovered.customSignalWeights["derivatives-funding"],
       CORE_SIGNAL_WEIGHTS["derivatives-funding"],
     );
+
+    // Returning visitor with legacy v2 default weights in localStorage migrates cleanly to v3 defaults
+    const legacyV2Storage = createMemoryStorage({
+      [PREFS_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        theme: "light",
+        preset: "bear-floor-hunter",
+        customSignalWeights: {
+          "power-law": 0.15,
+          "cycle-lows": 0.15,
+          "log-log-peaks": 0.2,
+          "onchain-mvrv": 0.2,
+          "technical-sma": 0.15,
+          "btc-gold": 0.15,
+        },
+      }),
+    });
+    const migrated = loadPrefsFromStorage(legacyV2Storage);
+    assert.equal(migrated.theme, "light");
+    assert.equal(hasCustomSignalWeights(migrated.customSignalWeights), false);
+    assert.deepEqual(migrated.customSignalWeights, DEFAULT_SIGNAL_WEIGHTS);
+
+    // Partial legacy object lacking both v3 new pillar keys also falls back to v3 defaults
+    const partialLegacy = sanitizePrefs({
+      customSignalWeights: {
+        "power-law": 0.15,
+        "onchain-mvrv": 0.2,
+        "technical-sma": 0.15,
+      },
+    });
+    assert.deepEqual(partialLegacy.customSignalWeights, DEFAULT_SIGNAL_WEIGHTS);
+    assert.equal(hasCustomSignalWeights(partialLegacy.customSignalWeights), false);
+
+    // computeLiveCustomComposite ignores inactive/warming-up pillars (effectiveWeight === 0)
+    const liveWithWarmupFunding: LiveDocument = {
+      ...live,
+      signals: live.signals.map((s) =>
+        s.id === "derivatives-funding"
+          ? { ...s, score: 50, effectiveWeight: 0 }
+          : { ...s, effectiveWeight: 0.25 },
+      ),
+    };
+    const expectedActiveOnly =
+      liveWithWarmupFunding.signals
+        .filter((s) => s.effectiveWeight > 0)
+        .reduce((acc, s) => acc + s.score * 0.25, 0);
+    const customDefault = computeLiveCustomComposite(
+      liveWithWarmupFunding,
+      DEFAULT_SIGNAL_WEIGHTS,
+    );
+    assert.ok(
+      Math.abs(customDefault.score - Math.round(expectedActiveOnly * 10) / 10) <
+        0.15,
+      `Expected inactive pillar to be ignored (~${expectedActiveOnly.toFixed(1)}), got ${customDefault.score}`,
+    );
   });
 
   test("local sizing persists only in btc-insights:sizing:v1 and never appears in shareable URL hashes", () => {
@@ -456,6 +511,35 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     ).find((s) => s.id?.startsWith("powerLaw-") && s.id.endsWith("-hist"));
     assert.ok(plSeries && (plSeries.lineStyle?.opacity ?? 0) > 0.5);
 
+    // MasterChart composite sub-panel uses v3 5-quintile bands (0-20, 40-60, 80-100, interval 20)
+    // and BTC/Gold sub-panel labels series "BTC/Gold 4Y Z-Score" (not stale 52w).
+    const compSubOpt = buildMasterChartOption(dataset, DEFAULT_PREFS, null);
+    const compYAxis = (compSubOpt.yAxis as Array<{ interval?: number }>)[1];
+    assert.equal(compYAxis?.interval, 20);
+    const compSeries = (
+      compSubOpt.series as Array<{
+        id?: string;
+        markArea?: { data?: Array<Array<{ yAxis?: number }>> };
+      }>
+    ).find((s) => s.id === "sub-composite");
+    assert.deepEqual(
+      compSeries?.markArea?.data?.map((band) => [band[0]?.yAxis, band[1]?.yAxis]),
+      [
+        [0, 20],
+        [40, 60],
+        [80, 100],
+      ],
+    );
+    const bgSubOpt = buildMasterChartOption(
+      dataset,
+      updatePrefs(DEFAULT_PREFS, { subPanel: "btc-gold" }),
+      null,
+    );
+    const bgSeries = (
+      bgSubOpt.series as Array<{ id?: string; name?: string }>
+    ).find((s) => s.id === "sub-btc-gold");
+    assert.equal(bgSeries?.name, "BTC/Gold 4Y Z-Score");
+
     const html = renderToStaticMarkup(
       <VolatilityLab history={history} models={models} theme="dark" />,
     );
@@ -526,6 +610,10 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     );
     assert.ok(openHtml.includes('data-testid="personal-drawer-content"'));
     assert.ok(openHtml.includes("Browser-Local Only"));
+    if (live.composite.regimeBreak.active) {
+      assert.ok(openHtml.includes('data-testid="sizing-regime-break-notice"'));
+      assert.ok(openHtml.includes("Regime-Break Caution"));
+    }
 
     // Deep value zone (score 5 -> 2.5x) with $200 dry powder reserve above $250 budget
     const deepVal = computeSizingPreview(

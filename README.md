@@ -20,7 +20,7 @@ The static frontend and external agents consume static JSON files served from `/
 
 - `/data/history.json` — Daily historical series (`2010-07-18` through latest close) with price, MVRV, realized price, block height, gold, moving averages, volatility, and daily model readings.
 - `/data/models.json` — OLS parameters, cycle-low block-height regressions, 2027–2040 forward trajectories, volatility decay curves, Cowen macro roadmap milestones, and walk-forward backtest tables with Wilson 90% confidence floors.
-- `/data/live.json` — Live BTC spot, 24h change, ATH drawdown, 0–100 Composite Score, 7-zone classification, New Cash / Held Coins posture, model consensus, and honest per-feed `asOf` timestamps.
+- `/data/live.json` — Live BTC spot, 24h change, ATH drawdown, 0–100 Composite Score, 5-quintile classification, Regime-Break status, New Cash / Held Coins posture, model consensus, and honest per-feed `asOf` timestamps.
 - `/data/summary.json` — Compact ~1.5 KB agent-friendly live snapshot paired with `/llms.txt`.
 - `/data/traffic.json` — Public zero-PII traffic analytics powering `/insights`.
 
