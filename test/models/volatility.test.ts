@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
+import { decimalYear } from "../../shared/math.ts";
 import { computeCycleLowsSeries } from "../../shared/models/cycle-lows.ts";
 import { computeLogLogPeaksSeries } from "../../shared/models/log-log-peaks.ts";
 import { computePowerLawSeries } from "../../shared/models/power-law.ts";
 import {
   LINEAR_CHANNEL_CONFIG,
   SEMI_LOG_CONFIG,
+  VOL_COMPRESSED_DRAWDOWN_MAX,
+  VOL_COMPRESSED_DRAWDOWN_MIN,
   buildProjections2027To2040,
   buildVolatilityDecaySeries,
   computeRealizedVolatilitySeries,
@@ -54,6 +57,12 @@ describe("Volatility Compression, Linear Channel & 2027-2040 Projections", () =>
     assert.ok(LINEAR_CHANNEL_CONFIG.implied2030sCagrPct > 5 && LINEAR_CHANNEL_CONFIG.implied2030sCagrPct < 6.5);
 
     assert.ok(SEMI_LOG_CONFIG.cagrPct > 26 && SEMI_LOG_CONFIG.cagrPct < 27.5);
+    assert.equal(SEMI_LOG_CONFIG.anchorYear, decimalYear(SEMI_LOG_CONFIG.anchorDate));
+    assert.ok(
+      Math.abs(evaluateSemiLogCagr(SEMI_LOG_CONFIG.anchorDate) - SEMI_LOG_CONFIG.anchorPrice) < 1e-9,
+    );
+    assert.equal(VOL_COMPRESSED_DRAWDOWN_MIN, 0.25);
+    assert.equal(VOL_COMPRESSED_DRAWDOWN_MAX, 0.72);
     assert.ok(evaluateSemiLogCagr("2030-01-01") > 300_000);
   });
 

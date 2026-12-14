@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 import {
+  CORE_SIGNAL_IDS,
   MODEL_METADATA,
   buildLiveSignalReadings,
+  classifySignalStance,
   computeCompositeScore,
   formatGoldDrivenNote,
   getCompositeZone,
 } from "../shared/composite.ts";
+import { roundTo } from "../shared/math.ts";
+import { evaluateLogLogPeak } from "../shared/models/log-log-peaks.ts";
+import { evaluatePowerLaw } from "../shared/models/power-law.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
 import { computeLiveDocuments } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
@@ -172,5 +177,182 @@ describe("Composite Signal Spectrum & Consensus Engine", () => {
       formatGoldDrivenNote(0.81, 25, -5),
       "Gold rising accounted for 81% of BTC/XAU decline; weight dampened 50%.",
     );
+
+    // Zero-percent sign parity: 0 and -0.001 must render "0.0%", never "+0%"
+    const readingsZero = buildLiveSignalReadings({
+      scores,
+      effectiveWeights: comp.effectiveWeights,
+      powerLaw: { fairValue: 100_000, gapPct: 0 },
+      cycleLows: { floor: 65_000, gapPct: -0.001 },
+      logLogPeaks: { peak: 162_740, gapPct: 0 },
+      mvrv: { mvrv: 1.0, realizedPrice: 50_000 },
+      technical: { sma200w: 64_000, sma200wRatio: 1.0, mayerMultiple: 1.0 },
+      btcGold: {
+        goldPriceUsd: 3_783.3,
+        zScore: -0.5,
+        ratio: 20,
+        goldDriven: true,
+        goldShare: 2.0,
+        btcLegPct: 0,
+        goldLegPct: 0,
+      },
+    });
+    assert.equal(
+      readingsZero.find((s) => s.id === "power-law")!.displayReading,
+      "0.0% vs $100,000",
+    );
+    assert.equal(
+      readingsZero.find((s) => s.id === "cycle-lows")!.displayReading,
+      "0.0% vs $65,000 floor",
+    );
+    assert.equal(
+      readingsZero.find((s) => s.id === "log-log-peaks")!.displayReading,
+      "0.0% vs $162,740 peak curve",
+    );
+    assert.equal(
+      readingsZero.find((s) => s.id === "btc-gold")!.note,
+      "Gold outpaced BTC (0.0% vs 0.0%); weight dampened 50%.",
+    );
+  });
+
+  test("rounding-cliff zone & stance parity: zero mismatches across all historical rows and boundary cliffs", () => {
+    const { btc, gold } = loadSeedDataset();
+    const built = buildDailyArtifacts(btc, gold, "2026-12-05T12:00:00.000Z");
+
+    // Exhaustive check across all historical rows
+    let compMismatches = 0;
+    let stanceMismatches = 0;
+    for (const row of built.history.rows) {
+      if (
+        getCompositeZone(row.compositeScore).id !==
+        getCompositeZone(roundTo(row.compositeScore, 1)).id
+      ) {
+        compMismatches += 1;
+      }
+      for (const id of CORE_SIGNAL_IDS) {
+        const s = row.signalScores[id];
+        if (s === null) continue;
+        if (classifySignalStance(s) !== classifySignalStance(roundTo(s, 1))) {
+          stanceMismatches += 1;
+        }
+      }
+    }
+    assert.equal(compMismatches, 0);
+    assert.equal(stanceMismatches, 0);
+
+    // Explicit live boundary cliffs: 14.96 -> 15.0, 29.96 -> 30.0, ..., 89.96 -> 90.0
+    const cliffCases: Array<{
+      rawScore: number;
+      expectedScore: number;
+      expectedZoneId: string;
+      expectedStance: string;
+    }> = [
+      { rawScore: 14.96, expectedScore: 15, expectedZoneId: "strong-accumulate", expectedStance: "value" },
+      { rawScore: 29.96, expectedScore: 30, expectedZoneId: "accumulate", expectedStance: "value" },
+      { rawScore: 44.96, expectedScore: 45, expectedZoneId: "neutral", expectedStance: "neutral" },
+      { rawScore: 59.96, expectedScore: 60, expectedZoneId: "elevated", expectedStance: "overheated" },
+      { rawScore: 74.96, expectedScore: 75, expectedZoneId: "distribution", expectedStance: "overheated" },
+      { rawScore: 89.96, expectedScore: 90, expectedZoneId: "extreme-overheating", expectedStance: "overheated" },
+    ];
+
+    for (const tc of cliffCases) {
+      const uniformScores = {
+        "power-law": tc.rawScore,
+        "cycle-lows": tc.rawScore,
+        "log-log-peaks": tc.rawScore,
+        "onchain-mvrv": tc.rawScore,
+        "technical-sma": tc.rawScore,
+        "btc-gold": tc.rawScore,
+      };
+      const comp = computeCompositeScore(uniformScores);
+      assert.equal(comp.score, tc.expectedScore);
+      assert.equal(comp.zone.id, tc.expectedZoneId);
+      assert.equal(getCompositeZone(comp.score).id, comp.zone.id);
+
+      const readings = buildLiveSignalReadings({
+        scores: uniformScores,
+        effectiveWeights: comp.effectiveWeights,
+        powerLaw: { fairValue: 100_000, gapPct: 0 },
+        cycleLows: { floor: 50_000, gapPct: 0 },
+        logLogPeaks: { peak: 150_000, gapPct: 0 },
+        mvrv: { mvrv: 1.5, realizedPrice: 40_000 },
+        technical: { sma200w: 50_000, sma200wRatio: 1.2, mayerMultiple: 1.1 },
+        btcGold: {
+          goldPriceUsd: 3_500,
+          zScore: 0,
+          ratio: 20,
+          goldDriven: false,
+          goldShare: 0,
+          btcLegPct: 0,
+          goldLegPct: 0,
+        },
+      });
+      for (const r of readings) {
+        assert.equal(r.score, tc.expectedScore);
+        assert.equal(r.stance, tc.expectedStance);
+        assert.equal(classifySignalStance(r.score), r.stance);
+      }
+      assert.equal(
+        comp.consensus.valueCount,
+        readings.filter((r) => r.stance === "value").length,
+      );
+      assert.equal(
+        comp.consensus.neutralCount,
+        readings.filter((r) => r.stance === "neutral").length,
+      );
+      assert.equal(
+        comp.consensus.overheatedCount,
+        readings.filter((r) => r.stance === "overheated").length,
+      );
+    }
+  });
+
+  test("computeLiveDocuments evaluates date-based models at spotAsOf date and avoids same-day double-count", () => {
+    const { btc, gold } = loadSeedDataset();
+    const built = buildDailyArtifacts(btc, gold, "2026-12-05T00:05:00.000Z");
+    const snap = built.snapshot;
+    const asOfDate = snap.asOfDate;
+
+    // Simulate spotAsOf still on snapshot.asOfDate while generatedAt crossed UTC midnight.
+    const sameDayLive = computeLiveDocuments(
+      snap,
+      {
+        spotPriceUsd: snap.latestBtc.priceUsd,
+        change24hPct: -1.5,
+        spotSource: "test",
+        spotStale: false,
+        spotAsOf: `${asOfDate}T23:59:59.000Z`,
+        blockHeight: snap.latestBtc.blockHeight,
+        blockHeightSource: "test",
+        blockHeightStale: false,
+        blockHeightAsOf: `${asOfDate}T23:59:59.000Z`,
+        goldPriceUsd: snap.latestGold.closeUsd,
+        goldFilled: false,
+        goldSourceDate: snap.latestGold.sourceDate,
+        goldSource: "test",
+        goldStale: false,
+        goldAsOf: `${asOfDate}T21:00:00.000Z`,
+      },
+      "2026-12-20T00:05:00.000Z", // deliberately later generatedAt date
+    );
+
+    // Power Law and Log-Log Peak must evaluate at spotAsOf date (asOfDate), NOT generatedAt date.
+    const plLive = sameDayLive.live.signals.find((s) => s.id === "power-law")!;
+    const llLive = sameDayLive.live.signals.find((s) => s.id === "log-log-peaks")!;
+    assert.equal(plLive.modelValue, roundTo(evaluatePowerLaw(snap.powerLawFit, asOfDate), 2));
+    assert.equal(llLive.modelValue, roundTo(evaluateLogLogPeak(snap.logLogPeakFit, asOfDate), 2));
+
+    // Same-day SMA200W, BTC/Gold Z-score, and composite score must match initialLive exactly.
+    const initTech = built.initialLive.signals.find((s) => s.id === "technical-sma")!;
+    const liveTech = sameDayLive.live.signals.find((s) => s.id === "technical-sma")!;
+    assert.equal(liveTech.modelValue, initTech.modelValue);
+    assert.equal(liveTech.score, initTech.score);
+
+    const initBg = built.initialLive.signals.find((s) => s.id === "btc-gold")!;
+    const liveBg = sameDayLive.live.signals.find((s) => s.id === "btc-gold")!;
+    assert.equal(liveBg.gapPct, initBg.gapPct);
+    assert.equal(liveBg.score, initBg.score);
+    assert.equal(sameDayLive.live.composite.score, built.initialLive.composite.score);
+    assert.equal(sameDayLive.live.composite.zoneId, built.initialLive.composite.zoneId);
   });
 });

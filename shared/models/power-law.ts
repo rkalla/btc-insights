@@ -134,13 +134,16 @@ export function scoreLivePowerLaw(
   liveDate: ISODate,
   fit: OlsFitStats,
   sortedResiduals: readonly number[],
+  options: { replaceLast?: boolean } = {},
 ): PowerLawPointResult {
   if (!Number.isFinite(liveSpot) || liveSpot <= 0) {
     throw new Error(`Invalid live BTC spot price: ${liveSpot}`);
   }
   const fairValue = evaluatePowerLaw(fit, liveDate);
   const logResidual = Math.log10(liveSpot / fairValue);
-  const score = percentileFromSorted(sortedResiduals, logResidual);
+  const score = percentileFromSorted(sortedResiduals, logResidual, {
+    includeValue: !options.replaceLast,
+  });
   const gapPct = ((liveSpot / fairValue) - 1) * 100;
   return {
     fairValue,

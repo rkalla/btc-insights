@@ -55,7 +55,7 @@ import {
   type VendorEnvConfig,
 } from "./vendors.ts";
 
-export const DAILY_SNAPSHOT_VERSION = 3;
+export const DAILY_SNAPSHOT_VERSION = 4;
 
 /**
  * Canonical settlement timestamp suffix for daily COMEX GC=F closes.
@@ -214,6 +214,14 @@ export function buildDailyArtifacts(
   const historyRows: HistoryDailyRow[] = [];
   let cycleAthDate = btcRows[0].date;
   let cycleAthPrice = btcRows[0].priceUsd;
+  let latestRawSignalScores = {
+    "power-law": 50,
+    "cycle-lows": null as number | null,
+    "log-log-peaks": null as number | null,
+    "onchain-mvrv": null as number | null,
+    "technical-sma": null as number | null,
+    "btc-gold": null as number | null,
+  };
 
   for (let i = 0; i < btcRows.length; i += 1) {
     const btc = btcRows[i];
@@ -231,16 +239,28 @@ export function buildDailyArtifacts(
     const lin = evaluateLinearChannel(btc.date);
     const mvrvScore = scoreMvrv(btc.mvrv);
 
+    const rawSignalScores = {
+      "power-law": pl.score,
+      "cycle-lows": cl.score,
+      "log-log-peaks": ll.score,
+      "onchain-mvrv": mvrvScore,
+      "technical-sma": tech.score,
+      "btc-gold": bg.score,
+    };
+    latestRawSignalScores = rawSignalScores;
+
+    // Store 1-decimal signal and composite scores matching displayed/live precision
+    // so historical zone and stance classifications never hit rounding-cliff contradictions.
     const signalScores = {
-      "power-law": roundTo(pl.score, 2),
-      "cycle-lows": roundNullable(cl.score, 2),
-      "log-log-peaks": roundNullable(ll.score, 2),
-      "onchain-mvrv": roundNullable(mvrvScore, 2),
-      "technical-sma": roundNullable(tech.score, 2),
-      "btc-gold": roundNullable(bg.score, 2),
+      "power-law": roundTo(pl.score, 1),
+      "cycle-lows": roundNullable(cl.score, 1),
+      "log-log-peaks": roundNullable(ll.score, 1),
+      "onchain-mvrv": roundNullable(mvrvScore, 1),
+      "technical-sma": roundNullable(tech.score, 1),
+      "btc-gold": roundNullable(bg.score, 1),
     };
 
-    const composite = computeCompositeScore(signalScores, {
+    const composite = computeCompositeScore(rawSignalScores, {
       goldDriven: bg.goldDriven,
     });
 
@@ -256,7 +276,7 @@ export function buildDailyArtifacts(
       sma200w: roundNullable(tech.sma200w, 2),
       vol90: roundNullable(volatility.vol90[i], 2),
       vol365: roundNullable(volatility.vol365[i], 2),
-      compositeScore: roundTo(composite.score, 2),
+      compositeScore: roundTo(composite.score, 1),
       models: {
         powerLawFair: roundTo(pl.fairValue, 2),
         cycleLowsFloor: roundNullable(cl.floor, 2),
@@ -372,12 +392,12 @@ export function buildDailyArtifacts(
   // Build seed-anchored initial live + summary so `--seed-only` initializes all feeds cleanly.
   const latestRow = historyRows[historyRows.length - 1];
   const latestBg = btcGold.points[btcGold.points.length - 1];
-  const latestComp = computeCompositeScore(latestRow.signalScores, {
+  const latestComp = computeCompositeScore(latestRawSignalScores, {
     goldDriven: latestBg.goldDriven,
   });
 
   const liveSignals = buildLiveSignalReadings({
-    scores: latestRow.signalScores,
+    scores: latestRawSignalScores,
     effectiveWeights: latestComp.effectiveWeights,
     powerLaw: {
       fairValue: latestRow.models.powerLawFair,

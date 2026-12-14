@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { DYNAMIC_DCA_MULTIPLIERS } from "../../shared/backtest.ts";
-import { getCompositeZone } from "../../shared/composite.ts";
+import {
+  getCompositeZone,
+  getCompositeZoneById,
+} from "../../shared/composite.ts";
 import { clamp, roundTo } from "../../shared/math.ts";
 import {
   COMPOSITE_ZONES,
+  type CompositeZoneId,
   type LiveDocument,
 } from "../../shared/types.ts";
 import {
@@ -44,8 +48,12 @@ export function computeSizingPreview(
   score: number,
   spotPriceUsd: number,
   heldCoinsPosture: string,
+  explicitZoneId?: CompositeZoneId,
 ): SizingPreview {
-  const zone = getCompositeZone(score);
+  const displayScore = roundTo(clamp(score, 0, 100), 1);
+  const zone =
+    (explicitZoneId ? getCompositeZoneById(explicitZoneId) : undefined) ??
+    getCompositeZone(displayScore);
   const multiplier = DYNAMIC_DCA_MULTIPLIERS[zone.id];
   const baselineBudgetUsd = Math.max(0, sizing.budgetUsd);
   const targetDeploymentUsd = baselineBudgetUsd * multiplier;
@@ -55,12 +63,13 @@ export function computeSizingPreview(
 
   if (multiplier > 1) {
     const extraWanted = targetDeploymentUsd - baselineBudgetUsd;
-    if (sizing.dryPowderUsd > 0) {
-      const drawn = Math.min(sizing.dryPowderUsd, extraWanted);
+    if (sizing.dryPowderUsd !== null) {
+      const availableReserve = Math.max(0, sizing.dryPowderUsd);
+      const drawn = Math.min(availableReserve, extraWanted);
       effectiveDeploymentUsd = baselineBudgetUsd + drawn;
-      dryPowderDeltaUsd = -drawn;
+      dryPowderDeltaUsd = drawn > 0 ? -drawn : 0;
     } else {
-      // No dry powder entered: show full accelerated target deployment
+      // No dry powder cap entered (null): show unconstrained accelerated target deployment
       effectiveDeploymentUsd = targetDeploymentUsd;
       dryPowderDeltaUsd = 0;
     }
@@ -87,7 +96,7 @@ export function computeSizingPreview(
       allocationGuidance = `Under target by ${Math.abs(allocationGapPct).toFixed(1)} pp — ${zone.newCashPosture}`;
     } else if (allocationGapPct > 0.5) {
       allocationGuidance =
-        score >= 75
+        displayScore >= 75
           ? `Over target by +${allocationGapPct.toFixed(1)} pp in an overheated zone — ${zone.heldCoinsPosture}`
           : `Over target by +${allocationGapPct.toFixed(1)} pp, but macro zone is ${zone.label} — ${heldCoinsPosture}`;
     } else {
@@ -119,6 +128,17 @@ function parseNonNegativeInput(raw: string, max: number): number {
   return roundTo(clamp(num, 0, max), 2);
 }
 
+function parseNullableNonNegativeInput(
+  raw: string,
+  max: number,
+): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return roundTo(clamp(num, 0, max), 2);
+}
+
 function parseNullablePctInput(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -141,7 +161,7 @@ export function PersonalDrawer({
     String(sizing.budgetUsd),
   );
   const [dryPowderDraft, setDryPowderDraft] = useState<string>(() =>
-    String(sizing.dryPowderUsd),
+    sizing.dryPowderUsd === null ? "" : String(sizing.dryPowderUsd),
   );
   const [useCustomScore, setUseCustomScore] = useState(false);
 
@@ -163,16 +183,25 @@ export function PersonalDrawer({
     setSizing(updater);
   };
 
-  const effectiveScore =
+  const usingCustomScore =
     useCustomScore &&
     customCompositeScore !== null &&
-    Number.isFinite(customCompositeScore)
-      ? customCompositeScore
-      : live.composite.score;
+    Number.isFinite(customCompositeScore);
+  const effectiveScore = roundTo(
+    clamp(
+      usingCustomScore ? customCompositeScore! : live.composite.score,
+      0,
+      100,
+    ),
+    1,
+  );
 
   const activeZone = useMemo(
-    () => getCompositeZone(effectiveScore),
-    [effectiveScore],
+    () =>
+      (!usingCustomScore
+        ? getCompositeZoneById(live.composite.zoneId)
+        : undefined) ?? getCompositeZone(effectiveScore),
+    [usingCustomScore, live.composite.zoneId, effectiveScore],
   );
   const toneVar = getZoneColorVar(activeZone.tone);
   const toneSoftVar = getZoneSoftVar(activeZone.tone);
@@ -184,8 +213,15 @@ export function PersonalDrawer({
         effectiveScore,
         live.spot.priceUsd,
         activeZone.heldCoinsPosture,
+        activeZone.id,
       ),
-    [sizing, effectiveScore, live.spot.priceUsd, activeZone.heldCoinsPosture],
+    [
+      sizing,
+      effectiveScore,
+      live.spot.priceUsd,
+      activeZone.heldCoinsPosture,
+      activeZone.id,
+    ],
   );
 
   const periodNoun = sizing.cadence === "monthly" ? "month" : "week";
@@ -195,7 +231,11 @@ export function PersonalDrawer({
     setHasUserEdited(false);
     setSizing({ ...DEFAULT_LOCAL_SIZING });
     setBudgetDraft(String(DEFAULT_LOCAL_SIZING.budgetUsd));
-    setDryPowderDraft(String(DEFAULT_LOCAL_SIZING.dryPowderUsd));
+    setDryPowderDraft(
+      DEFAULT_LOCAL_SIZING.dryPowderUsd === null
+        ? ""
+        : String(DEFAULT_LOCAL_SIZING.dryPowderUsd),
+    );
   };
 
   return (
@@ -392,17 +432,25 @@ export function PersonalDrawer({
                   min={0}
                   max={10000000}
                   step={100}
+                  placeholder="Unconstrained (blank)"
                   value={dryPowderDraft}
                   onChange={(e) => {
                     const raw = e.target.value;
                     setDryPowderDraft(raw);
                     updateSizing((prev) => ({
                       ...prev,
-                      dryPowderUsd: parseNonNegativeInput(raw, 10_000_000),
+                      dryPowderUsd: parseNullableNonNegativeInput(
+                        raw,
+                        10_000_000,
+                      ),
                     }));
                   }}
                   onBlur={() => {
-                    setDryPowderDraft(String(sizing.dryPowderUsd));
+                    setDryPowderDraft(
+                      sizing.dryPowderUsd === null
+                        ? ""
+                        : String(sizing.dryPowderUsd),
+                    );
                   }}
                   className="font-mono-tabular mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm"
                   style={{
@@ -582,7 +630,7 @@ export function PersonalDrawer({
                     {periodNoun} into dry powder while deploying{" "}
                     {formatUsd(preview.effectiveDeploymentUsd)}.
                   </span>
-                ) : preview.multiplier > 1 && sizing.dryPowderUsd === 0 ? (
+                ) : preview.multiplier > 1 && sizing.dryPowderUsd === null ? (
                   <span>
                     No dry-powder cap entered — showing unconstrained{" "}
                     {preview.multiplier.toFixed(1)}× target (
@@ -592,6 +640,14 @@ export function PersonalDrawer({
                     )}{" "}
                     above your {formatUsd(preview.baselineBudgetUsd)}/
                     {periodNoun} base budget).
+                  </span>
+                ) : preview.multiplier > 1 && sizing.dryPowderUsd === 0 ? (
+                  <span>
+                    Capped by your <strong>{formatUsd(0)}</strong> dry-powder
+                    reserve — deploying your{" "}
+                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                    budget (full {preview.multiplier.toFixed(1)}× target:{" "}
+                    {formatUsd(preview.targetDeploymentUsd)}).
                   </span>
                 ) : (
                   <span>

@@ -51,6 +51,11 @@ describe("Walk-Forward Backtest Engine & Wilson 90% Bounds", () => {
 
     const signals = computeSignalBacktests(rows, 30);
     assert.equal(signals.length, 6);
+    for (const s of signals) {
+      assert.equal(s.startDate, "2012-01-01");
+    }
+    const fullSignals = computeSignalBacktests(rows, 30, { startDate: null });
+    assert.equal(fullSignals[0].startDate, rows[0].date);
   });
 
   test("Causal Dry-Powder Dynamic DCA outperforms Steady Weekly DCA with zero look-ahead bias", () => {

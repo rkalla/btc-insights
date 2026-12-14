@@ -296,6 +296,7 @@ export interface ZoneBacktestRow {
 
 export interface SignalBacktestSummary {
   signalId: SignalId;
+  startDate: ISODate;
   valueThresholdScore: number;
   horizons: BacktestHorizonStats[];
 }

@@ -43,6 +43,19 @@ describe("shared/math.ts numerical primitives", () => {
     assert.equal(series.percentileRank(20), 50);
     assert.equal(series.percentileRank(10), 12.5);
     assert.equal(series.percentileRank(30), 87.5);
+
+    // Virtual live mid-rank (`includeValue: true`) matches inserting into SortedSeries
+    const base = [10, 20, 20, 30];
+    for (const candidate of [5, 10, 15, 20, 25, 30, 40]) {
+      const cloned = new SortedSeries();
+      for (const v of base) cloned.insert(v);
+      cloned.insert(candidate);
+      assert.equal(
+        percentileFromSorted(base, candidate, { includeValue: true }),
+        cloned.percentileRank(candidate),
+        `Virtual mid-rank mismatch for candidate ${candidate}`,
+      );
+    }
   });
 
   test("fitOls and ExpandingOls agree on linear regression and reject < 2 points", () => {

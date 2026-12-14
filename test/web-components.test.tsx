@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, test } from "vitest";
-import { parseUtcDateMs } from "../shared/math.ts";
+import { addDays, decimalYear, parseUtcDateMs, roundTo } from "../shared/math.ts";
+import {
+  evaluateLinearChannel,
+  evaluateVolatilityDecayAtYear,
+} from "../shared/models/volatility.ts";
 import {
   COMPOSITE_ZONES,
   type HistoryDocument,
   type LiveDocument,
   type ModelsDocument,
 } from "../shared/types.ts";
-import { buildDailyArtifacts } from "../worker/daily.ts";
+import { buildDailyArtifacts, type DailySnapshotState } from "../worker/daily.ts";
+import { computeLiveDocuments } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 import { createEmptyTrafficDocument } from "../worker/traffic.ts";
 import { Header } from "../web/components/Header.tsx";
@@ -36,6 +41,7 @@ import { isSameTrafficSnapshot } from "../web/lib/useTrafficData.ts";
 let history: HistoryDocument;
 let models: ModelsDocument;
 let live: LiveDocument;
+let snapshot: DailySnapshotState;
 let dataset: PreparedChartDataset;
 
 beforeAll(() => {
@@ -47,6 +53,7 @@ beforeAll(() => {
   );
   history = built.history;
   models = built.models;
+  snapshot = built.snapshot;
   live = {
     ...built.initialLive,
     asOf: {
@@ -215,6 +222,22 @@ describe("HeroSpectrum component rendering", () => {
     assert.ok(
       highHtml.includes('data-zone="extreme-overheating" data-active="true"'),
     );
+
+    // Rounding-cliff parity: 14.96 rounds to 15.0 -> Strong Accumulate active zone matches zoneId & badge
+    const cliffLive: LiveDocument = {
+      ...live,
+      composite: {
+        ...live.composite,
+        score: 15,
+        zoneId: "strong-accumulate",
+        zoneLabel: "Strong Accumulate",
+      },
+    };
+    const cliffHtml = renderToStaticMarkup(<HeroSpectrum live={cliffLive} />);
+    assert.ok(cliffHtml.includes('data-zone="strong-accumulate" data-active="true"'));
+    assert.ok(cliffHtml.includes('data-zone="max-accumulation" data-active="false"'));
+    assert.ok(cliffHtml.includes("Strong Accumulate"));
+    assert.ok(cliffHtml.includes("15.0 / 100"));
   });
 });
 
@@ -409,6 +432,109 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
     assert.ok(Math.abs(blockHud.blockHeight - 630_000) < 500);
     assert.ok(blockHud.btcPrice !== null && blockHud.btcPrice > 0);
     assert.equal(getDateForXValue(dataset, 630_000, "log-block-height"), blockHud.date);
+  });
+
+  test("MasterChart todayPoint hydrates all live model curves to the cent vs live.json and uses decimalYear for projections", () => {
+    const nextDate = addDays(history.endDate, 2);
+    const nextIso = `${nextDate}T15:30:00.000Z`;
+    const shiftedLive = computeLiveDocuments(
+      snapshot,
+      {
+        spotPriceUsd: 48_765.43,
+        change24hPct: 4.12,
+        spotSource: "coinbase",
+        spotStale: false,
+        spotAsOf: nextIso,
+        blockHeight: snapshot.latestBtc.blockHeight + 288,
+        blockHeightSource: "mempool",
+        blockHeightStale: false,
+        blockHeightAsOf: nextIso,
+        goldPriceUsd: snapshot.latestGold.closeUsd + 75,
+        goldFilled: false,
+        goldSourceDate: nextDate,
+        goldSource: "live-gold",
+        goldStale: false,
+        goldAsOf: nextIso,
+      },
+      nextIso,
+    ).live;
+
+    const hydratedDataset = prepareChartDataset(history, models, shiftedLive);
+    const tp = hydratedDataset.todayPoint;
+    const sigMap = new Map(shiftedLive.signals.map((s) => [s.id, s]));
+
+    assert.equal(tp.date, nextDate);
+    assert.equal(tp.price, shiftedLive.spot.priceUsd);
+    assert.equal(tp.blockHeight, shiftedLive.blockHeight.height);
+    assert.equal(tp.compositeScore, shiftedLive.composite.score);
+
+    // Exact cent-level parity against live.json signals
+    assert.equal(tp.powerLawFair, sigMap.get("power-law")!.modelValue);
+    assert.equal(tp.cycleLowsFloor, sigMap.get("cycle-lows")!.modelValue);
+    assert.equal(tp.logLogPeak, sigMap.get("log-log-peaks")!.modelValue);
+    assert.equal(
+      tp.logLogTrough,
+      roundTo(
+        sigMap.get("log-log-peaks")!.modelValue! *
+          models.logLogPeaks.troughMultiplier,
+        2,
+      ),
+    );
+    assert.equal(tp.realizedPrice, sigMap.get("onchain-mvrv")!.modelValue);
+    assert.equal(tp.sma200w, sigMap.get("technical-sma")!.modelValue);
+    assert.equal(tp.btcGoldZ, sigMap.get("btc-gold")!.gapPct);
+    assert.equal(tp.goldDriven, Boolean(sigMap.get("btc-gold")!.goldDriven));
+
+    // Must not remain stale at previous historical close values
+    const prevHist = hydratedDataset.timeline[hydratedDataset.historicalCount - 2];
+    assert.notEqual(tp.powerLawFair, prevHist.powerLawFair);
+    assert.notEqual(tp.cycleLowsFloor, prevHist.cycleLowsFloor);
+    assert.notEqual(tp.logLogPeak, prevHist.logLogPeak);
+    assert.notEqual(tp.logLogTrough, prevHist.logLogTrough);
+    assert.notEqual(tp.sma200w, prevHist.sma200w);
+    assert.notEqual(tp.sma200d, prevHist.sma200d);
+
+    const expectedLinear = evaluateLinearChannel(nextDate);
+    assert.equal(tp.linearCeiling, roundTo(expectedLinear.ceiling!, 2));
+    assert.equal(tp.linearFloor, roundTo(expectedLinear.floor!, 2));
+
+    // HUD snapshot on TODAY exposes the exact hydrated live model readings
+    const allVisible = { ...DEFAULT_PREFS.visibleOverlays };
+    for (const k of Object.keys(allVisible) as Array<keyof typeof allVisible>) {
+      allVisible[k] = true;
+    }
+    const hud = lookupHudSnapshot(hydratedDataset, null, {
+      ...DEFAULT_PREFS,
+      visibleOverlays: allVisible,
+    });
+    assert.equal(
+      hud.models.find((m) => m.key === "powerLaw")!.primaryValue,
+      sigMap.get("power-law")!.modelValue,
+    );
+    assert.equal(
+      hud.models.find((m) => m.key === "cycleLows")!.primaryValue,
+      sigMap.get("cycle-lows")!.modelValue,
+    );
+    assert.equal(
+      hud.models.find((m) => m.key === "logLogPeaks")!.primaryValue,
+      sigMap.get("log-log-peaks")!.modelValue,
+    );
+    assert.equal(
+      hud.models.find((m) => m.key === "logLogPeaks")!.secondaryValue,
+      tp.logLogTrough,
+    );
+    assert.equal(
+      hud.models.find((m) => m.key === "sma200w")!.primaryValue,
+      sigMap.get("technical-sma")!.modelValue,
+    );
+    assert.equal(hud.btcGoldZ, sigMap.get("btc-gold")!.gapPct);
+
+    // Future projection volatility decay uses exact decimalYear(date), not approximate (month - 1) / 12
+    const projPoint = hydratedDataset.timeline.find((p) => p.date === "2030-03-01")!;
+    const expectedDecay = evaluateVolatilityDecayAtYear(decimalYear("2030-03-01"));
+    assert.equal(projPoint.volDecayBase, roundTo(expectedDecay.asymptoticGoldFloor, 2));
+    assert.equal(projPoint.volDecayUpper, roundTo(expectedDecay.powerLawDecay, 2));
+    assert.equal(projPoint.volDecayRaw, roundTo(expectedDecay.rawExponential, 2));
   });
 
   test("isSameLiveSnapshot and isSameTrafficSnapshot skip identical 60s polls and detect changes", () => {

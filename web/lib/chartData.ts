@@ -2,13 +2,25 @@ import type { EChartsCoreOption } from "echarts/core";
 import { getCompositeZone } from "../../shared/composite.ts";
 import {
   addDays,
+  decimalYear,
   diffDays,
   parseUtcDateMs,
   roundTo,
 } from "../../shared/math.ts";
-import { computeBtcGoldSeries } from "../../shared/models/btc-gold.ts";
+import {
+  computeBtcGoldSeries,
+  scoreLiveBtcGold,
+} from "../../shared/models/btc-gold.ts";
+import { evaluateCycleLowsFloor } from "../../shared/models/cycle-lows.ts";
 import { buildBearAnaloguePaths } from "../../shared/models/cycle-phase.ts";
 import {
+  DEFAULT_TROUGH_MULTIPLIER,
+  evaluateLogLogPeak,
+} from "../../shared/models/log-log-peaks.ts";
+import { evaluatePowerLaw } from "../../shared/models/power-law.ts";
+import { SMA_200D_WINDOW } from "../../shared/models/technical.ts";
+import {
+  evaluateLinearChannel,
   evaluateSemiLogCagr,
   evaluateVolatilityDecayAtYear,
 } from "../../shared/models/volatility.ts";
@@ -286,36 +298,152 @@ export function prepareChartDataset(
     });
   }
 
-  // Incorporate live spot into the latest point (or append today if live date > history.endDate)
+  // Incorporate live spot and all live model curves into the latest point
+  // (or append today if live date > history.endDate) so Chart HUD matches SignalGrid & live.json to the cent.
   const lastHist = timeline[timeline.length - 1];
-  const liveDate: ISODate = live.asOf.btcSpot.slice(0, 10);
+  const rawLiveDate: ISODate = live.asOf.btcSpot.slice(0, 10);
+  const hasValidLiveDate = /^\d{4}-\d{2}-\d{2}$/.test(rawLiveDate);
+  const isNewDay = hasValidLiveDate && rawLiveDate > lastHist.date;
+  const effectiveLiveDate: ISODate = isNewDay ? rawLiveDate : lastHist.date;
+  const isSameDay = !isNewDay;
+
   const livePrice = positiveOrNull(live.spot.priceUsd) ?? lastHist.price ?? 0;
   const liveHeight = Math.max(lastHist.blockHeight, live.blockHeight.height);
   const liveComposite = live.composite.score;
 
+  const liveSignalMap = new Map(live.signals.map((s) => [s.id, s]));
+  const plSig = liveSignalMap.get("power-law");
+  const clSig = liveSignalMap.get("cycle-lows");
+  const llSig = liveSignalMap.get("log-log-peaks");
+  const mvrvSig = liveSignalMap.get("onchain-mvrv");
+  const techSig = liveSignalMap.get("technical-sma");
+  const bgSig = liveSignalMap.get("btc-gold");
+
+  const livePowerLawFair =
+    positiveOrNull(plSig?.modelValue) ??
+    positiveOrNull(
+      roundTo(evaluatePowerLaw(models.powerLaw.fullHistory, effectiveLiveDate), 2),
+    ) ??
+    lastHist.powerLawFair;
+
+  const liveCycleLowsFloor =
+    positiveOrNull(clSig?.modelValue) ??
+    positiveOrNull(
+      roundTo(evaluateCycleLowsFloor(models.cycleLows.blockHeightOls, liveHeight), 2),
+    ) ??
+    lastHist.cycleLowsFloor;
+
+  const liveLogLogPeak =
+    positiveOrNull(llSig?.modelValue) ??
+    positiveOrNull(
+      roundTo(evaluateLogLogPeak(models.logLogPeaks.peakOls, effectiveLiveDate), 2),
+    ) ??
+    lastHist.logLogPeak;
+
+  const troughMultiplier =
+    Number.isFinite(models.logLogPeaks.troughMultiplier) &&
+    models.logLogPeaks.troughMultiplier > 0
+      ? models.logLogPeaks.troughMultiplier
+      : DEFAULT_TROUGH_MULTIPLIER;
+  const liveLogLogTrough =
+    liveLogLogPeak !== null
+      ? roundTo(liveLogLogPeak * troughMultiplier, 2)
+      : lastHist.logLogTrough;
+
+  const liveRealizedPrice =
+    positiveOrNull(mvrvSig?.modelValue) ?? lastHist.realizedPrice;
+  const liveDeepCapitulation =
+    liveRealizedPrice !== null ? roundTo(liveRealizedPrice * 0.75, 2) : null;
   const liveMvrv =
-    lastHist.realizedPrice !== null && lastHist.realizedPrice > 0
-      ? livePrice / lastHist.realizedPrice
+    liveRealizedPrice !== null && liveRealizedPrice > 0
+      ? livePrice / liveRealizedPrice
       : lastHist.mvrv;
 
+  const liveSma200w = positiveOrNull(techSig?.modelValue) ?? lastHist.sma200w;
+  const base200dRows = isSameDay ? history.rows.slice(0, -1) : history.rows;
+  const liveSma200d =
+    livePrice > 0 && base200dRows.length >= SMA_200D_WINDOW - 1
+      ? roundTo(
+          (base200dRows
+            .slice(-(SMA_200D_WINDOW - 1))
+            .reduce((acc, r) => acc + r.price, 0) +
+            livePrice) /
+            SMA_200D_WINDOW,
+          2,
+        )
+      : lastHist.sma200d;
+
+  const liveLinear = evaluateLinearChannel(effectiveLiveDate);
+  const liveLinearCeiling =
+    positiveOrNull(liveLinear.ceiling) !== null
+      ? roundTo(liveLinear.ceiling!, 2)
+      : lastHist.linearCeiling;
+  const liveLinearFloor =
+    positiveOrNull(liveLinear.floor) !== null
+      ? roundTo(liveLinear.floor!, 2)
+      : lastHist.linearFloor;
+  const liveSemiLogCagr =
+    effectiveLiveDate >= "2017-01-01"
+      ? positiveOrNull(evaluateSemiLogCagr(effectiveLiveDate))
+      : null;
+
+  const liveGoldPrice = positiveOrNull(live.gold.priceUsd);
+  const liveBtcGold =
+    liveGoldPrice !== null && livePrice > 0
+      ? scoreLiveBtcGold(
+          livePrice,
+          liveGoldPrice,
+          btcGoldSeries.tailRatios,
+          btcGoldSeries.lastDownCrossAnchor,
+          btcGoldSeries.prevDayClose,
+          { replaceLast: isSameDay },
+        )
+      : null;
+  const liveBtcGoldZ =
+    bgSig && bgSig.gapPct !== null && Number.isFinite(bgSig.gapPct)
+      ? bgSig.gapPct
+      : (liveBtcGold?.zScore ?? lastHist.btcGoldZ);
+  const liveBtcLegPct = liveBtcGold ? liveBtcGold.btcLegPct : lastHist.btcLegPct;
+  const liveGoldLegPct = liveBtcGold ? liveBtcGold.goldLegPct : lastHist.goldLegPct;
+  const liveGoldDriven =
+    bgSig !== undefined
+      ? Boolean(bgSig.goldDriven)
+      : Boolean(liveBtcGold?.goldDriven ?? lastHist.goldDriven);
+
+  const hydratedTodayFields = {
+    blockHeight: liveHeight,
+    price: livePrice,
+    compositeScore: liveComposite,
+    powerLawFair: livePowerLawFair,
+    cycleLowsFloor: liveCycleLowsFloor,
+    logLogPeak: liveLogLogPeak,
+    logLogTrough: liveLogLogTrough,
+    realizedPrice: liveRealizedPrice,
+    deepCapitulation: liveDeepCapitulation,
+    sma200w: liveSma200w,
+    sma200d: liveSma200d,
+    linearCeiling: liveLinearCeiling,
+    linearFloor: liveLinearFloor,
+    semiLogCagr: liveSemiLogCagr,
+    mvrv: liveMvrv,
+    btcGoldZ: liveBtcGoldZ,
+    btcLegPct: liveBtcLegPct,
+    goldLegPct: liveGoldLegPct,
+    goldDriven: liveGoldDriven,
+  };
+
   let todayPoint: ChartTimelinePoint;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(liveDate) && liveDate > lastHist.date) {
+  if (isNewDay) {
     todayPoint = {
       ...lastHist,
-      date: liveDate,
-      ts: parseUtcDateMs(liveDate),
-      blockHeight: liveHeight,
-      price: livePrice,
-      mvrv: liveMvrv,
-      compositeScore: liveComposite,
+      ...hydratedTodayFields,
+      date: effectiveLiveDate,
+      ts: parseUtcDateMs(effectiveLiveDate),
       isFuture: false,
     };
     timeline.push(todayPoint);
   } else {
-    lastHist.price = livePrice;
-    lastHist.blockHeight = liveHeight;
-    lastHist.mvrv = liveMvrv;
-    lastHist.compositeScore = liveComposite;
+    Object.assign(lastHist, hydratedTodayFields);
     todayPoint = lastHist;
   }
 
@@ -324,7 +452,7 @@ export function prepareChartDataset(
   // Add monthly 2027–2040 projections from models.json
   for (const p of models.projections2027To2040) {
     if (p.date <= todayPoint.date) continue;
-    const yearFrac = Number(p.date.slice(0, 4)) + (Number(p.date.slice(5, 7)) - 1) / 12;
+    const yearFrac = decimalYear(p.date);
     const decay = evaluateVolatilityDecayAtYear(yearFrac);
     timeline.push({
       date: p.date,
@@ -655,7 +783,7 @@ export function buildHudSnapshotFromPoint(
     compositeScore: point.compositeScore,
     compositeZoneLabel:
       point.compositeScore !== null
-        ? getCompositeZone(point.compositeScore).label
+        ? getCompositeZone(roundTo(point.compositeScore, 1)).label
         : null,
     models,
     mvrv: point.mvrv,
@@ -704,8 +832,7 @@ export function lookupHudSnapshot(
       blockHeight = estimateBlockHeight(iso, dataset.todayDate, dataset.todayBlockHeight);
     }
     const isoDate = new Date(targetMs).toISOString().slice(0, 10);
-    const yearFrac =
-      Number(isoDate.slice(0, 4)) + (Number(isoDate.slice(5, 7)) - 1) / 12;
+    const yearFrac = decimalYear(isoDate);
     const decay = evaluateVolatilityDecayAtYear(yearFrac);
     const extendedPoint: ChartTimelinePoint = {
       date: isoDate,

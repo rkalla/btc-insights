@@ -31,13 +31,19 @@ export const LINEAR_CHANNEL_CONFIG = {
       100),
 } as const;
 
+const SEMI_LOG_ANCHOR_DATE: ISODate = "2025-10-20"; // Exact 2025.8 decimal year (day 292/365); Oct 2025 intraday ATH reference ($126,200)
+
 export const SEMI_LOG_CONFIG = {
-  anchorDate: "2025-10-19" as ISODate, // 2025.8 decimal year
-  anchorYear: 2025.8,
+  anchorDate: SEMI_LOG_ANCHOR_DATE,
+  anchorYear: decimalYear(SEMI_LOG_ANCHOR_DATE), // exact 2025.8
   anchorPrice: 126_200,
   annualRate: 0.238,
   cagrPct: (Math.exp(0.238) - 1) * 100, // ~26.87%
 } as const;
+
+export const VOL_DRAWDOWN_MULTIPLIER = 1.25;
+export const VOL_COMPRESSED_DRAWDOWN_MIN = 0.25;
+export const VOL_COMPRESSED_DRAWDOWN_MAX = 0.72;
 
 export interface LinearChannelValues {
   ceiling: number | null;
@@ -195,7 +201,11 @@ export function buildProjections2027To2040(params: {
       const volDecay = evaluateVolatilityDecayAtYear(t);
       const blendedVolPct =
         0.5 * (volDecay.asymptoticGoldFloor + volDecay.powerLawDecay);
-      const compressedDrawdown = clamp((1.25 * blendedVolPct) / 100, 0.25, 0.72);
+      const compressedDrawdown = clamp(
+        (VOL_DRAWDOWN_MULTIPLIER * blendedVolPct) / 100,
+        VOL_COMPRESSED_DRAWDOWN_MIN,
+        VOL_COMPRESSED_DRAWDOWN_MAX,
+      );
       const priorYearPeak = evaluateLogLogPeak(
         params.logLogPeakFit,
         addDays(date, -365),

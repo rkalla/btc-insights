@@ -44,4 +44,52 @@ describe("200-Week SMA & Mayer Multiple", () => {
     );
     assert.ok((live42k.score ?? 100) < 10);
   });
+
+  test("same-day replaceLast avoids SMA double-counting and next-day virtual mid-rank matches daily series 1:1", () => {
+    const tail200d = btc.slice(-SMA_200D_WINDOW).map((r) => r.priceUsd);
+    const tail200w = btc.slice(-SMA_200W_WINDOW).map((r) => r.priceUsd);
+    const lastPrice = btc[btc.length - 1].priceUsd;
+    const lastDaily = series.points[series.points.length - 1];
+
+    // Same-day live tick at last daily close must reproduce daily SMAs (within 1e-8 sliding-sum ULP)
+    // and displayed score without double-counting asOfDate.
+    const sameDay = scoreLiveTechnical(
+      lastPrice,
+      tail200d,
+      tail200w,
+      series.sortedMayerHistory,
+      series.sortedSma200wHistory,
+      { replaceLast: true },
+    );
+    assert.ok(Math.abs((sameDay.sma200d ?? 0) - (lastDaily.sma200d ?? 0)) < 1e-8);
+    assert.ok(Math.abs((sameDay.sma200w ?? 0) - (lastDaily.sma200w ?? 0)) < 1e-8);
+    assert.ok(Math.abs((sameDay.score ?? 0) - (lastDaily.score ?? 0)) < 0.02);
+
+    // Without replaceLast, appending lastPrice again shifts SMA200d away from daily close.
+    const unguarded = scoreLiveTechnical(
+      lastPrice,
+      tail200d,
+      tail200w,
+      series.sortedMayerHistory,
+      series.sortedSma200wHistory,
+      { replaceLast: false },
+    );
+    assert.ok(Math.abs((unguarded.sma200d ?? 0) - (lastDaily.sma200d ?? 0)) > 1);
+
+    // Next-day live tick must match appending a new day to computeTechnicalSeries.
+    const nextSpot = 51_234.56;
+    const extended = computeTechnicalSeries([...btc, { priceUsd: nextSpot }]);
+    const extendedLast = extended.points[extended.points.length - 1];
+    const liveNextDay = scoreLiveTechnical(
+      nextSpot,
+      tail200d,
+      tail200w,
+      series.sortedMayerHistory,
+      series.sortedSma200wHistory,
+      { replaceLast: false },
+    );
+    assert.ok(Math.abs((liveNextDay.sma200d ?? 0) - (extendedLast.sma200d ?? 0)) < 1e-8);
+    assert.ok(Math.abs((liveNextDay.sma200w ?? 0) - (extendedLast.sma200w ?? 0)) < 1e-8);
+    assert.ok(Math.abs((liveNextDay.score ?? 0) - (extendedLast.score ?? 0)) < 1e-10);
+  });
 });

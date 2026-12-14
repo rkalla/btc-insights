@@ -111,6 +111,9 @@ export function evaluateGoldMoveGuard(
 
 /**
  * Computes 52-week rolling BTC/Gold Z-score and the Gold-Move Decomposition Guard.
+ *
+ * Standard deviation convention: uses population variance (`÷ N`, where `N = BTC_GOLD_Z_WINDOW = 364`)
+ * identically across both daily series and live scoring (vs sample `N - 1`, a ~0.14% scale factor).
  */
 export function computeBtcGoldSeries(
   btcRows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd">[],
@@ -176,7 +179,11 @@ export function computeBtcGoldSeries(
     const std52w = Math.sqrt(variance);
     const zScore = std52w > 0 ? (ratio - mean52w) / std52w : 0;
 
-    if (i > 0 && prevZ !== null && prevZ >= 0 && zScore < 0) {
+    if (zScore > GOLD_CROSS_TOLERANCE_Z) {
+      // Clear prior downward-cross anchor once BTC/Gold decisively rallies above the cross tolerance band,
+      // preventing stale prior-cycle anchors from firing on subsequent pullbacks while z > 0.
+      lastDownCross = null;
+    } else if (i > 0 && prevZ !== null && prevZ >= 0 && zScore < 0) {
       // Anchor on the pre-cross day (i - 1) so the crossing day's own BTC/Gold move is decomposed.
       lastDownCross = {
         date: btcRows[i - 1].date,
@@ -220,16 +227,24 @@ export function computeBtcGoldSeries(
     points,
     lastDownCrossAnchor: lastDownCross,
     prevDayClose,
-    tailRatios: ratios.slice(-(BTC_GOLD_Z_WINDOW - 1)),
+    // Store full 364-day tail so same-day live scoring can drop the final daily close
+    // and still retain the exact 363 prior closes + live ratio (= 364 observations).
+    tailRatios: ratios.slice(-BTC_GOLD_Z_WINDOW),
   };
 }
 
+/**
+ * Scores a live BTC/Gold observation using the same population stddev (`÷ N`) convention
+ * as `computeBtcGoldSeries`. Pass `replaceLast: true` when `liveDate === snapshot.asOfDate`
+ * so the duplicate daily observation is dropped before appending the live ratio.
+ */
 export function scoreLiveBtcGold(
   liveBtcUsd: number,
   liveGoldUsd: number,
   tailRatios: readonly number[],
   lastDownCrossAnchor: BtcGoldCrossAnchor | null,
   prevDayClose: BtcGoldPrevClose | null = null,
+  options: { replaceLast?: boolean } = {},
 ): BtcGoldPointResult {
   if (!Number.isFinite(liveBtcUsd) || liveBtcUsd <= 0) {
     throw new Error(`Invalid live BTC price: ${liveBtcUsd}`);
@@ -238,7 +253,8 @@ export function scoreLiveBtcGold(
     throw new Error(`Invalid live Gold price: ${liveGoldUsd}`);
   }
   const ratio = liveBtcUsd / liveGoldUsd;
-  const window = [...tailRatios.slice(-(BTC_GOLD_Z_WINDOW - 1)), ratio];
+  const baseRatios = options.replaceLast ? tailRatios.slice(0, -1) : tailRatios;
+  const window = [...baseRatios.slice(-(BTC_GOLD_Z_WINDOW - 1)), ratio];
   const n = window.length;
   const mean52w = window.reduce((acc, r) => acc + r, 0) / n;
   let sq = 0;
@@ -249,19 +265,23 @@ export function scoreLiveBtcGold(
   const std52w = Math.sqrt(sq / n);
   const zScore = std52w > 0 ? (ratio - mean52w) / std52w : 0;
 
-  // Detect live intraday downward zero-cross against yesterday's close.
+  // Clear stale anchor when live zScore rallies above the tolerance band;
+  // otherwise detect live intraday downward zero-cross against yesterday's close.
+  const canUsePrevClose = !options.replaceLast && prevDayClose !== null;
   const effectiveAnchor: BtcGoldCrossAnchor | null =
-    prevDayClose &&
-    Number.isFinite(prevDayClose.zScore) &&
-    prevDayClose.zScore >= 0 &&
-    zScore < 0
-      ? {
-          date: prevDayClose.date,
-          btcPrice: prevDayClose.btcPrice,
-          goldPrice: prevDayClose.goldPrice,
-          ratio: prevDayClose.ratio,
-        }
-      : lastDownCrossAnchor;
+    zScore > GOLD_CROSS_TOLERANCE_Z
+      ? null
+      : canUsePrevClose &&
+          Number.isFinite(prevDayClose.zScore) &&
+          prevDayClose.zScore >= 0 &&
+          zScore < 0
+        ? {
+            date: prevDayClose.date,
+            btcPrice: prevDayClose.btcPrice,
+            goldPrice: prevDayClose.goldPrice,
+            ratio: prevDayClose.ratio,
+          }
+        : lastDownCrossAnchor;
 
   const guard = evaluateGoldMoveGuard(
     liveBtcUsd,

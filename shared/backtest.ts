@@ -139,20 +139,36 @@ export function computeZoneBacktests(
   });
 }
 
+export const DEFAULT_SIGNAL_BACKTEST_START_DATE: ISODate = "2012-01-01";
+
 /**
  * Computes non-overlapping forward returns when each individual core signal
  * enters Value territory (score <= valueThresholdScore, default 30).
+ * Defaults to 2012-01-01–Present (matching SignalGrid's detailed backtests) to
+ * avoid illiquid 2010–2011 penny-BTC artifacts; pass `startDate: null` for full history.
  */
 export function computeSignalBacktests(
   rows: readonly HistoryDailyRow[],
   valueThresholdScore = 30,
+  options: { startDate?: ISODate | null } = {},
 ): SignalBacktestSummary[] {
+  const startDate =
+    options.startDate === undefined
+      ? DEFAULT_SIGNAL_BACKTEST_START_DATE
+      : options.startDate;
+  const targetRows =
+    startDate && startDate.length > 0
+      ? rows.filter((r) => r.date >= startDate)
+      : rows;
+  const resolvedStart = targetRows[0]?.date ?? startDate ?? "";
+
   return CORE_SIGNAL_IDS.map((signalId) => ({
     signalId,
+    startDate: resolvedStart,
     valueThresholdScore,
     horizons: HORIZONS.map(({ years, days }) =>
       computeHorizonStats(
-        rows,
+        targetRows,
         (row) => {
           const s = row.signalScores[signalId];
           return s !== null && s <= valueThresholdScore;
@@ -283,7 +299,9 @@ export function computeSignalDetailedBacktests(
   } = {},
 ): SignalDetailedBacktest[] {
   const startDate =
-    options.startDate === undefined ? "2012-01-01" : options.startDate;
+    options.startDate === undefined
+      ? DEFAULT_SIGNAL_BACKTEST_START_DATE
+      : options.startDate;
   const valueThresholdScore = options.valueThresholdScore ?? 30;
   const overheatedThresholdScore = options.overheatedThresholdScore ?? 70;
   const targetRows =
