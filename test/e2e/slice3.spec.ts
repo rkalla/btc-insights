@@ -505,6 +505,7 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
 
     await page.goto("/");
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("master-chart-canvas-wrapper")).toBeVisible();
     await expect(page.getByText("Malformed /data/history.json")).toHaveCount(0);
     expect(historyFetches).toBe(2);
   });
@@ -531,6 +532,31 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     await page.getByRole("button", { name: "Retry Feed Load" }).click();
 
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("master-chart-canvas-wrapper")).toBeVisible();
     expect(historyFetches).toBe(3);
+  });
+
+  test("renders HeroSpectrum progressively while history.json is still loading", async ({
+    page,
+  }) => {
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+
+    await page.route("**/data/history.json*", async (route) => {
+      await historyGate;
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("chart-section-skeleton")).toBeVisible();
+
+    releaseHistory();
+
+    await expect(page.getByTestId("chart-section-skeleton")).toHaveCount(0);
+    await expect(page.getByTestId("master-chart-canvas-wrapper")).toBeVisible();
+    await expect(page.getByTestId("signal-grid")).toBeVisible();
   });
 });

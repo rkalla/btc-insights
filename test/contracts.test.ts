@@ -5,8 +5,12 @@ import {
   CORE_SIGNAL_WEIGHTS,
   GENESIS_DATE,
   SEED_START_DATE,
+  decodeHistoryDocument,
+  encodeHistoryDocument,
+  isValidColumnarHistoryDocument,
 } from "../shared/index.ts";
-import { describeWorkerReadiness, parseWorkerArgs } from "../worker/run.ts";
+import { buildDailyArtifacts } from "../worker/daily.ts";
+import { describeWorkerReadiness, loadSeedDataset, parseWorkerArgs } from "../worker/run.ts";
 import { createEmptyTrafficDocument } from "../worker/traffic.ts";
 
 describe("shared canonical contracts", () => {
@@ -38,6 +42,49 @@ describe("shared canonical contracts", () => {
   test("genesis and seed start dates match canonical constants", () => {
     assert.equal(GENESIS_DATE, "2009-01-03");
     assert.equal(SEED_START_DATE, "2010-07-18");
+  });
+
+  test("columnar history.json encoding is 100% lossless across every daily row and field", () => {
+    const seed = loadSeedDataset();
+    const built = buildDailyArtifacts(
+      seed.btc,
+      seed.gold,
+      seed.macro,
+      seed.funding,
+      "2026-12-14T12:00:00.000Z",
+    );
+
+    const rowJson = JSON.stringify(built.history);
+    const encoded = encodeHistoryDocument(built.history);
+    assert.equal(encoded.encoding, "columnar");
+    assert.equal(isValidColumnarHistoryDocument(encoded), true);
+    assert.deepEqual(decodeHistoryDocument(encoded), built.history);
+
+    const colJson = JSON.stringify(encoded);
+    assert.ok(
+      colJson.length < rowJson.length * 0.4,
+      `Expected columnar JSON (${colJson.length}B) to be <40% of row JSON (${rowJson.length}B)`,
+    );
+
+    const parsedWire = JSON.parse(colJson) as unknown;
+    const decoded = decodeHistoryDocument(parsedWire);
+    assert.ok(decoded !== null);
+    assert.deepEqual(decoded, JSON.parse(rowJson));
+
+    // Reject missing column, mismatched array length, and wrong schemaVersion
+    const brokenMissing = structuredClone(encoded) as unknown as Record<string, unknown>;
+    delete (brokenMissing.columns as Record<string, unknown>).price;
+    assert.equal(isValidColumnarHistoryDocument(brokenMissing), false);
+    assert.equal(decodeHistoryDocument(brokenMissing), null);
+
+    const brokenLen = structuredClone(encoded);
+    brokenLen.columns.price.pop();
+    assert.equal(isValidColumnarHistoryDocument(brokenLen), false);
+    assert.equal(decodeHistoryDocument(brokenLen), null);
+
+    const brokenVersion = { ...encoded, schemaVersion: 2 };
+    assert.equal(isValidColumnarHistoryDocument(brokenVersion), false);
+    assert.equal(decodeHistoryDocument(brokenVersion), null);
   });
 });
 

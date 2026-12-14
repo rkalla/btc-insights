@@ -14,12 +14,15 @@ import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, test } from "vitest";
 import { addDays } from "../shared/math.ts";
-import type {
-  HistoryDocument,
-  LiveDocument,
-  ModelsDocument,
-  SummaryDocument,
-} from "../shared/types.ts";
+import {
+  decodeHistoryDocument,
+  encodeHistoryDocument,
+  type ColumnarHistoryDocument,
+  type HistoryDocument,
+  type LiveDocument,
+  type ModelsDocument,
+  type SummaryDocument,
+} from "../shared/index.ts";
 import {
   DAILY_SNAPSHOT_VERSION,
   backfillFilledGoldRows,
@@ -163,9 +166,9 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       assert.deepEqual(gunzipped, raw);
     }
 
-    const history = JSON.parse(
-      readFileSync(join(dataDir, "history.json"), "utf8"),
-    ) as HistoryDocument;
+    const historyRaw = readFileSync(join(dataDir, "history.json"), "utf8");
+    const historyWire = JSON.parse(historyRaw) as ColumnarHistoryDocument;
+    const history = decodeHistoryDocument(historyWire);
     const models = JSON.parse(
       readFileSync(join(dataDir, "models.json"), "utf8"),
     ) as ModelsDocument;
@@ -175,6 +178,15 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const summaryRaw = readFileSync(join(dataDir, "summary.json"), "utf8");
     const summary = JSON.parse(summaryRaw) as SummaryDocument;
 
+    assert.equal(historyWire.schemaVersion, 3);
+    assert.equal(historyWire.encoding, "columnar");
+    assert.ok(
+      historyRaw.length < 2_000_000,
+      `Expected columnar history.json < 2MB, got ${historyRaw.length}B`,
+    );
+    assert.ok(history !== null);
+    assert.equal(history.rowCount, res.rowCount);
+    assert.equal(history.rows.length, res.rowCount);
     assert.equal(history.schemaVersion, 3);
     assert.equal(models.schemaVersion, 3);
     assert.equal(live.schemaVersion, 3);
@@ -1554,7 +1566,10 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(run0330.asOfDate, "2026-12-14");
     assert.equal(run0330.appendedCount, 2);
     assert.equal(run0330.backfilledGoldCount, 0);
-    const history0330 = JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")) as HistoryDocument;
+    const history0330 = decodeHistoryDocument(
+      JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")),
+    )!;
+    assert.ok(history0330 !== null);
     assert.equal(history0330.rows[history0330.rows.length - 1].goldFilled, true);
     assert.equal(history0330.rows[history0330.rows.length - 1].gold, 3743.7);
 
@@ -1584,7 +1599,10 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(run0630.asOfDate, "2026-12-14");
     assert.equal(run0630.appendedCount, 0);
     assert.equal(run0630.backfilledGoldCount, 1);
-    const history0630 = JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")) as HistoryDocument;
+    const history0630 = decodeHistoryDocument(
+      JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")),
+    )!;
+    assert.ok(history0630 !== null);
     assert.equal(history0630.rows[history0630.rows.length - 1].goldFilled, false);
     assert.equal(history0630.rows[history0630.rows.length - 1].gold, 3799.25);
 

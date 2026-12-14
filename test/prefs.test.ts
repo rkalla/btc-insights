@@ -25,6 +25,7 @@ import {
   updatePrefs,
   type StorageLike,
 } from "../web/lib/prefs.ts";
+import { HISTORY_COLUMN_KEYS } from "../shared/history.ts";
 import { normalizeSignalWeights } from "../shared/composite.ts";
 import {
   HISTORY_FEED_URL,
@@ -423,6 +424,26 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
   test("document schema validators reject malformed payloads and URLs carry schema version", () => {
     assert.equal(isValidHistoryDocument(null), false);
     assert.equal(isValidHistoryDocument({ schemaVersion: 1, rows: [{}] }), false);
+    const validColumnar = {
+      schemaVersion: 3,
+      encoding: "columnar",
+      generatedAt: "2026-12-14T00:00:00.000Z",
+      startDate: "2026-12-13",
+      endDate: "2026-12-13",
+      rowCount: 1,
+      columns: Object.fromEntries(HISTORY_COLUMN_KEYS.map((k) => [k, [0]])),
+    };
+    assert.equal(isValidHistoryDocument(validColumnar), true);
+    assert.equal(
+      isValidHistoryDocument({
+        ...validColumnar,
+        columns: { ...validColumnar.columns, price: [] },
+      }),
+      false,
+    );
+    const missingColumn = { ...validColumnar, columns: { ...validColumnar.columns } };
+    delete (missingColumn.columns as Record<string, unknown>).price;
+    assert.equal(isValidHistoryDocument(missingColumn), false);
     assert.equal(isValidModelsDocument({ schemaVersion: 2 }), false);
     assert.equal(isValidLiveDocument({ schemaVersion: 2 }), false);
     assert.equal(HISTORY_FEED_URL, `/data/history.json?v=${MARKET_FEED_SCHEMA_VERSION}`);

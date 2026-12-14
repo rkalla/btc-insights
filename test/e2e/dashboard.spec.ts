@@ -418,6 +418,7 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     // Dashboard dark & light WCAG checks
     await page.goto("/");
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByTestId("signal-grid")).toBeVisible();
     await expectWcagClean(page);
 
     await page.getByTestId("theme-toggle").click();

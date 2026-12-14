@@ -40,38 +40,46 @@ function clearLocationHash(): void {
   }
 }
 
-function DashboardSkeleton() {
+function HeroSkeleton() {
   return (
     <div
-      className="space-y-6"
+      className="btc-card h-72 animate-pulse rounded-2xl p-6"
       role="status"
       aria-busy="true"
-      aria-label="Loading market data"
+      aria-label="Loading live market telemetry"
+      data-testid="hero-skeleton"
     >
-      <div className="btc-card h-72 animate-pulse rounded-2xl p-6">
-        <div
-          className="h-5 w-48 rounded"
-          style={{ backgroundColor: "var(--bg-elevated)" }}
-        />
-        <div
-          className="mt-4 h-24 w-full rounded-xl"
-          style={{ backgroundColor: "var(--bg-elevated)" }}
-        />
-        <div className="mt-4 grid gap-3 sm:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="h-16 rounded-xl"
-              style={{ backgroundColor: "var(--bg-elevated)" }}
-            />
-          ))}
-        </div>
-      </div>
       <div
-        className="btc-card h-[580px] animate-pulse rounded-2xl p-6"
-        style={{ backgroundColor: "var(--bg-surface)" }}
+        className="h-5 w-48 rounded"
+        style={{ backgroundColor: "var(--bg-elevated)" }}
       />
+      <div
+        className="mt-4 h-24 w-full rounded-xl"
+        style={{ backgroundColor: "var(--bg-elevated)" }}
+      />
+      <div className="mt-4 grid gap-3 sm:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className="h-16 rounded-xl"
+            style={{ backgroundColor: "var(--bg-elevated)" }}
+          />
+        ))}
+      </div>
     </div>
+  );
+}
+
+function ChartSectionSkeleton() {
+  return (
+    <div
+      className="btc-card h-[580px] animate-pulse rounded-2xl p-6"
+      style={{ backgroundColor: "var(--bg-surface)" }}
+      role="status"
+      aria-busy="true"
+      aria-label="Loading historical chart data"
+      data-testid="chart-section-skeleton"
+    />
   );
 }
 
@@ -85,8 +93,17 @@ export function App() {
   const [activeSpotlightModel, setActiveSpotlightModel] =
     useState<AllModelId | null>(null);
 
-  const { history, models, live, loading, error, pollError, isRefreshing, refresh } =
-    useMarketData();
+  const {
+    history,
+    models,
+    live,
+    liveLoading,
+    liveError,
+    dailyError,
+    pollError,
+    isRefreshing,
+    refresh,
+  } = useMarketData();
 
   // Apply dark/light theme class to <html>
   useEffect(() => {
@@ -328,67 +345,90 @@ export function App() {
           </div>
         ) : null}
 
-        {loading && (!history || !models || !live) ? (
-          <DashboardSkeleton />
-        ) : error && (!history || !models || !live) ? (
-          <section
-            role="alert"
-            className="btc-card rounded-2xl p-6"
-            data-testid="market-data-error"
-          >
-            <p
-              className="font-mono-tabular text-xs font-semibold uppercase tracking-wider"
-              style={{ color: "var(--tone-rose)" }}
+        {(() => {
+          const renderErrorCard = (message: string, asMainHeading: boolean) => (
+            <section
+              role="alert"
+              className="btc-card rounded-2xl p-6"
+              data-testid="market-data-error"
             >
-              Market Data Unavailable
-            </p>
-            <h1 className="mt-1.5 text-lg font-semibold">
-              Unable to load static market feeds
-            </h1>
-            <p
-              className="mt-1.5 text-sm"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {error}
-            </p>
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="btc-btn mt-4 rounded-lg px-3.5 py-2 text-xs font-medium"
-            >
-              Retry Feed Load
-            </button>
-          </section>
-        ) : history && models && live ? (
-          <>
-            <HeroSpectrum live={live} />
-            <MasterChart
-              history={history}
-              models={models}
-              live={live}
-              prefs={prefs}
-              onChangePrefs={handleChangePrefs}
-              onResetPrefs={handleResetPrefs}
-              spotlightOverlay={spotlightOverlay}
-              onSpotlightOverlayChange={handleSpotlightOverlayChange}
-              activeSpotlightModel={activeSpotlightModel}
-              onClearSpotlight={handleClearSpotlight}
-            />
-            <SignalGrid
-              history={history}
-              models={models}
-              live={live}
-              activeSpotlightModel={activeSpotlightModel}
-              onSpotlightModel={handleSpotlightModel}
-            />
-            <VolatilityLab
-              history={history}
-              models={models}
-              theme={prefs.theme}
-              onOpenProjectionsPreset={handleOpenProjectionsPreset}
-            />
-          </>
-        ) : null}
+              <p
+                className="font-mono-tabular text-xs font-semibold uppercase tracking-wider"
+                style={{ color: "var(--tone-rose)" }}
+              >
+                Market Data Unavailable
+              </p>
+              {asMainHeading ? (
+                <h1 className="mt-1.5 text-lg font-semibold">
+                  Unable to load static market feeds
+                </h1>
+              ) : (
+                <h2 className="mt-1.5 text-lg font-semibold">
+                  Unable to load historical market feeds
+                </h2>
+              )}
+              <p
+                className="mt-1.5 text-sm"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {message}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="btc-btn mt-4 rounded-lg px-3.5 py-2 text-xs font-medium"
+              >
+                Retry Feed Load
+              </button>
+            </section>
+          );
+
+          return (
+            <>
+              {live ? (
+                <HeroSpectrum live={live} />
+              ) : liveLoading ? (
+                <HeroSkeleton />
+              ) : liveError ? (
+                renderErrorCard(liveError, true)
+              ) : null}
+
+              {history && models && live ? (
+                <>
+                  <MasterChart
+                    history={history}
+                    models={models}
+                    live={live}
+                    prefs={prefs}
+                    onChangePrefs={handleChangePrefs}
+                    onResetPrefs={handleResetPrefs}
+                    spotlightOverlay={spotlightOverlay}
+                    onSpotlightOverlayChange={handleSpotlightOverlayChange}
+                    activeSpotlightModel={activeSpotlightModel}
+                    onClearSpotlight={handleClearSpotlight}
+                  />
+                  <SignalGrid
+                    history={history}
+                    models={models}
+                    live={live}
+                    activeSpotlightModel={activeSpotlightModel}
+                    onSpotlightModel={handleSpotlightModel}
+                  />
+                  <VolatilityLab
+                    history={history}
+                    models={models}
+                    theme={prefs.theme}
+                    onOpenProjectionsPreset={handleOpenProjectionsPreset}
+                  />
+                </>
+              ) : !live && liveError ? null : dailyError ? (
+                renderErrorCard(dailyError, !live)
+              ) : (
+                <ChartSectionSkeleton />
+              )}
+            </>
+          );
+        })()}
       </main>
 
       <footer

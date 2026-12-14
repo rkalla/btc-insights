@@ -253,6 +253,57 @@ export interface HistoryDocument {
   rows: HistoryDailyRow[];
 }
 
+export interface HistoryColumns {
+  date: ISODate[];
+  price: number[];
+  mvrv: Array<number | null>;
+  realizedPrice: Array<number | null>;
+  blockHeight: number[];
+  gold: number[];
+  goldFilled: boolean[];
+  sma200d: Array<number | null>;
+  sma200w: Array<number | null>;
+  vol90: Array<number | null>;
+  vol365: Array<number | null>;
+  netLiquidityMillions: Array<number | null>;
+  netLiquidityYoYPct: Array<number | null>;
+  nfci: Array<number | null>;
+  funding30dAnnPct: Array<number | null>;
+  compositeScore: number[];
+  powerLawFair: number[];
+  cycleLowsFloor: Array<number | null>;
+  logLogPeak: Array<number | null>;
+  logLogTrough: Array<number | null>;
+  linearCeiling: Array<number | null>;
+  linearFloor: Array<number | null>;
+  powerLawPct: number[];
+  cycleLowsPct: Array<number | null>;
+  logLogPeaksPct: Array<number | null>;
+  sma200wRatio: Array<number | null>;
+  mayerMultiple: Array<number | null>;
+  btcGoldZ4y: Array<number | null>;
+  scorePowerLaw: number[];
+  scoreOnchainMvrv: Array<number | null>;
+  scoreTechnicalSma: Array<number | null>;
+  scoreMacroLiquidity: Array<number | null>;
+  scoreDerivativesFunding: Array<number | null>;
+  overlayCycleLows: Array<number | null>;
+  overlayLogLogPeaks: Array<number | null>;
+  overlayBtcGold: Array<number | null>;
+}
+
+export interface ColumnarHistoryDocument {
+  schemaVersion: 3;
+  encoding: "columnar";
+  generatedAt: ISOTimestamp;
+  startDate: ISODate;
+  endDate: ISODate;
+  rowCount: number;
+  columns: HistoryColumns;
+}
+
+export type WireHistoryDocument = HistoryDocument | ColumnarHistoryDocument;
+
 /* -------------------------------------------------------------------------- */
 /* /data/models.json                                                          */
 /* -------------------------------------------------------------------------- */
