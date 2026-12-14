@@ -70,7 +70,7 @@ function GaugeArc({
     <div className="relative flex flex-col items-center">
       <svg
         viewBox="0 0 220 122"
-        className="h-28 w-52 sm:h-32 sm:w-56"
+        className="h-24 w-44 sm:h-28 sm:w-48 lg:h-24 lg:w-44"
         role="img"
         aria-label={`Composite signal score ${roundTo(clamped, 1)} out of 100`}
       >
@@ -155,15 +155,22 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
   return (
     <section
       aria-label="Immediate Guidance Hero"
-      className="btc-card rounded-2xl p-4 sm:p-6"
+      className="btc-card rounded-2xl p-3.5 sm:p-4"
       data-testid="hero-spectrum"
     >
+      <h1
+        className="mb-2 text-base font-bold tracking-tight sm:text-lg"
+        style={{ color: "var(--text-primary)" }}
+      >
+        Bitcoin Market Intelligence &amp; Composite Signal
+      </h1>
+
       {/* Regime-Break / Structural Floor Breach Caution Banner */}
       {regimeBreak?.active ? (
         <div
           role="alert"
           data-testid="regime-break-banner"
-          className="mb-4 rounded-xl border p-3.5"
+          className="mb-2.5 rounded-xl border px-3 py-2"
           style={{
             backgroundColor: "var(--tone-amber-soft)",
             borderColor: "var(--tone-amber)",
@@ -193,7 +200,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
             </div>
           </div>
           <p
-            className="mt-1.5 text-xs leading-relaxed"
+            className="mt-1 text-xs leading-snug"
             style={{ color: "var(--text-primary)" }}
           >
             {regimeBreak.caveat}
@@ -201,9 +208,9 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
       ) : null}
       {/* Top Row: Gauge + Action Postures */}
-      <div className="grid gap-5 lg:grid-cols-12 lg:items-center">
+      <div className="grid gap-3 lg:grid-cols-12 lg:items-center">
         {/* Composite Gauge & Active Zone */}
-        <div className="flex flex-col items-center justify-center rounded-xl border p-4 lg:col-span-4 btc-inset">
+        <div className="btc-inset flex flex-col items-center justify-center rounded-xl border p-2.5 sm:p-3 lg:col-span-4">
           <GaugeArc
             score={score}
             activeZoneId={activeZone.id}
@@ -236,9 +243,9 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
 
         {/* Two Separate Action Lines */}
-        <div className="grid gap-3 lg:col-span-8">
+        <div className="grid gap-2 lg:col-span-8">
           <div
-            className="rounded-xl border p-4"
+            className="rounded-xl border p-2.5 sm:px-3.5 sm:py-2.5"
             style={{
               backgroundColor: "var(--bg-inset)",
               borderColor: "var(--border-subtle)",
@@ -262,7 +269,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               </span>
             </div>
             <p
-              className="mt-1.5 text-base font-semibold tracking-tight sm:text-lg"
+              className="mt-0.5 text-sm font-semibold tracking-tight sm:text-base"
               style={{ color: "var(--text-primary)" }}
             >
               {live.composite.newCashPosture}
@@ -270,7 +277,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
           </div>
 
           <div
-            className="rounded-xl border p-4"
+            className="rounded-xl border p-2.5 sm:px-3.5 sm:py-2.5"
             style={{
               backgroundColor: "var(--bg-inset)",
               borderColor: "var(--border-subtle)",
@@ -294,7 +301,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               </span>
             </div>
             <p
-              className="mt-1.5 text-base font-semibold tracking-tight sm:text-lg"
+              className="mt-0.5 text-sm font-semibold tracking-tight sm:text-base"
               style={{ color: "var(--text-primary)" }}
             >
               {live.composite.heldCoinsPosture}
@@ -304,8 +311,8 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
       </div>
 
       {/* 5-Quintile Composite Spectrum Bar */}
-      <div className="mt-5" data-testid="five-zone-spectrum">
-        <div className="mb-2 flex items-center justify-between text-[11px]">
+      <div className="mt-3 lg:mt-2.5" data-testid="five-zone-spectrum">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span
             className="font-mono-tabular uppercase tracking-wider"
             style={{ color: "var(--text-muted)" }}
@@ -320,30 +327,30 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
           </span>
         </div>
 
-        <div className="relative pt-2 pb-1">
-          {/* Precision marker needle */}
+        <div className="relative pt-1.5">
+          {/* Precision marker needle scoped strictly to the h-8 bar */}
           <div
-            className="pointer-events-none absolute top-0 bottom-0 z-10 flex flex-col items-center"
+            className="pointer-events-none absolute top-1.5 bottom-0 z-10 flex -translate-x-1/2 flex-col items-center"
             style={{
-              left: `calc(${score}% - 1px)`,
+              left: `clamp(2px, ${score}%, calc(100% - 2px))`,
             }}
             aria-hidden="true"
           >
             <span
-              className="h-2.5 w-2.5 -translate-y-0.5 rounded-full border-2"
+              className="-mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full border-2"
               style={{
                 backgroundColor: toneVar,
                 borderColor: "var(--bg-surface)",
               }}
             />
             <span
-              className="h-full w-0.5"
+              className="w-0.5 flex-1"
               style={{ backgroundColor: "var(--text-primary)" }}
             />
           </div>
 
           <div
-            className="flex h-8 w-full overflow-hidden rounded-lg border"
+            className="flex h-8 w-full overflow-hidden rounded-lg border lg:h-7"
             style={{ borderColor: "var(--border-subtle)" }}
             role="list"
             aria-label="Composite score zones"
@@ -368,7 +375,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
                   }}
                 >
                   <span
-                    className="font-mono-tabular hidden truncate text-[10px] font-semibold lg:inline"
+                    className="font-mono-tabular hidden whitespace-nowrap text-[10px] font-semibold lg:inline xl:text-[11px]"
                     style={{
                       color: isActive ? "var(--bg-canvas)" : zColor,
                     }}
@@ -379,29 +386,63 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               );
             })}
           </div>
+        </div>
 
-          {/* Numeric boundary scale */}
-          <div
-            className="font-mono-tabular mt-1.5 flex justify-between text-[10px]"
-            style={{ color: "var(--text-dim)" }}
-          >
-            <span>0 · Deep Value</span>
-            <span className="hidden sm:inline">20 · Value</span>
-            <span>40–60 · Neutral</span>
-            <span className="hidden sm:inline">60 · Elevated</span>
-            <span>80–100 · Overheated</span>
-          </div>
+        {/* Numeric boundary scale positioned at exact score percentages */}
+        <div
+          className="font-mono-tabular relative mt-1 h-4 text-[10px] sm:text-[11px]"
+          style={{ color: "var(--text-dim)" }}
+        >
+          <span className="absolute left-0">0</span>
+          <span className="absolute left-[20%] -translate-x-1/2">20</span>
+          <span className="absolute left-[40%] -translate-x-1/2">40</span>
+          <span className="absolute left-[60%] -translate-x-1/2">60</span>
+          <span className="absolute left-[80%] -translate-x-1/2">80</span>
+          <span className="absolute right-0">100</span>
+        </div>
+
+        {/* Compact < lg zone legend */}
+        <div
+          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 lg:hidden"
+          data-testid="spectrum-mobile-legend"
+        >
+          {COMPOSITE_ZONES.map((zone) => {
+            const isActive = zone.id === activeZone.id;
+            const zColor = getZoneColorVar(zone.tone);
+            const zSoft = getZoneSoftVar(zone.tone);
+            return (
+              <span
+                key={zone.id}
+                className="font-mono-tabular inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]"
+                style={{
+                  backgroundColor: isActive ? zSoft : "transparent",
+                  borderColor: isActive ? zColor : "var(--border-subtle)",
+                  color: isActive ? zColor : "var(--text-muted)",
+                  fontWeight: isActive ? 600 : 400,
+                }}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: zColor }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {zone.minScore}–{zone.maxScore} {zone.label.split(" / ")[0]}
+                </span>
+              </span>
+            );
+          })}
         </div>
       </div>
 
       {/* Live Telemetry Strip */}
       <div
-        className="mt-5 grid gap-3 border-t pt-5 sm:grid-cols-2 xl:grid-cols-4"
+        className="mt-3 grid gap-2.5 border-t pt-3 sm:grid-cols-2 lg:mt-2.5 lg:pt-2.5 xl:grid-cols-4"
         style={{ borderColor: "var(--border-subtle)" }}
         data-testid="live-telemetry-strip"
       >
         {/* 1. BTC Spot + 24h Delta */}
-        <div className="btc-inset rounded-xl p-3.5">
+        <div className="btc-inset rounded-xl p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span
               className="font-mono-tabular text-[11px] uppercase tracking-wider"
@@ -410,13 +451,13 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               BTC Spot
             </span>
             <span
-              className="font-mono-tabular text-[10px] uppercase"
+              className="font-mono-tabular text-[11px] uppercase"
               style={{ color: "var(--text-dim)" }}
             >
               {live.spot.source}
             </span>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2.5">
+          <div className="mt-1 flex items-baseline gap-2.5">
             <span
               className="font-mono-tabular text-xl font-bold tracking-tight"
               style={{ color: "var(--text-primary)" }}
@@ -456,7 +497,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
 
         {/* 2. ATH Drawdown */}
         <div
-          className="btc-inset rounded-xl p-3.5"
+          className="btc-inset rounded-xl p-2.5"
           title={`Measured from the ${formatUsd(live.cyclePhase.cycleAthPrice)} daily-close ATH on ${live.cyclePhase.cycleAthDate} (Coin Metrics UTC daily close; intraday exchange wicks may be higher)`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -467,13 +508,13 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               ATH Drawdown
             </span>
             <span
-              className="font-mono-tabular text-[10px]"
+              className="font-mono-tabular text-[11px]"
               style={{ color: "var(--text-dim)" }}
             >
               {athMonthYear} Daily Close
             </span>
           </div>
-          <div className="mt-1.5 flex items-baseline gap-2">
+          <div className="mt-1 flex items-baseline gap-2">
             <span
               className="font-mono-tabular text-xl font-bold tracking-tight"
               style={{
@@ -504,7 +545,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
 
         {/* 3. Model Consensus Pill */}
-        <div className="btc-inset rounded-xl p-3.5">
+        <div className="btc-inset rounded-xl p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span
               className="font-mono-tabular text-[11px] uppercase tracking-wider"
@@ -513,13 +554,13 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               Model Consensus
             </span>
             <span
-              className="font-mono-tabular text-[10px]"
+              className="font-mono-tabular text-[11px]"
               style={{ color: "var(--text-dim)" }}
             >
               60/20/20 Multi-Factor
             </span>
           </div>
-          <div className="mt-1.5">
+          <div className="mt-1">
             <span
               className="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold"
               style={{
@@ -533,7 +574,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
             </span>
           </div>
           <p
-            className="font-mono-tabular mt-1.5 text-[11px]"
+            className="font-mono-tabular mt-1 text-[11px]"
             style={{ color: "var(--text-dim)" }}
           >
             {live.composite.consensus.summary}
@@ -541,7 +582,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
 
         {/* 4. Cycle Phase Badge */}
-        <div className="btc-inset rounded-xl p-3.5">
+        <div className="btc-inset rounded-xl p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span
               className="font-mono-tabular text-[11px] uppercase tracking-wider"
@@ -550,13 +591,13 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
               Cycle Phase
             </span>
             <span
-              className="font-mono-tabular text-[10px]"
+              className="font-mono-tabular text-[11px]"
               style={{ color: "var(--text-dim)" }}
             >
               {monthsPostPeak}
             </span>
           </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span
               className="font-mono-tabular inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold"
               style={{
@@ -577,7 +618,7 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
             </span>
           </div>
           <p
-            className="font-mono-tabular mt-1.5 truncate text-[11px]"
+            className="font-mono-tabular mt-1 truncate text-[11px]"
             style={{ color: "var(--text-dim)" }}
             title={`Last halving ${live.cyclePhase.lastHalvingDate}; next estimated ${live.cyclePhase.nextHalvingEstimateDate}`}
           >

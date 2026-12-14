@@ -127,6 +127,13 @@ export function App() {
     if (activeSpotlightModel === "btc-gold" && prefs.subPanel !== "btc-gold") {
       setActiveSpotlightModel(null);
     }
+    if (
+      (activeSpotlightModel === "macro-liquidity" ||
+        activeSpotlightModel === "derivatives-funding") &&
+      prefs.subPanel !== "composite"
+    ) {
+      setActiveSpotlightModel(null);
+    }
   }, [activeSpotlightModel, prefs.subPanel]);
 
   const handleToggleTheme = useCallback(() => {
@@ -156,7 +163,12 @@ export function App() {
 
   const scrollToMasterChart = useCallback(() => {
     if (typeof document === "undefined") return;
-    const el = document.getElementById("master-chart");
+    const isMobileViewport =
+      typeof window !== "undefined" && window.innerWidth < 768;
+    const el = isMobileViewport
+      ? (document.getElementById("master-chart-hud") ??
+        document.getElementById("master-chart"))
+      : document.getElementById("master-chart");
     if (!el || typeof el.scrollIntoView !== "function") return;
     const reduced =
       typeof window !== "undefined" &&
@@ -169,7 +181,9 @@ export function App() {
 
   const scrollToPersonalDrawer = useCallback(() => {
     if (typeof document === "undefined") return;
-    const el = document.getElementById("personal-drawer");
+    const el =
+      document.getElementById("personal-drawer-wrapper") ??
+      document.getElementById("personal-drawer");
     if (!el || typeof el.scrollIntoView !== "function") return;
     const reduced =
       typeof window !== "undefined" &&
@@ -178,6 +192,11 @@ export function App() {
       behavior: reduced ? "auto" : "smooth",
       block: "start",
     });
+  }, []);
+
+  const handleClearSpotlight = useCallback(() => {
+    setSpotlightOverlay(null);
+    setActiveSpotlightModel(null);
   }, []);
 
   const handleSpotlightOverlayChange = useCallback(
@@ -343,7 +362,7 @@ export function App() {
         isRefreshing={isRefreshing}
       />
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-3 px-4 py-3 sm:space-y-4 sm:px-6 sm:py-3.5">
         {pollError && live ? (
           <div
             role="status"
@@ -360,7 +379,7 @@ export function App() {
             <button
               type="button"
               onClick={() => void refresh()}
-              className="underline underline-offset-2"
+              className="inline-flex min-h-[28px] items-center px-1 underline underline-offset-2"
               style={{ cursor: "pointer" }}
             >
               Retry
@@ -411,6 +430,8 @@ export function App() {
               onResetPrefs={handleResetPrefs}
               spotlightOverlay={spotlightOverlay}
               onSpotlightOverlayChange={handleSpotlightOverlayChange}
+              activeSpotlightModel={activeSpotlightModel}
+              onClearSpotlight={handleClearSpotlight}
             />
             <SignalGrid
               history={history}
@@ -437,13 +458,18 @@ export function App() {
               onChangeWeeklyUsd={handleChangeSimulatorWeeklyUsd}
               onUseInSizingCalculator={handleUseInSizingCalculator}
             />
-            <PersonalDrawer
-              live={live}
-              customCompositeScore={customCompositeScore}
-              simulatorWeeklyUsd={simulatorWeeklyUsd}
-              onSyncSimulatorWeeklyUsd={handleChangeSimulatorWeeklyUsd}
-              externalSyncRequest={sizingSyncRequest}
-            />
+            <div
+              id="personal-drawer-wrapper"
+              className="scroll-mt-16 sm:scroll-mt-20"
+            >
+              <PersonalDrawer
+                live={live}
+                customCompositeScore={customCompositeScore}
+                simulatorWeeklyUsd={simulatorWeeklyUsd}
+                onSyncSimulatorWeeklyUsd={handleChangeSimulatorWeeklyUsd}
+                externalSyncRequest={sizingSyncRequest}
+              />
+            </div>
           </>
         ) : null}
       </main>
@@ -460,31 +486,31 @@ export function App() {
             BTC Insights · Quantitative market intelligence · Zero cookies · Zero
             third-party scripts
           </span>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <a
               href="/data/summary.json"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               summary.json
             </a>
             <a
               href="/data/live.json"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               live.json
             </a>
             <a
               href="/llms.txt"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               llms.txt
             </a>
             <a
               href="/insights/"
-              className="no-underline hover:underline"
+              className="inline-flex min-h-[28px] items-center py-1 no-underline hover:underline"
               style={{ color: "var(--text-muted)" }}
             >
               Traffic

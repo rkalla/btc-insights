@@ -221,8 +221,20 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   background-color: var(--bg-canvas);
-  padding: 1rem;
-  overflow-y: auto;
+  padding: 0.5rem;
+  overflow: hidden;
+}
+
+@media (min-width: 640px) {
+  .btc-fullscreen-overlay {
+    padding: 1rem;
+  }
+}
+
+@media (hover: none) {
+  .btc-hover-hint {
+    display: none !important;
+  }
 }
 
 @keyframes pulse-live {

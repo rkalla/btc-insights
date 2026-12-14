@@ -406,9 +406,9 @@ function BacktestStripTable({
 }) {
   const startYear = startDate ? startDate.slice(0, 4) : "2012";
   const renderCell = (h: BacktestHorizonStats, isBase = false, positiveColor = "var(--tone-emerald)") => (
-    <td key={h.horizonYears} className="px-1.5 py-1.5 align-top whitespace-nowrap">
+    <td key={h.horizonYears} className="px-1 py-1.5 align-top sm:px-1.5">
       <div
-        className="font-semibold"
+        className="font-semibold whitespace-nowrap"
         style={{
           color:
             h.dayCount === 0
@@ -424,7 +424,7 @@ function BacktestStripTable({
       </div>
       {!isBase && h.dayCount > 0 ? (
         <div
-          className="text-[10px] font-medium"
+          className="text-[10px] font-medium whitespace-nowrap"
           style={{
             color:
               h.deltaVsBaseRatePct >= 0
@@ -436,14 +436,14 @@ function BacktestStripTable({
         </div>
       ) : null}
       <div
-        className="text-[9px]"
+        className="text-[9px] whitespace-normal sm:whitespace-nowrap"
         style={{ color: "var(--text-dim)" }}
         title={`All-days win rate ${Math.round(h.winRate * 100)}% (${h.dayCount}d) · Anchor-locked independent episode median ${formatIndepEpMed(h)} (epN=${h.episodeCount}, epWins=${h.winCount}, W90=${formatWilsonPct(h)})`}
       >
         epN={h.episodeCount} · W90 {formatWilsonPct(h)}
         {h.lowSample && h.dayCount > 0 ? (
           <span
-            className="ml-1 rounded px-1 py-0.25 text-[8px] font-semibold uppercase"
+            className="mt-0.5 block w-fit rounded px-1 py-0.5 text-[8px] font-semibold uppercase sm:mt-0 sm:ml-1 sm:inline"
             style={{
               backgroundColor: "var(--tone-amber-soft)",
               color: "var(--tone-amber)",
@@ -455,7 +455,7 @@ function BacktestStripTable({
       </div>
       {h.episodeCount > 0 ? (
         <div
-          className="text-[9px]"
+          className="text-[9px] whitespace-nowrap"
           style={{ color: "var(--text-dim)" }}
         >
           epMed {formatIndepEpMed(h)}
@@ -469,15 +469,15 @@ function BacktestStripTable({
       className="btc-inset rounded-xl p-2.5"
       data-testid={`backtest-strip-${signalId}`}
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
         <span
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           Matched Backtest ({startYear}–Present)
         </span>
         <span
-          className="font-mono-tabular text-[10px]"
+          className="font-mono-tabular text-[11px]"
           style={{ color: "var(--text-dim)" }}
         >
           All-days med · Δ vs Base · epN
@@ -490,7 +490,7 @@ function BacktestStripTable({
         role="region"
         aria-label={`Backtest results table for ${signalId}`}
       >
-        <table className="font-mono-tabular w-full border-collapse text-[11px]">
+        <table className="font-mono-tabular w-full border-collapse text-[10px] sm:text-[11px]">
           <thead>
             <tr
               className="border-b text-left text-[10px]"
@@ -499,17 +499,17 @@ function BacktestStripTable({
                 color: "var(--text-dim)",
               }}
             >
-              <th scope="col" className="py-1 pr-2 font-medium">
+              <th scope="col" className="py-1 pr-1 font-medium sm:pr-2">
                 Regime
               </th>
-              <th scope="col" className="px-1.5 py-1 font-medium">
-                1Y (Δ Base)
+              <th scope="col" className="px-1 py-1 font-medium sm:px-1.5">
+                1Y<span className="block text-[9px] font-normal sm:inline"> (Δ Base)</span>
               </th>
-              <th scope="col" className="px-1.5 py-1 font-medium">
-                2Y (Δ Base)
+              <th scope="col" className="px-1 py-1 font-medium sm:px-1.5">
+                2Y<span className="block text-[9px] font-normal sm:inline"> (Δ Base)</span>
               </th>
-              <th scope="col" className="pl-1.5 py-1 font-medium">
-                4Y (Δ Base)
+              <th scope="col" className="px-1 py-1 font-medium sm:pl-1.5 sm:pr-0">
+                4Y<span className="block text-[9px] font-normal sm:inline"> (Δ Base)</span>
               </th>
             </tr>
           </thead>
@@ -520,7 +520,7 @@ function BacktestStripTable({
             >
               <th
                 scope="row"
-                className="py-1.5 pr-2 text-left font-semibold whitespace-nowrap"
+                className="py-1.5 pr-1 text-left font-semibold whitespace-nowrap sm:pr-2"
                 style={{ color: "var(--text-muted)" }}
               >
                 Base Rate
@@ -533,7 +533,7 @@ function BacktestStripTable({
             >
               <th
                 scope="row"
-                className="py-1.5 pr-2 text-left font-semibold whitespace-nowrap"
+                className="py-1.5 pr-1 text-left font-semibold whitespace-nowrap sm:pr-2"
                 style={{ color: "var(--tone-emerald)" }}
               >
                 Value ≤{valueThreshold}
@@ -545,7 +545,7 @@ function BacktestStripTable({
             <tr>
               <th
                 scope="row"
-                className="py-1.5 pr-2 text-left font-semibold whitespace-nowrap"
+                className="py-1.5 pr-1 text-left font-semibold whitespace-nowrap sm:pr-2"
                 style={{ color: "var(--tone-rose)" }}
               >
                 Hot ≥{overheatedThreshold}
@@ -577,15 +577,15 @@ function OverlayContextStrip({
       className="btc-inset rounded-xl p-2.5"
       data-testid={`backtest-strip-${modelId}`}
     >
-      <div className="mb-1 flex items-center justify-between gap-2">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <span
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           Context Role (0% Composite Vote)
         </span>
         <span
-          className="font-mono-tabular text-[10px]"
+          className="font-mono-tabular text-[11px]"
           style={{ color: "var(--tone-amber)" }}
         >
           Non-Voting Overlay
@@ -620,7 +620,7 @@ function OverlayContextStrip({
           </p>
           {overlayReading?.goldDriven && overlayReading.note ? (
             <p
-              className="font-mono-tabular rounded border px-2 py-1 text-[10px]"
+              className="font-mono-tabular rounded border px-2 py-1 text-[11px]"
               style={{
                 backgroundColor: "var(--tone-amber-soft)",
                 borderColor: "var(--border-accent)",
@@ -680,7 +680,7 @@ function CalibrationDetails({
     return (
       <div className="space-y-1.5">
         <p
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           Start-Year Sensitivity (2010–2017 OLS Fits)
@@ -689,7 +689,7 @@ function CalibrationDetails({
           {models.powerLaw.startYearSensitivity.slice(0, 8).map((fit) => (
             <div
               key={fit.startYear}
-              className="font-mono-tabular rounded-lg border px-2 py-1 text-[10px]"
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11px]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -716,7 +716,7 @@ function CalibrationDetails({
     return (
       <div className="space-y-1.5">
         <p
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           {models.cycleLows.anchors.length} Historical Bear-Low Anchors (R²{" "}
@@ -726,7 +726,7 @@ function CalibrationDetails({
           {models.cycleLows.anchors.map((a) => (
             <div
               key={a.date}
-              className="font-mono-tabular rounded-lg border px-2 py-1 text-[10px]"
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11px]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -753,7 +753,7 @@ function CalibrationDetails({
     return (
       <div className="space-y-1.5">
         <p
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           Forward Diminishing-Return Peak Curve (Slope{" "}
@@ -763,7 +763,7 @@ function CalibrationDetails({
           {models.logLogPeaks.cycleTargets.map((t) => (
             <div
               key={t.year}
-              className="font-mono-tabular rounded-lg border px-2 py-1 text-[10px]"
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11px]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -787,7 +787,7 @@ function CalibrationDetails({
     return (
       <div className="space-y-1.5">
         <p
-          className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--text-muted)" }}
         >
           {COWEN_ROADMAP_TITLE} — Realized Hit / Miss Record
@@ -796,7 +796,7 @@ function CalibrationDetails({
           {models.cowenRoadmap.slice(0, 4).map((phase) => (
             <div
               key={phase.period}
-              className="font-mono-tabular rounded-lg border px-2 py-1 text-[10px]"
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11px]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -913,7 +913,7 @@ export function SignalGrid({
             className="font-mono-tabular text-[11px] font-semibold uppercase tracking-widest"
             style={{ color: "var(--accent-brand)" }}
           >
-            Layer 3 · The Proof
+            Signal Breakdown
           </p>
           <h2
             className="mt-0.5 text-xl font-bold tracking-tight sm:text-2xl"
@@ -956,7 +956,7 @@ export function SignalGrid({
                 aria-pressed={filter === tab.id}
                 onClick={() => setFilter(tab.id)}
                 data-testid={`signal-filter-${tab.id}`}
-                className="btc-btn rounded-md border-0 px-2.5 py-1 text-xs font-medium"
+                className="btc-btn min-h-[40px] rounded-md border-0 px-2.5 py-1 text-xs font-medium sm:min-h-[34px]"
               >
                 {tab.label}
               </button>
@@ -967,7 +967,7 @@ export function SignalGrid({
             type="button"
             onClick={toggleAll}
             data-testid="signal-expand-all"
-            className="btc-btn rounded-lg px-3 py-1.5 text-xs font-medium"
+            className="btc-btn min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium sm:min-h-[34px]"
           >
             {allExpanded ? "Collapse Math" : "Expand All Math"}
           </button>
@@ -982,7 +982,7 @@ export function SignalGrid({
         >
           <div className="font-mono-tabular text-xs">
             <div
-              className="text-[10px] uppercase tracking-wider"
+              className="text-[11px] uppercase tracking-wider"
               style={{ color: "var(--text-muted)" }}
             >
               Factor Weight Allocation
@@ -995,7 +995,7 @@ export function SignalGrid({
               {indep.factorWeights.macroLiquidityPct}% Macro ·{" "}
               {indep.factorWeights.derivativesFundingPct}% Funding
             </div>
-            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+            <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>
               EWMA HL: {(indep.halfLivesDays.valuation / 365.25).toFixed(1)}Y
               Val / {(indep.halfLivesDays.macroLiquidity / 365.25).toFixed(1)}Y
               Macro &amp; Funding
@@ -1004,7 +1004,7 @@ export function SignalGrid({
 
           <div className="font-mono-tabular text-xs">
             <div
-              className="text-[10px] uppercase tracking-wider"
+              className="text-[11px] uppercase tracking-wider"
               style={{ color: "var(--text-muted)" }}
             >
               Correlation-Matrix PCA N_eff
@@ -1016,7 +1016,7 @@ export function SignalGrid({
               {indep.pillars5Levels.pcaNeff.toFixed(2)} / 5 levels ·{" "}
               {indep.pillars5Changes30d.pcaNeff.toFixed(2)} / 5 (30d Δ)
             </div>
-            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+            <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>
               PC1={indep.pillars5Levels.pc1VariancePct}% levels /{" "}
               {indep.pillars5Changes30d.pc1VariancePct}% 30d Δ (3 valuation
               pillars co-move)
@@ -1025,7 +1025,7 @@ export function SignalGrid({
 
           <div className="font-mono-tabular text-xs">
             <div
-              className="text-[10px] uppercase tracking-wider"
+              className="text-[11px] uppercase tracking-wider"
               style={{ color: "var(--text-muted)" }}
             >
               Minimum-Torsion Meucci ENB
@@ -1038,7 +1038,7 @@ export function SignalGrid({
               factor blocks ({indep.factorBlocks3Changes30d.meucciMinTorsionEnb.toFixed(2)}{" "}
               on 30d Δ)
             </div>
-            <div className="text-[10px]" style={{ color: "var(--text-dim)" }}>
+            <div className="text-[11px]" style={{ color: "var(--text-dim)" }}>
               Risk split:{" "}
               {indep.factorBlocks3Levels.factorRiskContributionsPct.valuation ?? 0}
               % Val /{" "}
@@ -1113,7 +1113,7 @@ export function SignalGrid({
                 {/* Top Badges */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span
-                    className="font-mono-tabular inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+                    className="font-mono-tabular inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
                     style={{
                       backgroundColor: isCore
                         ? "var(--bg-elevated)"
@@ -1133,7 +1133,7 @@ export function SignalGrid({
                   </span>
 
                   <span
-                    className="font-mono-tabular inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                    className="font-mono-tabular inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold"
                     style={{
                       backgroundColor: stanceStyle.bg,
                       color: stanceStyle.fg,
@@ -1163,7 +1163,7 @@ export function SignalGrid({
                 <div className="grid grid-cols-2 gap-2">
                   <div className="btc-inset rounded-xl px-3 py-2">
                     <div
-                      className="font-mono-tabular text-[10px] uppercase tracking-wider"
+                      className="font-mono-tabular text-[11px] uppercase tracking-wider"
                       style={{ color: "var(--text-muted)" }}
                     >
                       {metrics.levelLabel}
@@ -1178,7 +1178,7 @@ export function SignalGrid({
                   </div>
                   <div className="btc-inset rounded-xl px-3 py-2">
                     <div
-                      className="font-mono-tabular text-[10px] uppercase tracking-wider"
+                      className="font-mono-tabular text-[11px] uppercase tracking-wider"
                       style={{ color: "var(--text-muted)" }}
                     >
                       {metrics.gapLabel}
@@ -1234,7 +1234,7 @@ export function SignalGrid({
                     </div>
                     {reading.note ? (
                       <div
-                        className="font-mono-tabular mt-1.5 rounded-lg border px-2.5 py-1.5 text-[10px]"
+                        className="font-mono-tabular mt-1.5 rounded-lg border px-2.5 py-1.5 text-[11px]"
                         style={{
                           backgroundColor: "var(--tone-amber-soft)",
                           borderColor: "var(--border-accent)",
@@ -1296,7 +1296,7 @@ export function SignalGrid({
                   data-testid={`breaks-box-${meta.id}`}
                 >
                   <p
-                    className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+                    className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
                     style={{ color: "var(--tone-rose)" }}
                   >
                     Where This Model Breaks
@@ -1317,7 +1317,7 @@ export function SignalGrid({
                   >
                     <div>
                       <p
-                        className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+                        className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
                         style={{ color: "var(--text-muted)" }}
                       >
                         Origin &amp; Thesis
@@ -1338,7 +1338,7 @@ export function SignalGrid({
 
                     <div>
                       <p
-                        className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider"
+                        className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
                         style={{ color: "var(--text-muted)" }}
                       >
                         Formula
@@ -1374,7 +1374,7 @@ export function SignalGrid({
                   type="button"
                   onClick={() => onSpotlightModel(meta.id)}
                   data-testid={`spotlight-btn-${meta.id}`}
-                  className="btc-btn rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                  className="btc-btn min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs font-semibold sm:min-h-[34px]"
                   style={
                     isSpotlighted
                       ? {
@@ -1393,7 +1393,7 @@ export function SignalGrid({
                   aria-expanded={isExpanded}
                   onClick={() => toggleCard(meta.id)}
                   data-testid={`expand-signal-${meta.id}`}
-                  className="btc-btn rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                  className="btc-btn min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs font-medium sm:min-h-[34px]"
                 >
                   {isExpanded ? "Hide Math" : "Math & Thesis"}
                 </button>

@@ -18,6 +18,7 @@ import { loadSeedDataset } from "../worker/run.ts";
 import { createEmptyTrafficDocument } from "../worker/traffic.ts";
 import { Header } from "../web/components/Header.tsx";
 import { HeroSpectrum } from "../web/components/HeroSpectrum.tsx";
+import { MasterChart } from "../web/components/MasterChart.tsx";
 import { OverlayControls } from "../web/components/OverlayControls.tsx";
 import {
   buildMasterChartOption,
@@ -655,5 +656,198 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
       }),
       false,
     );
+  });
+});
+
+describe("Issue #92 responsive chart options, HeroSpectrum ticks/legend, OverlayControls & CrosshairHud SSR", () => {
+  const noop = () => {};
+
+  test("buildMasterChartOption adapts zoomOnMouseWheel, mobile margins, axisPointer labels/formatters, and peak labels", () => {
+    const mobileOpt = buildMasterChartOption(dataset, DEFAULT_PREFS, null, {
+      isMobile: true,
+      isFullscreen: false,
+    });
+    const mobileDz = mobileOpt.dataZoom as Array<{
+      zoomOnMouseWheel?: unknown;
+      left?: number;
+      right?: number;
+    }>;
+    assert.equal(mobileDz[0].zoomOnMouseWheel, "ctrl");
+    assert.equal(mobileDz[1].left, 48);
+    assert.equal(mobileDz[1].right, 12);
+
+    const mobileGrids = mobileOpt.grid as Array<{ left?: number; right?: number }>;
+    assert.equal(mobileGrids[0].left, 48);
+    assert.equal(mobileGrids[0].right, 12);
+    assert.equal(mobileGrids[1].left, 48);
+    assert.equal(mobileGrids[1].right, 12);
+
+    const mobileBtcGoldOpt = buildMasterChartOption(
+      dataset,
+      updatePrefs(DEFAULT_PREFS, { subPanel: "btc-gold" }),
+      null,
+      { isMobile: true, isFullscreen: false },
+    );
+    const mobileBtcGoldGrids = mobileBtcGoldOpt.grid as Array<{ left?: number; right?: number }>;
+    assert.equal(mobileBtcGoldGrids[0].left, 48);
+    assert.equal(mobileBtcGoldGrids[0].right, 40);
+
+    const fsOpt = buildMasterChartOption(dataset, DEFAULT_PREFS, null, {
+      isMobile: true,
+      isFullscreen: true,
+    });
+    const fsDz = fsOpt.dataZoom as Array<{ zoomOnMouseWheel?: unknown }>;
+    assert.equal(fsDz[0].zoomOnMouseWheel, true);
+
+    // Upper-grid axisPointer.label hidden when subPanel active; UTC X & formatUsd Y formatters match HUD
+    const mobileXAxes = mobileOpt.xAxis as Array<{
+      axisPointer?: { label?: { show?: boolean; formatter?: (p: { value?: unknown }) => string } };
+    }>;
+    assert.equal(mobileXAxes[0].axisPointer?.label?.show, false);
+    const xFormatter = mobileXAxes[1].axisPointer?.label?.formatter;
+    assert.ok(typeof xFormatter === "function");
+
+    const sampleTs = parseUtcDateMs("2022-11-21") + 11 * 3_600_000;
+    const expectedHud = lookupHudSnapshot(dataset, sampleTs, DEFAULT_PREFS);
+    assert.equal(xFormatter({ value: sampleTs }), expectedHud.date);
+
+    // Extended 2044 UTC parity
+    const extTs = parseUtcDateMs("2044-06-01");
+    assert.equal(
+      xFormatter({ value: extTs }),
+      lookupHudSnapshot(dataset, extTs, DEFAULT_PREFS).date,
+    );
+
+    // Log block height formatter includes block & date
+    const kruegerOpt = buildMasterChartOption(
+      dataset,
+      applyPreset(DEFAULT_PREFS, "cycle-lows-log-log"),
+      null,
+      { isMobile: false, isFullscreen: false },
+    );
+    const kruegerXAxes = kruegerOpt.xAxis as Array<{
+      axisPointer?: { label?: { formatter?: (p: { value?: unknown }) => string } };
+    }>;
+    const blockFmt = kruegerXAxes[1].axisPointer?.label?.formatter;
+    assert.ok(typeof blockFmt === "function");
+    const blockLabel = blockFmt({ value: 630_000 });
+    assert.match(blockLabel, /^#\d.* · \d{4}-\d{2}-\d{2}$/);
+
+    const mobileYAxes = mobileOpt.yAxis as Array<{
+      axisLabel?: { fontSize?: number };
+      axisPointer?: { label?: { formatter?: (p: { value?: unknown }) => string } };
+    }>;
+    assert.equal(mobileYAxes[0].axisLabel?.fontSize, 9.5);
+    assert.equal(mobileYAxes[0].axisPointer?.label?.formatter?.({ value: 126.58 }), "$127");
+
+    // Mobile hides peak/low labels; desktop keeps them with labelLayout.hideOverlap
+    const mobilePeaks = (
+      mobileOpt.series as Array<{
+        id?: string;
+        label?: { show?: boolean };
+        labelLayout?: { hideOverlap?: boolean };
+      }>
+    ).find((s) => s.id === "extreme-peaks");
+    assert.equal(mobilePeaks?.label?.show, false);
+    assert.equal(mobilePeaks?.labelLayout?.hideOverlap, true);
+
+    const desktopOpt = buildMasterChartOption(dataset, DEFAULT_PREFS, null, {
+      isMobile: false,
+      isFullscreen: false,
+    });
+    const desktopPeaks = (
+      desktopOpt.series as Array<{
+        id?: string;
+        label?: { show?: boolean };
+        labelLayout?: { hideOverlap?: boolean };
+      }>
+    ).find((s) => s.id === "extreme-peaks");
+    assert.equal(desktopPeaks?.label?.show, true);
+    assert.equal(desktopPeaks?.labelLayout?.hideOverlap, true);
+  });
+
+  test("CrosshairHud SSR omits null future-only overlay rows on historical/TODAY dates while lookupHudSnapshot preserves volCorridor", () => {
+    const prefsWithVol = updatePrefs(DEFAULT_PREFS, {
+      visibleOverlays: {
+        ...DEFAULT_PREFS.visibleOverlays,
+        volCorridor: true,
+      },
+    });
+    const hudToday = lookupHudSnapshot(dataset, null, prefsWithVol);
+    const volEntry = hudToday.models.find((m) => m.key === "volCorridor");
+    assert.ok(volEntry);
+    assert.equal(volEntry.primaryValue, null);
+
+    const html = renderToStaticMarkup(
+      <MasterChart
+        history={history}
+        models={models}
+        live={live}
+        prefs={prefsWithVol}
+        onChangePrefs={noop}
+        onResetPrefs={noop}
+      />,
+    );
+    const hudStart = html.indexOf('data-testid="crosshair-hud"');
+    const canvasStart = html.indexOf('data-testid="master-chart-canvas-wrapper"');
+    assert.ok(hudStart >= 0 && canvasStart > hudStart);
+    const hudHtml = html.slice(hudStart, canvasStart);
+    assert.equal(hudHtml.includes("2030s Vol Corridor"), false);
+  });
+
+  test("HeroSpectrum SSR renders single h1, exact tick percentages, spectrum-mobile-legend, and bar-contained needle", () => {
+    const html = renderToStaticMarkup(<HeroSpectrum live={live} />);
+    assert.ok(html.includes("<h1"));
+    assert.ok(html.includes("Bitcoin Market Intelligence &amp; Composite Signal"));
+    for (const tickClass of [
+      "left-0",
+      "left-[20%]",
+      "left-[40%]",
+      "left-[60%]",
+      "left-[80%]",
+      "right-0",
+    ]) {
+      assert.ok(html.includes(tickClass), `Expected tick class ${tickClass}`);
+    }
+    assert.ok(html.includes('data-testid="spectrum-mobile-legend"'));
+    // Needle uses shrink-0 dot + flex-1 stem inside top-1.5 bottom-0 bar container
+    assert.ok(html.includes("top-1.5 bottom-0"));
+    assert.ok(html.includes("shrink-0 rounded-full"));
+    assert.ok(html.includes("w-0.5 flex-1"));
+  });
+
+  test("OverlayControls SSR renders customize-chart-toggle and clear-spotlight-btn for btc-gold sub-panel", () => {
+    const btcGoldPrefs = updatePrefs(DEFAULT_PREFS, { subPanel: "btc-gold" });
+    const html = renderToStaticMarkup(
+      <OverlayControls
+        prefs={btcGoldPrefs}
+        customized={true}
+        isFullscreen={false}
+        copiedLink={false}
+        spotlightOverlay={null}
+        activeSpotlightModel="btc-gold"
+        onClearSpotlight={noop}
+        onSelectPreset={noop}
+        onToggleOverlay={noop}
+        onSoloOverlay={noop}
+        onSpotlightOverlay={noop}
+        onChangeYAxis={noop}
+        onChangeXAxis={noop}
+        onToggleFutureHorizon={noop}
+        onToggleCyclePhaseShading={noop}
+        onToggleExtremeMarkers={noop}
+        onSelectTimeRange={noop}
+        onChangeDateFrom={noop}
+        onChangeDateTo={noop}
+        onChangeSubPanel={noop}
+        onCopyShareLink={noop}
+        onToggleFullscreen={noop}
+        onResetDefaults={noop}
+      />,
+    );
+    assert.ok(html.includes('data-testid="customize-chart-toggle"'));
+    assert.ok(html.includes('aria-expanded="false"'));
+    assert.ok(html.includes('data-testid="clear-spotlight-btn"'));
+    assert.ok(html.includes("Spotlight: BTC/Gold Sub-Panel"));
   });
 });

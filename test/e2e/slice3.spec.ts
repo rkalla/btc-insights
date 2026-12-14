@@ -390,7 +390,9 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
       boxLog.x + boxLog.width * 0.5,
       boxLog.y + boxLog.height * 0.3,
     );
+    await page.keyboard.down("Control");
     await page.mouse.wheel(0, -600);
+    await page.keyboard.up("Control");
     await page.waitForTimeout(350);
     const fromAfterLogZoom = await page
       .getByTestId("date-from-input")

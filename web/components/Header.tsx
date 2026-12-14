@@ -92,15 +92,15 @@ export function Header({
         borderColor: "var(--border-subtle)",
       }}
     >
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-6">
+      <div className="mx-auto flex max-w-7xl flex-nowrap items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-6">
           <a
             href="/"
-            className="flex items-center gap-2.5 text-sm font-semibold tracking-tight no-underline sm:text-base"
+            className="inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap text-xs font-semibold tracking-tight no-underline sm:gap-2.5 sm:text-base"
             style={{ color: "var(--text-primary)" }}
           >
             <span
-              className="flex h-7 w-7 items-center justify-center rounded-lg border"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border sm:h-7 sm:w-7"
               style={{
                 backgroundColor: "var(--accent-brand-soft)",
                 borderColor: "var(--border-accent)",
@@ -127,11 +127,11 @@ export function Header({
             <span>BTC Insights</span>
           </a>
 
-          <nav aria-label="Primary" className="flex items-center gap-1 text-sm">
+          <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
             <a
               href="/"
               aria-current={activeRoute === "dashboard" ? "page" : undefined}
-              className="rounded-md px-2.5 py-1.5 font-medium no-underline transition-colors"
+              className="inline-flex min-h-[36px] items-center whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium no-underline transition-colors sm:px-2.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "dashboard"
@@ -148,7 +148,7 @@ export function Header({
             <a
               href="/insights/"
               aria-current={activeRoute === "insights" ? "page" : undefined}
-              className="rounded-md px-2.5 py-1.5 font-medium no-underline transition-colors"
+              className="inline-flex min-h-[36px] items-center whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium no-underline transition-colors sm:px-2.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "insights"
@@ -165,10 +165,10 @@ export function Header({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
           {live && spotAsOf ? (
             <div
-              className="font-mono-tabular flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs"
+              className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
               style={{
                 backgroundColor: isStale
                   ? "var(--tone-amber-soft)"
@@ -182,7 +182,7 @@ export function Header({
               title={statusTitle}
             >
               <span
-                className={`inline-block h-2 w-2 rounded-full ${
+                className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2 ${
                   isStale ? "" : "animate-pulse-live"
                 }`}
                 style={{
@@ -196,6 +196,7 @@ export function Header({
                 {isStale ? "Feed Stale" : isRefreshing ? "Syncing" : "Live"}
               </span>
               <span
+                className={isStale ? "hidden sm:inline" : ""}
                 style={{
                   color: isStale
                     ? "var(--text-primary)"
@@ -229,7 +230,7 @@ export function Header({
             </div>
           ) : (
             <div
-              className="font-mono-tabular flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs"
+              className="font-mono-tabular flex items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[10px] sm:gap-2 sm:px-2.5 sm:text-xs"
               style={{
                 backgroundColor: "var(--bg-inset)",
                 borderColor: "var(--border-subtle)",
@@ -237,7 +238,7 @@ export function Header({
               }}
             >
               <span
-                className="inline-block h-2 w-2 rounded-full"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full sm:h-2 sm:w-2"
                 style={{ backgroundColor: "var(--text-dim)" }}
                 aria-hidden="true"
               />
@@ -248,7 +249,7 @@ export function Header({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="btc-btn rounded-lg px-2.5 py-1.5 text-xs font-medium"
+            className="btc-btn min-h-[36px] min-w-[36px] rounded-lg px-2 py-1.5 text-xs font-medium sm:px-2.5"
             aria-label={
               theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
             }
