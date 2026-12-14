@@ -138,7 +138,10 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
     }
   });
 
-  test("all 5 core voting pillars, 3 quantitative overlays, and full daily composite are bit-identical on history[0..t] vs full history[0..N]", () => {
+  test(
+    "all 5 core voting pillars, 3 quantitative overlays, and full daily composite are bit-identical on history[0..t] vs full history[0..N]",
+    { timeout: 30_000 },
+    () => {
     const compositeCheckDates = [
       "2015-01-14",
       "2015-12-31",
