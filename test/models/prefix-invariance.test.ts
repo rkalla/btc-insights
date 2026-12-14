@@ -11,7 +11,9 @@ import { scoreMvrv } from "../../shared/models/onchain.ts";
 import { computePowerLawSeries } from "../../shared/models/power-law.ts";
 import { computeTechnicalSeries } from "../../shared/models/technical.ts";
 import { buildDailyArtifacts } from "../../worker/daily.ts";
+import { computeLiveDocuments, isValidDailySnapshot } from "../../worker/live.ts";
 import { loadSeedDataset } from "../../worker/run.ts";
+import { prepareChartDataset } from "../../web/lib/chartData.ts";
 
 describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
   const { btc, gold } = loadSeedDataset();
@@ -319,5 +321,163 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
     const singleLl = computeLogLogPeaksSeries(btc.slice(0, 1));
     assert.strictEqual(singleLl.points.length, 1);
     assert.strictEqual(singleLl.points[0].score, null);
+    assert.strictEqual(singleLl.activePeakOls, null);
+    assert.strictEqual(singleCl.activeBlockHeightOls, null);
+  });
+
+  test("same-day buildDailyArtifacts -> computeLiveDocuments preserves causal parity across open/unconfirmed windows and warming-up dates", () => {
+    const liveParityDates = [
+      "2011-12-01", // < 2 confirmed lows & < 2 confirmed peaks (warming up)
+      "2015-01-14", // exact Cycle 1 bottom (inside open bear window, < 2 confirmed lows)
+      "2018-12-15", // exact Cycle 2 bottom (inside open bear window, < 2 confirmed peaks)
+      "2021-11-08", // exact Cycle 3 ATH (inside open peak window, < 2 confirmed peaks)
+      "2022-01-10", // inside open Cycle 3 bear window & post-close unconfirmed Cycle 3 peak
+      "2022-11-09", // exact Cycle 3 bottom (inside open bear window)
+      "2023-06-01", // Cycle 3 bear window closed but < +100% recovery
+      "2025-10-06", // exact Cycle 4 ATH (inside open peak window)
+      "2026-01-15", // Cycle 4 peak window closed but < 40% drawdown
+      "2026-12-12", // all historical anchors confirmed
+    ] as const;
+
+    for (const date of liveParityDates) {
+      const t = btc.findIndex((r) => r.date === date);
+      assert.ok(t >= 0, `Missing date ${date}`);
+      const prefixBtc = btc.slice(0, t + 1);
+      const prefixGold = gold.slice(0, t + 1);
+      const ts = `${date}T12:00:00.000Z`;
+      const daily = buildDailyArtifacts(prefixBtc, prefixGold, ts);
+      assert.strictEqual(
+        isValidDailySnapshot(daily.snapshot),
+        true,
+        `daily.snapshot must validate on ${date}`,
+      );
+
+      const lastB = prefixBtc[t];
+      const lastG = prefixGold[t];
+      const { live } = computeLiveDocuments(
+        daily.snapshot,
+        {
+          spotPriceUsd: lastB.priceUsd,
+          change24hPct: 0,
+          spotSource: "test",
+          spotStale: false,
+          spotAsOf: ts,
+          blockHeight: lastB.blockHeight,
+          blockHeightSource: "test",
+          blockHeightStale: false,
+          blockHeightAsOf: ts,
+          goldPriceUsd: lastG.closeUsd,
+          goldFilled: lastG.filled,
+          goldSourceDate: lastG.sourceDate,
+          goldSource: "test",
+          goldStale: false,
+          goldAsOf: ts,
+        },
+        ts,
+      );
+
+      assert.strictEqual(
+        live.composite.score,
+        daily.initialLive.composite.score,
+        `live composite mismatch vs daily initialLive on ${date}`,
+      );
+
+      for (const id of ["cycle-lows", "log-log-peaks"] as const) {
+        const initSig = daily.initialLive.signals.find((s) => s.id === id)!;
+        const liveSig = live.signals.find((s) => s.id === id)!;
+        assert.strictEqual(
+          liveSig.score,
+          initSig.score,
+          `${id} live score mismatch on ${date}`,
+        );
+        assert.strictEqual(
+          liveSig.modelValue,
+          initSig.modelValue,
+          `${id} live modelValue mismatch on ${date}`,
+        );
+        assert.strictEqual(
+          liveSig.effectiveWeight,
+          initSig.effectiveWeight,
+          `${id} live effectiveWeight mismatch on ${date}`,
+        );
+      }
+
+      // Chart HUD hydration must also respect warming-up (null) state without emitting bogus $1.00 curves
+      if (date === "2011-12-01" || date === "2021-11-08") {
+        const dataset = prepareChartDataset(daily.history, daily.models, live);
+        assert.strictEqual(
+          dataset.todayPoint.logLogPeak,
+          null,
+          `Expected null chart logLogPeak while warming up on ${date}`,
+        );
+        if (date === "2011-12-01") {
+          assert.strictEqual(
+            dataset.todayPoint.cycleLowsFloor,
+            null,
+            `Expected null chart cycleLowsFloor while warming up on ${date}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("resilient to corrupt non-positive/NaN ticks, unsorted rows, missing spec.endDate, and <2-sample peakOls", () => {
+    // 1. Corrupt priceUsd=0 / NaN ticks must neither poison OLS nor trigger false confirmation
+    const corruptClRows = btc.map((r) => ({ ...r }));
+    const idx2015Mar = corruptClRows.findIndex((r) => r.date === "2015-03-01");
+    corruptClRows[idx2015Mar].priceUsd = 0;
+    const corruptCl = computeCycleLowsSeries(corruptClRows);
+    assert.ok(Number.isFinite(corruptCl.blockHeightOls.slope));
+    assert.strictEqual(
+      corruptCl.points[corruptCl.points.length - 1].floor,
+      fullCycleLows.points[fullCycleLows.points.length - 1].floor,
+    );
+
+    const corruptLlRows = btc.map((r) => ({ ...r }));
+    const idx2022Jan02 = corruptLlRows.findIndex((r) => r.date === "2022-01-02");
+    corruptLlRows[idx2022Jan02].priceUsd = 0;
+    const corruptLl = computeLogLogPeaksSeries(corruptLlRows);
+    assert.strictEqual(corruptLl.anchors[1]?.confirmDate, "2022-01-21");
+
+    // 2. Reversed / unsorted input rows yield identical chronological outputs
+    const reversedBtc = [...btc].reverse();
+    const revCl = computeCycleLowsSeries(reversedBtc);
+    const revLl = computeLogLogPeaksSeries(reversedBtc);
+    assert.deepStrictEqual([...revCl.points].reverse(), fullCycleLows.points);
+    assert.deepStrictEqual([...revLl.points].reverse(), fullLogLogPeaks.points);
+    assert.strictEqual(
+      computeTroughMultiplier(reversedBtc, fullLogLogPeaks.peakOls),
+      fullLogLogPeaks.troughMultiplier,
+    );
+
+    // 3. computeTroughMultiplier with <2-sample peakOls returns PRE_CONFIRMATION_TROUGH_MULTIPLIER (0.20)
+    assert.strictEqual(
+      computeTroughMultiplier(btc, {
+        intercept: 0,
+        slope: 0,
+        rSquared: 0,
+        sampleCount: 1,
+      }),
+      PRE_CONFIRMATION_TROUGH_MULTIPLIER,
+    );
+
+    // 4. Missing exact spec.endDate row (e.g. 2015-12-31 / 2022-01-01 dropped) remains prefix-invariant
+    const gapBtc = btc.filter(
+      (r) => r.date !== "2015-12-31" && r.date !== "2022-01-01",
+    );
+    const fullGapCl = computeCycleLowsSeries(gapBtc);
+    const fullGapLl = computeLogLogPeaksSeries(gapBtc);
+    for (const date of ["2015-12-30", "2016-01-01", "2021-12-31", "2022-01-02", "2022-01-21"]) {
+      const idx = gapBtc.findIndex((r) => r.date === date);
+      assert.ok(idx >= 0);
+      assert.deepStrictEqual(
+        computeCycleLowsSeries(gapBtc.slice(0, idx + 1)).points[idx],
+        fullGapCl.points[idx],
+      );
+      assert.deepStrictEqual(
+        computeLogLogPeaksSeries(gapBtc.slice(0, idx + 1)).points[idx],
+        fullGapLl.points[idx],
+      );
+    }
   });
 });

@@ -98,19 +98,32 @@ export function computeLiveDocuments(
     },
   );
 
-  // 2. Cycle Lows
-  const clFloor = evaluateCycleLowsFloor(
-    snapshot.cycleLowsBlockFit,
-    inputs.blockHeight,
-  );
-  const clScore = scoreCycleLows(inputs.spotPriceUsd, clFloor);
-  const clGapPct = ((inputs.spotPriceUsd / clFloor) - 1) * 100;
+  // 2. Cycle Lows (strictly causal: evaluate only when >= 2 confirmed bear-low anchors exist)
+  const hasCycleLowsFit =
+    snapshot.cycleLowsBlockFit !== null &&
+    snapshot.cycleLowsBlockFit.sampleCount >= 2;
+  const clFloor = hasCycleLowsFit
+    ? evaluateCycleLowsFloor(snapshot.cycleLowsBlockFit!, inputs.blockHeight)
+    : null;
+  const clScore =
+    clFloor !== null ? scoreCycleLows(inputs.spotPriceUsd, clFloor) : null;
+  const clGapPct =
+    clFloor !== null ? ((inputs.spotPriceUsd / clFloor) - 1) * 100 : null;
 
-  // 3. Diminishing-Return Log-Log
-  const llPeak = evaluateLogLogPeak(snapshot.logLogPeakFit, liveDate);
-  const llTrough = llPeak * snapshot.troughMultiplier;
-  const llScore = scoreLogLogPeaks(inputs.spotPriceUsd, llPeak, llTrough);
-  const llGapPct = ((inputs.spotPriceUsd / llPeak) - 1) * 100;
+  // 3. Diminishing-Return Log-Log (strictly causal: evaluate only when >= 2 confirmed peak anchors exist)
+  const hasLogLogFit =
+    snapshot.logLogPeakFit !== null &&
+    snapshot.logLogPeakFit.sampleCount >= 2;
+  const llPeak = hasLogLogFit
+    ? evaluateLogLogPeak(snapshot.logLogPeakFit!, liveDate)
+    : null;
+  const llTrough = llPeak !== null ? llPeak * snapshot.troughMultiplier : null;
+  const llScore =
+    llPeak !== null && llTrough !== null
+      ? scoreLogLogPeaks(inputs.spotPriceUsd, llPeak, llTrough)
+      : null;
+  const llGapPct =
+    llPeak !== null ? ((inputs.spotPriceUsd / llPeak) - 1) * 100 : null;
 
   // 4. Realized Price & MVRV Ratio (using latest daily realizedPrice denominator)
   const realizedPrice = snapshot.latestBtc.realizedPrice;
@@ -399,8 +412,8 @@ export function isValidDailySnapshot(
 
   if (
     !isFiniteOlsFit(s.powerLawFit) ||
-    !isFiniteOlsFit(s.cycleLowsBlockFit) ||
-    !isFiniteOlsFit(s.logLogPeakFit) ||
+    (s.cycleLowsBlockFit !== null && !isFiniteOlsFit(s.cycleLowsBlockFit)) ||
+    (s.logLogPeakFit !== null && !isFiniteOlsFit(s.logLogPeakFit)) ||
     typeof s.troughMultiplier !== "number" ||
     !Number.isFinite(s.troughMultiplier) ||
     s.troughMultiplier <= 0

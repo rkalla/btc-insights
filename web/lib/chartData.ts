@@ -334,19 +334,29 @@ export function prepareChartDataset(
     ) ??
     lastHist.powerLawFair;
 
-  const liveCycleLowsFloor =
-    positiveOrNull(clSig?.modelValue) ??
-    positiveOrNull(
-      roundTo(evaluateCycleLowsFloor(models.cycleLows.blockHeightOls, liveHeight), 2),
-    ) ??
-    lastHist.cycleLowsFloor;
+  const clWarmingUp =
+    clSig !== undefined && clSig.modelValue === null && clSig.effectiveWeight === 0;
+  const liveCycleLowsFloor = clWarmingUp
+    ? null
+    : (positiveOrNull(clSig?.modelValue) ??
+      (models.cycleLows.blockHeightOls.sampleCount >= 2
+        ? positiveOrNull(
+            roundTo(evaluateCycleLowsFloor(models.cycleLows.blockHeightOls, liveHeight), 2),
+          )
+        : null) ??
+      lastHist.cycleLowsFloor);
 
-  const liveLogLogPeak =
-    positiveOrNull(llSig?.modelValue) ??
-    positiveOrNull(
-      roundTo(evaluateLogLogPeak(models.logLogPeaks.peakOls, effectiveLiveDate), 2),
-    ) ??
-    lastHist.logLogPeak;
+  const llWarmingUp =
+    llSig !== undefined && llSig.modelValue === null && llSig.effectiveWeight === 0;
+  const liveLogLogPeak = llWarmingUp
+    ? null
+    : (positiveOrNull(llSig?.modelValue) ??
+      (models.logLogPeaks.peakOls.sampleCount >= 2
+        ? positiveOrNull(
+            roundTo(evaluateLogLogPeak(models.logLogPeaks.peakOls, effectiveLiveDate), 2),
+          )
+        : null) ??
+      lastHist.logLogPeak);
 
   const troughMultiplier =
     Number.isFinite(models.logLogPeaks.troughMultiplier) &&
