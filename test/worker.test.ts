@@ -1279,10 +1279,17 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(r1.status, "preserved-on-outage");
     assert.equal(r2.status, "preserved-on-outage");
     assert.equal(r3.status, "sustained-outage");
+    assert.equal(r3.degraded, true);
 
     const staleAfter3 = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
     assert.equal(staleAfter3.spot.stale, true);
     assert.equal(staleAfter3.blockHeight.stale, true);
+    // summary.json & /llms.txt must stay synced with live.json on sustained-outage!
+    const summaryAfter3 = JSON.parse(readFileSync(join(dataDir, "summary.json"), "utf8")) as SummaryDocument;
+    assert.equal(summaryAfter3.generatedAt, "2026-12-13T12:09:00.000Z");
+    const llmsAfter3 = readFileSync(join(root, "llms.txt"), "utf8");
+    assert.ok(llmsAfter3.includes("2026-12-13T12:09:00.000Z"));
+    assert.ok(llmsAfter3.includes("Feed status: STALE (spot, blockHeight)"));
 
     // Sustained daily failure reports degraded=true instead of silent success.
     const d1 = await runDailyWorker(
@@ -1296,5 +1303,199 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(d1.degraded, false);
     assert.equal(d2.degraded, true);
     assert.ok(d2.degradedReason);
+  });
+
+  test("Coinbase v3 missing 24h pct falls back to 15m rolling candles; live worker refreshes llms.txt when models.json is corrupt and escalates sustained partial outages", async () => {
+    const nowIso = "2026-12-14T00:05:00.000Z";
+    const bar24hStartSec = Math.floor(Date.parse("2026-12-13T00:00:00.000Z") / 1000);
+    const cbMissingPctQuote = await fetchCoinbaseSpot({
+      nowIso,
+      sleepImpl: noSleep,
+      maxRetries: 0,
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("/api/v3/brokerage/market/products/BTC-USD")) {
+          return jsonResponse({ price: "48000.00", price_percentage_change_24h: "" });
+        }
+        if (url.includes("/products/BTC-USD/candles")) {
+          return jsonResponse([[bar24hStartSec, 45_900, 46_100, 46_000, 46_050, 10]]);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      },
+    });
+    const expectedPct = ((48_000 / 46_000) - 1) * 100;
+    assert.ok(
+      cbMissingPctQuote.change24hPct !== null &&
+        Math.abs(cbMissingPctQuote.change24hPct - expectedPct) < 1e-4,
+    );
+
+    // Sustained partial outage (all BTC spot vendors fail 3x while mempool succeeds) + corrupt models.json.
+    const root = makeTempDir("btc-worker-partial-outage-");
+    const dataDir = join(root, "data");
+    const stateDir = join(root, "state");
+    const seed = loadSeedDataset();
+    const baseHeight = seed.btc[seed.btc.length - 1].blockHeight;
+
+    await runDailyWorker(
+      { mode: "daily", seedOnly: true, dataDir, stateDir },
+      { siteDir: root, nowIso: "2026-12-13T12:00:00.000Z" },
+    );
+    // Corrupt models.json while keeping valid daily-snapshot.json: /llms.txt must still refresh!
+    writeFileSync(join(dataDir, "models.json"), "{corrupt-json");
+
+    let heightTick = baseHeight + 100;
+    const spotOnlyOutageFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("mempool.space")) {
+        heightTick += 1;
+        return new Response(String(heightTick), { status: 200 });
+      }
+      return new Response("down", { status: 503 });
+    };
+
+    const p1 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: spotOnlyOutageFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:03:00.000Z" },
+    );
+    const p2 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: spotOnlyOutageFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:06:00.000Z" },
+    );
+    const p3 = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, vendorDeps: { fetchImpl: spotOnlyOutageFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-13T12:09:00.000Z" },
+    );
+
+    assert.equal(p1.status, "updated");
+    assert.equal(p1.degraded, false);
+    assert.equal(p2.degraded, false);
+    assert.equal(p3.status, "updated");
+    assert.equal(p3.degraded, true);
+    assert.ok(p3.degradedReason?.includes("spot"));
+
+    const llmsPartial = readFileSync(join(root, "llms.txt"), "utf8");
+    assert.ok(llmsPartial.includes(`Block height: ${heightTick}`));
+    assert.ok(llmsPartial.includes("2026-12-13T12:09:00.000Z"));
+    assert.ok(llmsPartial.includes("Feed status: STALE (spot)"));
+
+    // Recovery resets degraded back to false and clears STALE status in llms.txt.
+    const recovered = await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      {
+        siteDir: root,
+        vendorDeps: {
+          fetchImpl: async (input) => {
+            const url = String(input);
+            if (url.includes("coinbase.com")) {
+              return jsonResponse({ price: "48500.00", price_percentage_change_24h: "1.10" });
+            }
+            if (url.includes("mempool.space")) {
+              return new Response(String(heightTick + 1), { status: 200 });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+          },
+          sleepImpl: noSleep,
+          maxRetries: 0,
+        },
+        nowIso: "2026-12-13T12:12:00.000Z",
+      },
+    );
+    assert.equal(recovered.degraded, false);
+    const llmsRecovered = readFileSync(join(root, "llms.txt"), "utf8");
+    assert.ok(llmsRecovered.includes("$48,500.00"));
+    assert.equal(llmsRecovered.includes("Feed status: STALE"), false);
+  });
+
+  test("runDailyWorker 03:30 UTC -> 06:30 UTC end-to-end backfills Monday gold close after NY midnight and live worker picks it up", async () => {
+    const root = makeTempDir("btc-worker-daily-0330-0630-");
+    const dataDir = join(root, "data");
+    const stateDir = join(root, "state");
+    const seed = loadSeedDataset();
+    // Seed ends 2026-12-12 (Sat). Advance Sunday 2026-12-13 + Monday 2026-12-14.
+    assert.equal(seed.btc[seed.btc.length - 1].date, "2026-12-12");
+
+    await runDailyWorker(
+      { mode: "daily", seedOnly: true, dataDir, stateDir },
+      { siteDir: root, nowIso: "2026-12-13T12:00:00.000Z" },
+    );
+
+    const monGoldBarSec = Math.floor(Date.parse("2026-12-14T05:00:00Z") / 1000); // Mon 00:00 EST
+    const dailyFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("coinmetrics")) {
+        return jsonResponse({
+          data: [
+            { time: "2026-12-13T00:00:00.000000000Z", PriceUSD: "47600.0", CapMVRVCur: "0.93", BlkCnt: "144" },
+            { time: "2026-12-14T00:00:00.000000000Z", PriceUSD: "48100.0", CapMVRVCur: "0.94", BlkCnt: "145" },
+          ],
+        });
+      }
+      if (url.includes("yahoo.com")) {
+        return jsonResponse({
+          chart: {
+            result: [
+              {
+                meta: { regularMarketTime: monGoldBarSec },
+                timestamp: [monGoldBarSec],
+                indicators: { quote: [{ close: [3799.25] }] },
+              },
+            ],
+          },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    // 1. Tuesday 03:30 UTC = Monday 22:30 EST -> currentNyDate is still 2026-12-14, so Monday's Yahoo bar is excluded!
+    const run0330 = await runDailyWorker(
+      { mode: "daily", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, env: {}, vendorDeps: { fetchImpl: dailyFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-15T03:30:00.000Z" },
+    );
+    assert.equal(run0330.asOfDate, "2026-12-14");
+    assert.equal(run0330.appendedCount, 2);
+    assert.equal(run0330.backfilledGoldCount, 0);
+    const history0330 = JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")) as HistoryDocument;
+    assert.equal(history0330.rows[history0330.rows.length - 1].goldFilled, true);
+    assert.equal(history0330.rows[history0330.rows.length - 1].gold, 3743.7);
+
+    // Live worker runs between 03:30 and 06:30 UTC (still sees Friday 2026-12-11 gold).
+    const liveFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("coinbase.com")) {
+        return jsonResponse({ price: "48250.00", price_percentage_change_24h: "0.50" });
+      }
+      if (url.includes("mempool.space")) {
+        return new Response(String(seed.btc[seed.btc.length - 1].blockHeight + 300), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+    await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, env: {}, vendorDeps: { fetchImpl: liveFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-15T04:00:00.000Z" },
+    );
+    const liveBeforeBackfill = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(liveBeforeBackfill.gold.sourceDate, "2026-12-11");
+
+    // 2. Tuesday 06:30 UTC = Tuesday 01:30 EST -> currentNyDate is now 2026-12-15, so Monday's Yahoo bar is accepted & backfilled!
+    const run0630 = await runDailyWorker(
+      { mode: "daily", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, env: {}, vendorDeps: { fetchImpl: dailyFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-15T06:30:00.000Z" },
+    );
+    assert.equal(run0630.asOfDate, "2026-12-14");
+    assert.equal(run0630.appendedCount, 0);
+    assert.equal(run0630.backfilledGoldCount, 1);
+    const history0630 = JSON.parse(readFileSync(join(dataDir, "history.json"), "utf8")) as HistoryDocument;
+    assert.equal(history0630.rows[history0630.rows.length - 1].goldFilled, false);
+    assert.equal(history0630.rows[history0630.rows.length - 1].gold, 3799.25);
+
+    // 3. Next live worker tick at 06:33 UTC automatically upgrades gold from Friday to backfilled Monday!
+    await runLiveWorker(
+      { mode: "live", seedOnly: false, dataDir, stateDir },
+      { siteDir: root, env: {}, vendorDeps: { fetchImpl: liveFetch, sleepImpl: noSleep, maxRetries: 0 }, nowIso: "2026-12-15T06:33:00.000Z" },
+    );
+    const liveAfterBackfill = JSON.parse(readFileSync(join(dataDir, "live.json"), "utf8")) as LiveDocument;
+    assert.equal(liveAfterBackfill.gold.sourceDate, "2026-12-14");
+    assert.equal(liveAfterBackfill.gold.priceUsd, 3799.25);
+    assert.equal(liveAfterBackfill.gold.filled, true); // 2026-12-14 !== 2026-12-15
   });
 });

@@ -874,6 +874,100 @@ describe("runTrafficJob filesystem & atomic .json/.gz pipeline", () => {
     }
   });
 
+  test("preserves prior dailyBreakdowns when an intermediate archive is corrupt and only an asset hit remains for that day", async () => {
+    const base = mkdtempSync(join(tmpdir(), "btc-traffic-corrupt-asset-"));
+    const logDir = join(base, "nginx");
+    const dataDir = join(base, "data");
+    const stateDir = join(base, "state");
+
+    try {
+      const fs = await import("node:fs");
+      fs.mkdirSync(logDir, { recursive: true });
+
+      // Run 1: healthy logs across Dec 04, Dec 05, Dec 06.
+      writeFileSync(
+        join(logDir, "access.log"),
+        [
+          makeLogLine({
+            stamp: "04/Dec/2026:10:00:00 +0000",
+            path: "/",
+            xff: "203.0.113.10",
+          }),
+          makeLogLine({
+            stamp: "05/Dec/2026:10:00:00 +0000",
+            path: "/insights",
+            referer: "https://news.ycombinator.com/item?id=999",
+            xff: "203.0.113.11",
+          }),
+          makeLogLine({
+            stamp: "05/Dec/2026:10:05:00 +0000",
+            path: "/data/live.json",
+            ua: "curl/8.5.0",
+            xff: "203.0.113.12",
+          }),
+          makeLogLine({
+            stamp: "06/Dec/2026:10:00:00 +0000",
+            path: "/",
+            xff: "203.0.113.13",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      await runTrafficJob({
+        dataDir,
+        stateDir,
+        logDir,
+        now: new Date("2026-12-06T12:00:00Z"),
+      });
+
+      // Run 2: Dec 04 is still earliestLogDate, Dec 05 human/feed archive is corrupt,
+      // and only a single Dec 05 /assets/app.js request remains in active logs!
+      writeFileSync(
+        join(logDir, "access.log.1"),
+        makeLogLine({
+          stamp: "04/Dec/2026:10:00:00 +0000",
+          path: "/",
+          xff: "203.0.113.10",
+        }) + "\n",
+      );
+      writeFileSync(join(logDir, "access.log.2.gz"), Buffer.from("not-valid-gzip"));
+      writeFileSync(
+        join(logDir, "access.log"),
+        [
+          makeLogLine({
+            stamp: "05/Dec/2026:23:59:59 +0000",
+            path: "/assets/app.js",
+            xff: "203.0.113.99",
+          }),
+          makeLogLine({
+            stamp: "06/Dec/2026:10:00:00 +0000",
+            path: "/",
+            xff: "203.0.113.13",
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const doc2 = await runTrafficJob({
+        dataDir,
+        stateDir,
+        logDir,
+        now: new Date("2026-12-06T12:05:00Z"),
+      });
+
+      const pages = Object.fromEntries(doc2.topPages.map((p) => [p.key, p.count]));
+      const refs = Object.fromEntries(doc2.topReferrers.map((r) => [r.key, r.count]));
+      const feeds = Object.fromEntries(doc2.feedBreakdown.map((f) => [f.key, f.count]));
+
+      // Dec 05's /insights page, news.ycombinator.com referrer, /data/live.json feed, and 2xx count must survive!
+      assert.equal(pages["/insights"], 1);
+      assert.equal(refs["news.ycombinator.com"], 1);
+      assert.equal(feeds["/data/live.json"], 1);
+      assert.equal(doc2.statusCodesAll.s2xx, 4);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test("rejects overlapping execution when active lockfile exists", async () => {
     const base = mkdtempSync(join(tmpdir(), "btc-traffic-lock-"));
     const logDir = join(base, "nginx");

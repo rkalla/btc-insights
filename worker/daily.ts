@@ -148,11 +148,19 @@ export function formatLlmsTxt(params: {
     maximumFractionDigits: 2,
   });
 
+  const staleFeeds: string[] = [];
+  if (live.spot.stale) staleFeeds.push("spot");
+  if (live.blockHeight.stale) staleFeeds.push("blockHeight");
+  if (live.gold.stale) staleFeeds.push("gold");
+
   return [
     "# BTC Insights — Bitcoin Market Intelligence & Quantitative Valuation Feeds",
     "",
     `As-of date: ${asOfDate} (generated ${generatedAt})`,
     `Spot reference: $${spotFormatted} | Block height: ${live.blockHeight.height} | Gold: $${goldFormatted}`,
+    ...(staleFeeds.length > 0
+      ? [`Feed status: STALE (${staleFeeds.join(", ")})`]
+      : []),
     `Composite Score: ${roundTo(live.composite.score, 1)}/100 — ${live.composite.zoneLabel}`,
     `New Cash Posture: ${live.composite.newCashPosture}`,
     `Held Coins Posture: ${live.composite.heldCoinsPosture}`,

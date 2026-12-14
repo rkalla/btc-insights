@@ -167,6 +167,7 @@ interface TrafficHistoryState {
 }
 
 interface MutableDailyBreakdown {
+  hasClassified: boolean;
   pages: Map<string, number>;
   referrers: Map<string, number>;
   feeds: Map<string, number>;
@@ -706,6 +707,7 @@ function toRankedList(
 
 function createMutableDailyBreakdown(): MutableDailyBreakdown {
   return {
+    hasClassified: false,
     pages: new Map<string, number>(),
     referrers: new Map<string, number>(),
     feeds: new Map<string, number>(),
@@ -928,6 +930,8 @@ function createTrafficRollupAccumulator(
     ) {
       return;
     }
+
+    dayBreakdown.hasClassified = true;
 
     const publicClientKey =
       classification.category === "human"
@@ -1161,11 +1165,13 @@ function createTrafficRollupAccumulator(
       if (earliestLogDate !== null && dateKey < earliestLogDate && prior) {
         resolved = prior;
       } else if (
-        earliestLogDate !== null &&
-        dateKey === earliestLogDate &&
         prior &&
-        current
+        current &&
+        ((earliestLogDate !== null && dateKey === earliestLogDate) ||
+          !currentRaw?.hasClassified)
       ) {
+        // Preserve archived breakdowns on boundary logrotate days or days whose active
+        // logs contain only asset/other hits (e.g. skipped/corrupt intermediate .gz).
         resolved = {
           date: dateKey,
           pages: mergeCountRecordsMax(prior.pages, current.pages),

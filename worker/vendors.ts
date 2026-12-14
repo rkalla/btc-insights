@@ -600,9 +600,9 @@ export async function fetchCoinbaseSpot(
     if (priceUsd === null || priceUsd <= 0) {
       throw new Error(`Invalid Coinbase v3 product price: ${product.price}`);
     }
-    const change24hPct = parseStrictFiniteNumber(
-      product.price_percentage_change_24h,
-    );
+    const change24hPct =
+      parseStrictFiniteNumber(product.price_percentage_change_24h) ??
+      (await fetchCoinbaseRolling24hChange(priceUsd, nowMs, liveDeps));
     return {
       priceUsd,
       change24hPct,
