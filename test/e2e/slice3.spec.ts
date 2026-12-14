@@ -413,15 +413,15 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     let modelsFetches = 0;
     let bumpDailyOnNextLive = false;
 
-    await page.route("**/data/history.json", async (route) => {
+    await page.route("**/data/history.json*", async (route) => {
       historyFetches += 1;
       await route.continue();
     });
-    await page.route("**/data/models.json", async (route) => {
+    await page.route("**/data/models.json*", async (route) => {
       modelsFetches += 1;
       await route.continue();
     });
-    await page.route("**/data/live.json", async (route) => {
+    await page.route("**/data/live.json*", async (route) => {
       liveFetches += 1;
       const response = await route.fetch();
       const json = (await response.json()) as {
@@ -476,5 +476,53 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     );
     await expect.poll(() => historyFetches).toBeGreaterThan(initialHistoryFetches);
     await expect.poll(() => modelsFetches).toBeGreaterThan(initialModelsFetches);
+  });
+
+  test("automatically recovers from a stale v2 history.json cache hit via reload retry", async ({
+    page,
+  }) => {
+    let historyFetches = 0;
+    await page.route("**/data/history.json*", async (route) => {
+      historyFetches += 1;
+      if (historyFetches === 1) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ schemaVersion: 2, rows: [] }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    await expect(page.getByText("Malformed /data/history.json")).toHaveCount(0);
+    expect(historyFetches).toBe(2);
+  });
+
+  test("manual Retry Feed Load recovers when stale responses persist past auto-reload", async ({
+    page,
+  }) => {
+    let historyFetches = 0;
+    await page.route("**/data/history.json*", async (route) => {
+      historyFetches += 1;
+      if (historyFetches <= 2) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ schemaVersion: 2, rows: [] }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await expect(page.getByText("Malformed /data/history.json")).toBeVisible();
+    await page.getByRole("button", { name: "Retry Feed Load" }).click();
+
+    await expect(page.getByTestId("hero-spectrum")).toBeVisible();
+    expect(historyFetches).toBe(3);
   });
 });

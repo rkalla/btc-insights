@@ -23,6 +23,11 @@ import {
   type StorageLike,
 } from "../web/lib/prefs.ts";
 import {
+  HISTORY_FEED_URL,
+  LIVE_FEED_URL,
+  MARKET_FEED_SCHEMA_VERSION,
+  MODELS_FEED_URL,
+  fetchValidatedJson,
   isValidHistoryDocument,
   isValidLiveDocument,
   isValidModelsDocument,
@@ -323,11 +328,179 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
     assert.equal(shouldRefreshDailyFeeds(null, "invalid", "2026-12-04"), false);
   });
 
-  test("document schema validators reject malformed payloads", () => {
+  test("document schema validators reject malformed payloads and URLs carry schema version", () => {
     assert.equal(isValidHistoryDocument(null), false);
     assert.equal(isValidHistoryDocument({ schemaVersion: 1, rows: [{}] }), false);
     assert.equal(isValidModelsDocument({ schemaVersion: 2 }), false);
     assert.equal(isValidLiveDocument({ schemaVersion: 2 }), false);
+    assert.equal(HISTORY_FEED_URL, `/data/history.json?v=${MARKET_FEED_SCHEMA_VERSION}`);
+    assert.equal(MODELS_FEED_URL, `/data/models.json?v=${MARKET_FEED_SCHEMA_VERSION}`);
+    assert.equal(LIVE_FEED_URL, `/data/live.json?v=${MARKET_FEED_SCHEMA_VERSION}`);
+  });
+
+  test("fetchValidatedJson succeeds on valid first response with cache: default", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; cache: RequestCache | undefined }> = [];
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), cache: init?.cache });
+      return new Response(JSON.stringify({ schemaVersion: 3, rows: [{ date: "2026-12-13" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const result = await fetchValidatedJson(
+        HISTORY_FEED_URL,
+        isValidHistoryDocument,
+        "Malformed /data/history.json",
+      );
+      assert.equal(result.schemaVersion, 3);
+      assert.deepEqual(calls, [{ url: HISTORY_FEED_URL, cache: "default" }]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("fetchValidatedJson retries once with cache: reload when stale v2 payload is cached", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; cache: RequestCache | undefined }> = [];
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), cache: init?.cache });
+      const body =
+        calls.length === 1
+          ? { schemaVersion: 2, rows: [{ date: "2026-12-01" }] }
+          : { schemaVersion: 3, rows: [{ date: "2026-12-13" }] };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const result = await fetchValidatedJson(
+        HISTORY_FEED_URL,
+        isValidHistoryDocument,
+        "Malformed /data/history.json",
+      );
+      assert.equal(result.schemaVersion, 3);
+      assert.deepEqual(calls, [
+        { url: HISTORY_FEED_URL, cache: "default" },
+        { url: HISTORY_FEED_URL, cache: "reload" },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("fetchValidatedJson retries once with cache: reload on SyntaxError from corrupt cached JSON", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; cache: RequestCache | undefined }> = [];
+    globalThis.fetch = (async (input, init) => {
+      calls.push({ url: String(input), cache: init?.cache });
+      const text =
+        calls.length === 1
+          ? "{truncated-json"
+          : JSON.stringify({ schemaVersion: 3, rows: [{ date: "2026-12-13" }] });
+      return new Response(text, {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const result = await fetchValidatedJson(
+        HISTORY_FEED_URL,
+        isValidHistoryDocument,
+        "Malformed /data/history.json",
+      );
+      assert.equal(result.schemaVersion, 3);
+      assert.deepEqual(calls, [
+        { url: HISTORY_FEED_URL, cache: "default" },
+        { url: HISTORY_FEED_URL, cache: "reload" },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("fetchValidatedJson does not retry when initial cache is already reload", async () => {
+    const originalFetch = globalThis.fetch;
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      return new Response(JSON.stringify({ schemaVersion: 2, rows: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () =>
+          fetchValidatedJson(
+            HISTORY_FEED_URL,
+            isValidHistoryDocument,
+            "Malformed /data/history.json",
+            { cache: "reload" },
+          ),
+        /Malformed \/data\/history\.json/,
+      );
+      assert.equal(callCount, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("fetchValidatedJson throws errorMessage when both default and reload payloads fail validation", async () => {
+    const originalFetch = globalThis.fetch;
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      return new Response(JSON.stringify({ schemaVersion: 2, rows: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () =>
+          fetchValidatedJson(
+            HISTORY_FEED_URL,
+            isValidHistoryDocument,
+            "Malformed /data/history.json",
+          ),
+        /Malformed \/data\/history\.json/,
+      );
+      assert.equal(callCount, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("fetchValidatedJson propagates HTTP errors immediately without retrying", async () => {
+    const originalFetch = globalThis.fetch;
+    let callCount = 0;
+    globalThis.fetch = (async () => {
+      callCount += 1;
+      return new Response("Server Error", { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () =>
+          fetchValidatedJson(
+            HISTORY_FEED_URL,
+            isValidHistoryDocument,
+            "Malformed /data/history.json",
+          ),
+        /HTTP 500/,
+      );
+      assert.equal(callCount, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("format utilities handle staleness threshold (>30m), sub-dollar prices, and signed percentages", () => {
