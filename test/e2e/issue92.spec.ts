@@ -158,6 +158,7 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     // 2. Desktop (1440x900) on /insights/ (light -> dark)
     await page.goto("/insights/");
     await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(page.getByTestId("kpi-strip")).toBeVisible();
     await expectFullAxeClean(page);
 
     await page.getByTestId("theme-toggle").click();
@@ -178,6 +179,7 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     // 4. Mobile (390x844) on /insights/ (light -> dark)
     await page.goto("/insights/");
     await expect(page.getByTestId("insights-page")).toBeVisible();
+    await expect(page.getByTestId("kpi-strip")).toBeVisible();
     await expectFullAxeClean(page);
 
     await page.getByTestId("theme-toggle").click();
@@ -343,31 +345,39 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     await expect(page.getByTestId("signal-grid")).toContainText("Signal Breakdown");
 
     await page.getByTestId("spotlight-btn-linear-channel").click();
+    await expect(page.getByTestId("clear-spotlight-btn")).toBeVisible();
     await expect
-      .poll(async () => {
-        return page.evaluate(() => {
-          const headerBottom =
-            document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-          const targetTop =
-            document.getElementById("master-chart")?.getBoundingClientRect().top ??
-            -1;
-          return targetTop - (headerBottom - 2);
-        });
-      })
-      .toBeGreaterThanOrEqual(0);
+      .poll(
+        async () => {
+          return page.evaluate(() => {
+            const headerBottom =
+              document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+            const targetTop =
+              document.getElementById("master-chart")?.getBoundingClientRect().top ??
+              -1;
+            return targetTop >= headerBottom - 2 && targetTop <= headerBottom + 80;
+          });
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true);
+    await page.waitForTimeout(150);
 
     await page.getByTestId("spotlight-btn-btc-gold").click();
     await expect
-      .poll(async () => {
-        return page.evaluate(() => {
-          const headerBottom =
-            document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-          const targetTop =
-            document.getElementById("master-chart")?.getBoundingClientRect().top ??
-            -1;
-          return targetTop - (headerBottom - 2);
-        });
-      })
+      .poll(
+        async () => {
+          return page.evaluate(() => {
+            const headerBottom =
+              document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+            const targetTop =
+              document.getElementById("master-chart")?.getBoundingClientRect().top ??
+              -1;
+            return targetTop - (headerBottom - 2);
+          });
+        },
+        { timeout: 10_000 },
+      )
       .toBeGreaterThanOrEqual(0);
     await expect(page.getByTestId("clear-spotlight-btn")).toContainText(
       "BTC/Gold Sub-Panel",
