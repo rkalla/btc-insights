@@ -971,18 +971,41 @@ export function lookupHudSnapshot(
 /* Translucent Corridor Polygon Series (Log- & Linear-Safe)                   */
 /* -------------------------------------------------------------------------- */
 
-function downsampleBand(
+export function downsampleBand(
   triples: Array<[number, number, number]>,
   maxVertices = 420,
 ): Array<[number, number, number]> {
   if (triples.length <= maxVertices) return triples;
   const step = Math.ceil(triples.length / maxVertices);
-  const out: Array<[number, number, number]> = [];
+  const keep = new Uint8Array(triples.length);
+  keep[0] = 1;
+  keep[triples.length - 1] = 1;
   for (let i = 0; i < triples.length; i += step) {
-    out.push(triples[i]);
+    keep[i] = 1;
   }
-  const last = triples[triples.length - 1];
-  if (out[out.length - 1] !== last) out.push(last);
+  // Preserve sharp step discontinuities (e.g. 2x overnight halving jumps in
+  // Miner Electrical Floor) and steep shocks so the translucent band polygon
+  // hugs the un-downsampled boundary lines without diagonal bleed.
+  const JUMP_LOG_THRESHOLD = 0.04;
+  for (let i = 1; i < triples.length; i += 1) {
+    const [, prevLo, prevHi] = triples[i - 1]!;
+    const [, lo, hi] = triples[i]!;
+    if (
+      (prevLo > 0 &&
+        lo > 0 &&
+        Math.abs(Math.log(lo / prevLo)) >= JUMP_LOG_THRESHOLD) ||
+      (prevHi > 0 &&
+        hi > 0 &&
+        Math.abs(Math.log(hi / prevHi)) >= JUMP_LOG_THRESHOLD)
+    ) {
+      keep[i - 1] = 1;
+      keep[i] = 1;
+    }
+  }
+  const out: Array<[number, number, number]> = [];
+  for (let i = 0; i < triples.length; i += 1) {
+    if (keep[i]) out.push(triples[i]!);
+  }
   return out;
 }
 
@@ -1399,9 +1422,9 @@ export function buildMasterChartOption(
           "volCorridor-band",
           triples,
           colorFor("volCorridor"),
-          spotlightOverlay === "volCorridor"
+          activeSpotlight === "volCorridor"
             ? 0.28
-            : spotlightOverlay
+            : activeSpotlight
               ? 0.04
               : isDark
                 ? 0.16
@@ -1434,9 +1457,9 @@ export function buildMasterChartOption(
           "logLogPeaks-band",
           triples,
           colorFor("logLogPeaks"),
-          spotlightOverlay === "logLogPeaks"
+          activeSpotlight === "logLogPeaks"
             ? 0.18
-            : spotlightOverlay
+            : activeSpotlight
               ? 0.02
               : isDark
                 ? 0.07
@@ -1465,9 +1488,9 @@ export function buildMasterChartOption(
           "linearChannel-band",
           triples,
           colorFor("linearChannel"),
-          spotlightOverlay === "linearChannel"
+          activeSpotlight === "linearChannel"
             ? 0.2
-            : spotlightOverlay
+            : activeSpotlight
               ? 0.03
               : isDark
                 ? 0.09
@@ -1497,9 +1520,9 @@ export function buildMasterChartOption(
           "deepCapitulation-band",
           triples,
           colorFor("deepCapitulation"),
-          spotlightOverlay === "deepCapitulation"
+          activeSpotlight === "deepCapitulation"
             ? 0.28
-            : spotlightOverlay
+            : activeSpotlight
               ? 0.03
               : isDark
                 ? 0.14
@@ -1581,9 +1604,9 @@ export function buildMasterChartOption(
           "minerFloor-band",
           triples,
           colorFor("minerFloor"),
-          spotlightOverlay === "minerFloor"
+          activeSpotlight === "minerFloor"
             ? 0.26
-            : spotlightOverlay
+            : activeSpotlight
               ? 0.03
               : isDark
                 ? 0.14

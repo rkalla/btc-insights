@@ -1869,5 +1869,11 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(mf.asOfDate, "2026-12-12");
     assert.equal(mf.modelValue, elecFloor);
     assert.ok(mf.ratio !== undefined && mf.ratio !== null && Math.abs(mf.ratio - liveSpot / elecFloor) < 0.002);
+
+    // v7 snapshot missing latestMinerFloor is rejected so live worker rebuilds it cleanly
+    const brokenSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    delete brokenSnap.latestMinerFloor;
+    assert.equal(isValidDailySnapshot(brokenSnap), false);
+    assert.equal(isValidDailySnapshot(built.snapshot), true);
   });
 });

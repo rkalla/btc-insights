@@ -491,6 +491,27 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
     delete (missingColumn.columns as Record<string, unknown>).price;
     assert.equal(isValidHistoryDocument(missingColumn), false);
     assert.equal(isValidModelsDocument({ schemaVersion: 2 }), false);
+    assert.equal(
+      isValidModelsDocument({
+        schemaVersion: 3,
+        projections2027To2040: [],
+        cowenRoadmap: [],
+      }),
+      false,
+    );
+    assert.equal(
+      isValidModelsDocument({
+        schemaVersion: 3,
+        projections2027To2040: [],
+        cowenRoadmap: [],
+        minerFloor: {
+          assumptions: {},
+          latest: {},
+          floorStats: {},
+        },
+      }),
+      true,
+    );
     assert.equal(isValidLiveDocument({ schemaVersion: 2 }), false);
     assert.equal(HISTORY_FEED_URL, `/data/history.json?v=${MARKET_FEED_SCHEMA_VERSION}`);
     assert.equal(MODELS_FEED_URL, `/data/models.json?v=${MARKET_FEED_SCHEMA_VERSION}`);

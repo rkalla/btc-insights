@@ -450,6 +450,50 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       shiftedHtml.includes(`Trough band $${expectedTroughRounded}`),
       `Expected SignalGrid to render live trough band $${expectedTroughRounded}`,
     );
+
+    // Miner Electrical Floor uses asymmetric floor-only color semantics (never rose/red above 1.25x)
+    const elecFloor = models.minerFloor.latest.minerElecFloor ?? 50_000;
+    const midBandLive: LiveDocument = {
+      ...live,
+      spot: { ...live.spot, priceUsd: elecFloor * 1.45 },
+      overlays: live.overlays.map((o) =>
+        o.id === "miner-floor" ? { ...o, modelValue: elecFloor, ratio: 1.45 } : o,
+      ),
+    };
+    const midBandHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={midBandLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    const midGapMatch = midBandHtml.match(
+      /style="color:([^"]+)"[^>]*data-testid="signal-gap-miner-floor"/,
+    );
+    assert.ok(midGapMatch, "Expected signal-gap-miner-floor style");
+    assert.equal(midGapMatch[1], "var(--tone-amber)");
+
+    const highRatioLive: LiveDocument = {
+      ...live,
+      spot: { ...live.spot, priceUsd: elecFloor * 2.1 },
+      overlays: live.overlays.map((o) =>
+        o.id === "miner-floor" ? { ...o, modelValue: elecFloor, ratio: 2.1 } : o,
+      ),
+    };
+    const highRatioHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={highRatioLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    const highGapMatch = highRatioHtml.match(
+      /style="color:([^"]+)"[^>]*data-testid="signal-gap-miner-floor"/,
+    );
+    assert.ok(highGapMatch);
+    assert.equal(highGapMatch[1], "var(--text-secondary)");
   });
 
   test("VolatilityLab roadmap & explorer render all 3 decay curves, Cycles 5-7 numbering, and troughMultiplier static floor", () => {

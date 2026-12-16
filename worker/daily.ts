@@ -133,7 +133,7 @@ export interface DailySnapshotState {
   btcGoldPrevClose: BtcGoldPrevClose | null;
   btcGoldPriorLastCross: BtcGoldCrossAnchor | null;
   btcGoldPriorPrevClose: BtcGoldPrevClose | null;
-  latestMinerFloor?: {
+  latestMinerFloor: {
     asOfDate: ISODate;
     elecFloor: number | null;
     prodCost: number | null;

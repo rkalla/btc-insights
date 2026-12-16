@@ -22,6 +22,7 @@ import { MasterChart } from "../web/components/MasterChart.tsx";
 import { OverlayControls } from "../web/components/OverlayControls.tsx";
 import {
   buildMasterChartOption,
+  downsampleBand,
   getDateForXValue,
   lookupHudSnapshot,
   prepareChartDataset,
@@ -497,6 +498,33 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
         assert.ok(series.some((s) => s.id === "sub-btc-gold-gold-leg"));
       }
     }
+
+    // Hovering an INACTIVE overlay pill must NOT dim active minerFloor-band opacity
+    const bearPrefs = applyPreset(DEFAULT_PREFS, "bear-floor-hunter");
+    const bearDefaultOpt = buildMasterChartOption(dataset, bearPrefs, null);
+    const bearInactiveHoverOpt = buildMasterChartOption(dataset, bearPrefs, "powerLaw");
+    const getBandOpacity = (opt: ReturnType<typeof buildMasterChartOption>) => {
+      const s = (opt.series as Array<{ id?: string; renderItem?: (p: unknown, a: unknown) => { style?: { opacity?: number } } | null }>)
+        .find((item) => item.id === "minerFloor-band");
+      assert.ok(s?.renderItem);
+      const rendered = s.renderItem(
+        { coordSys: { x: 0, y: 0, width: 800, height: 400 } },
+        { coord: ([x, y]: [number, number]) => [x, y] },
+      );
+      return rendered?.style?.opacity;
+    };
+    assert.equal(getBandOpacity(bearInactiveHoverOpt), getBandOpacity(bearDefaultOpt));
+    assert.ok((getBandOpacity(bearInactiveHoverOpt) ?? 0) >= 0.12);
+
+    // downsampleBand preserves sharp halving step-jumps (both pre-jump and post-jump vertices)
+    const triples: Array<[number, number, number]> = [];
+    for (let i = 0; i < 1000; i += 1) {
+      const lo = i < 503 ? 26_000 : 52_000;
+      triples.push([i, lo, lo / 0.6]);
+    }
+    const sampled = downsampleBand(triples, 200);
+    assert.ok(sampled.some(([x, lo]) => x === 502 && lo === 26_000));
+    assert.ok(sampled.some(([x, lo]) => x === 503 && lo === 52_000));
   });
 
   test("lookupHudSnapshot reads out accurate historical, future (2035), and log-block-height points", () => {

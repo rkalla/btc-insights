@@ -351,40 +351,45 @@ function CrosshairHud({
           {visibleModels.map((m) => (
             <div
               key={m.key}
-              className="font-mono-tabular inline-flex items-center gap-1.5 text-[11px]"
+              className="font-mono-tabular inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]"
             >
               <span
-                className="inline-block h-2 w-2 rounded-full"
+                className="inline-block h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: m.color }}
                 aria-hidden="true"
               />
               {m.key === "minerFloor" && m.primaryValue !== null ? (
                 <>
-                  <span style={{ color: "var(--text-muted)" }}>{m.label}:</span>
-                  <span
-                    className="font-medium"
-                    style={{ color: "var(--text-primary)" }}
-                    data-testid="hud-miner-floor"
-                  >
-                    {formatUsd(m.primaryValue)}
-                  </span>
-                  {m.ratioValue !== undefined && m.ratioValue !== null ? (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span style={{ color: "var(--text-muted)" }}>{m.label}:</span>
                     <span
-                      className="text-[11px] font-medium"
-                      style={{
-                        color:
-                          m.ratioValue <= 1.25
-                            ? "var(--tone-emerald)"
-                            : m.ratioValue <= 1.67
-                              ? "var(--tone-amber)"
-                              : "var(--text-secondary)",
-                      }}
+                      className="font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                      data-testid="hud-miner-floor"
                     >
-                      ({m.ratioValue.toFixed(2)}×)
+                      {formatUsd(m.primaryValue)}
                     </span>
-                  ) : null}
+                    {m.ratioValue !== undefined && m.ratioValue !== null ? (
+                      <span
+                        className="text-[11px] font-medium"
+                        style={{
+                          color:
+                            m.ratioValue <= 1.25
+                              ? "var(--tone-emerald)"
+                              : m.ratioValue <= 1.67
+                                ? "var(--tone-amber)"
+                                : "var(--text-secondary)",
+                        }}
+                      >
+                        ({m.ratioValue.toFixed(2)}×)
+                      </span>
+                    ) : null}
+                  </span>
                   {m.secondaryValue !== undefined && m.secondaryValue !== null ? (
-                    <span style={{ color: "var(--text-dim)" }}>
+                    <span
+                      className="whitespace-nowrap"
+                      style={{ color: "var(--text-dim)" }}
+                    >
                       · {m.secondaryLabel ?? "All-In Prod"}: {formatUsd(m.secondaryValue)}
                     </span>
                   ) : null}
