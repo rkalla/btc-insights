@@ -143,7 +143,7 @@ export interface DailySnapshotState {
     hashRateEh: number | null;
     fleetEfficiencyJPerTh: number | null;
   };
-  puellTail365IssuanceUsd: number[];
+  puellTail365IssuanceUsd: (number | null)[];
   cycleAthDate: ISODate;
   cycleAthPrice: number;
 }

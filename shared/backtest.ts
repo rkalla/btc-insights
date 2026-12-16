@@ -1082,18 +1082,28 @@ function computePuellBreachStats(
   puellSeries: PuellMultipleSeriesResult,
   thresholdRatio: number,
 ): MinerFloorBreachStats {
-  const domainPredicate = (_row: HistoryDailyRow, index: number): boolean => {
-    const val = puellSeries.points[index]?.puellMultiple;
-    return val !== null && val !== undefined && Number.isFinite(val) && val > 0;
+  let byDate: Map<ISODate, number | null> | null = null;
+  const resolvePuellAt = (row: HistoryDailyRow, index: number): number | null => {
+    if (byDate === null) {
+      const aligned = puellSeries.points[index];
+      if (aligned && aligned.date === row.date) {
+        return aligned.puellMultiple;
+      }
+      byDate = new Map();
+      for (const p of puellSeries.points) {
+        byDate.set(p.date, p.puellMultiple);
+      }
+    }
+    return byDate.get(row.date) ?? null;
   };
-  const regimePredicate = (_row: HistoryDailyRow, index: number): boolean => {
-    const val = puellSeries.points[index]?.puellMultiple;
-    return (
-      val !== null &&
-      val !== undefined &&
-      Number.isFinite(val) &&
-      val < thresholdRatio
-    );
+
+  const domainPredicate = (row: HistoryDailyRow, index: number): boolean => {
+    const val = resolvePuellAt(row, index);
+    return val !== null && Number.isFinite(val) && val > 0;
+  };
+  const regimePredicate = (row: HistoryDailyRow, index: number): boolean => {
+    const val = resolvePuellAt(row, index);
+    return val !== null && Number.isFinite(val) && val < thresholdRatio;
   };
 
   const breachIndices: number[] = [];
@@ -1149,8 +1159,12 @@ export function computeMinerFloorSummary(
         blockHeight: r.blockHeight,
       })),
     );
-  const latestPuell = resolvedPuellSeries.latest;
   const latestRow = rows[rows.length - 1];
+  const latestPuell =
+    latestRow && resolvedPuellSeries.latest?.date !== latestRow.date
+      ? (resolvedPuellSeries.points.find((p) => p.date === latestRow.date) ??
+        resolvedPuellSeries.latest)
+      : resolvedPuellSeries.latest;
   const asOfDate: ISODate = latestPoint?.date ?? latestRow?.date ?? MINER_ASIC_ERA_START_DATE;
 
   const roundNullable = (val: number | null | undefined, dec: number): number | null =>

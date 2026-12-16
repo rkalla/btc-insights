@@ -499,6 +499,7 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
       }),
       false,
     );
+    // Pre-#123 models.json missing puellStats is rejected so fetchValidatedJson retries with cache: "reload"
     assert.equal(
       isValidModelsDocument({
         schemaVersion: 3,
@@ -508,6 +509,23 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
           assumptions: {},
           latest: {},
           floorStats: {},
+        },
+      }),
+      false,
+    );
+    assert.equal(
+      isValidModelsDocument({
+        schemaVersion: 3,
+        projections2027To2040: [],
+        cowenRoadmap: [],
+        minerFloor: {
+          assumptions: {},
+          latest: {},
+          floorStats: {},
+          puellStats: {
+            smaWindowDays: 365,
+            below050x: {},
+          },
         },
       }),
       true,

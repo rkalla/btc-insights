@@ -542,6 +542,73 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
       elevatedPuellHtml.includes('style="color:var(--text-primary)">1.85×'),
       "Expected >0.75x Puell Multiple to stay neutral (never rose/red)",
     );
+
+    // Graceful fallback when paired with a legacy pre-#123 models.minerFloor (missing puellStats & latest Puell)
+    const legacyModels = structuredClone(models) as unknown as Record<string, unknown>;
+    const legacyMf = structuredClone(models.minerFloor) as unknown as Record<string, unknown>;
+    delete legacyMf.puellStats;
+    const legacyLatest = { ...(models.minerFloor.latest as unknown as Record<string, unknown>) };
+    delete legacyLatest.puellMultiple;
+    delete legacyLatest.puell50Price;
+    legacyMf.latest = legacyLatest;
+    legacyModels.minerFloor = legacyMf;
+
+    const legacyLiveNoPuell: LiveDocument = {
+      ...live,
+      overlays: live.overlays.map((o) => {
+        if (o.id !== "miner-floor") return o;
+        const copy = { ...o };
+        delete copy.puellMultiple;
+        delete copy.puell50Price;
+        return copy;
+      }),
+    };
+    const legacyOldPairHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={legacyModels as unknown as ModelsDocument}
+        live={legacyLiveNoPuell}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    assert.ok(legacyOldPairHtml.includes('data-testid="miner-floor-puell-row"'));
+    assert.ok(legacyOldPairHtml.includes('style="color:var(--text-muted)">—</span>'));
+    assert.equal(legacyOldPairHtml.includes("0.50× line"), false);
+    assert.equal(legacyOldPairHtml.includes("&lt;0.50×:"), false);
+
+    // Legacy pre-#123 models paired with new live.json still renders live Puell cleanly
+    const legacyNewLiveHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={legacyModels as unknown as ModelsDocument}
+        live={stressPuellLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    assert.ok(legacyNewLiveHtml.includes("0.42×"));
+    assert.ok(legacyNewLiveHtml.includes("0.50× line $38,500"));
+    assert.equal(legacyNewLiveHtml.includes("&lt;0.50×:"), false);
+
+    // Non-finite or non-positive live Puell values fall back cleanly instead of rendering NaN× or negative numbers
+    const corruptPuellLive: LiveDocument = {
+      ...live,
+      overlays: live.overlays.map((o) =>
+        o.id === "miner-floor"
+          ? { ...o, puellMultiple: Number.NaN, puell50Price: -100 }
+          : o,
+      ),
+    };
+    const corruptPuellHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={legacyModels as unknown as ModelsDocument}
+        live={corruptPuellLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    assert.equal(corruptPuellHtml.includes("NaN"), false);
+    assert.equal(corruptPuellHtml.includes("-$100"), false);
+    assert.ok(corruptPuellHtml.includes('style="color:var(--text-muted)">—</span>'));
   });
 
   test("VolatilityLab roadmap & explorer render all 3 decay curves, Cycles 5-7 numbering, and troughMultiplier static floor", () => {
