@@ -15,6 +15,7 @@ import {
   evaluateFleetEfficiencyJPerTh,
   scoreLivePuellMultiple,
 } from "../shared/models/miner-cost.ts";
+import { computeMinerFloorSummary } from "../shared/backtest.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 
@@ -485,5 +486,86 @@ describe("shared/models/miner-cost.ts — Strictly Causal Nominal Puell Multiple
     });
     assert.equal(corruptedTail.puellMultiple, null);
     assert.equal(corruptedTail.puell50Price, null);
+  });
+
+  test("tail365IssuanceUsd preserves positional null slots for exact parity on interior gaps and invalid latest rows", () => {
+    const mkRows = (n: number) =>
+      Array.from({ length: n }, (_, i) => {
+        const d = new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10);
+        return { date: d, priceUsd: 50_000, blockHeight: 850_000 };
+      });
+
+    // Case 1: Interior invalid row (day 300) must NOT be silently compacted out of tail365IssuanceUsd
+    const rowsWithGap = mkRows(365);
+    rowsWithGap[300]!.priceUsd = 0;
+    const gapSeries = computePuellMultipleSeries(rowsWithGap);
+    assert.equal(gapSeries.tail365IssuanceUsd.length, 365);
+    assert.equal(gapSeries.tail365IssuanceUsd[300], null);
+    assert.equal(gapSeries.latest!.puellMultiple, null);
+
+    // On next day (day 365), day 300 is still inside [1..365] so both daily & live must return null
+    const nextDayRow = { date: "2025-01-01", priceUsd: 50_000, blockHeight: 850_000 };
+    const dailyNext = computePuellMultipleSeries([...rowsWithGap, nextDayRow]);
+    const liveNext = scoreLivePuellMultiple(
+      nextDayRow.priceUsd,
+      nextDayRow.blockHeight,
+      gapSeries.tail365IssuanceUsd,
+      { replaceLast: false },
+    );
+    assert.equal(dailyNext.latest!.puellMultiple, null);
+    assert.equal(liveNext.puellMultiple, null);
+    assert.equal(liveNext.puell50Price, null);
+
+    // Case 2: Invalid latest daily row (day 364) replaced by valid same-day live spot must recover exact 1.0x
+    const rowsInvalidLatest = mkRows(365);
+    rowsInvalidLatest[364]!.priceUsd = 0;
+    const invalidLatestSeries = computePuellMultipleSeries(rowsInvalidLatest);
+    assert.equal(invalidLatestSeries.tail365IssuanceUsd.length, 365);
+    assert.equal(invalidLatestSeries.tail365IssuanceUsd[364], null);
+
+    const fixedSameDayDaily = computePuellMultipleSeries(mkRows(365));
+    const liveSameDayRecovered = scoreLivePuellMultiple(
+      50_000,
+      850_000,
+      invalidLatestSeries.tail365IssuanceUsd,
+      { replaceLast: true },
+    );
+    assert.strictEqual(
+      liveSameDayRecovered.puellMultiple,
+      fixedSameDayDaily.latest!.puellMultiple,
+    );
+    assert.strictEqual(
+      liveSameDayRecovered.puell50Price,
+      fixedSameDayDaily.latest!.puell50Price,
+    );
+  });
+
+  test("computeMinerFloorSummary aligns puellSeries by date when given a sliced HistoryDailyRow subset", () => {
+    const { btc, gold, macro, funding } = loadSeedDataset();
+    const built = buildDailyArtifacts(btc, gold, macro, funding, "2026-12-13T00:00:00.000Z");
+    const fullMiner = computeMinerCostSeries(btc);
+    const fullPuell = computePuellMultipleSeries(btc);
+
+    // Slice to 2015-01-01..2023-01-01 (excludes 2011 episode and later years, misaligned indices vs fullPuell)
+    const sliceStart = built.history.rows.findIndex((r) => r.date === "2015-01-01");
+    const sliceEnd = built.history.rows.findIndex((r) => r.date === "2023-01-01");
+    assert.ok(sliceStart > 1000 && sliceEnd > sliceStart);
+    const slicedRows = built.history.rows.slice(sliceStart, sliceEnd + 1);
+
+    const summary = computeMinerFloorSummary(slicedRows, fullMiner, fullPuell);
+    const expectedDays = fullPuell.points
+      .slice(sliceStart, sliceEnd + 1)
+      .filter((p) => p.puellMultiple !== null && p.puellMultiple < PUELL_STRESS_THRESHOLD)
+      .length;
+    assert.equal(summary.puellStats.below050x.totalDays, expectedDays);
+    // Excludes the 19-day 2011 episode (123 - 19 = 104 days across 2015, 2018-19, 2020-05-11, 2022)
+    assert.equal(summary.puellStats.below050x.totalDays, 104);
+    assert.equal(summary.puellStats.below050x.totalEpisodes, 4);
+    // Latest Puell in summary matches slicedRows' last date (2023-01-01), NOT 2026-12-12
+    const expected2023 = fullPuell.points[sliceEnd]!;
+    assert.ok(
+      summary.latest.puellMultiple !== null &&
+        Math.abs(summary.latest.puellMultiple - expected2023.puellMultiple!) < 1e-3,
+    );
   });
 });

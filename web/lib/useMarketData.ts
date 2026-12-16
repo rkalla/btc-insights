@@ -62,7 +62,11 @@ export function isValidModelsDocument(doc: unknown): doc is ModelsDocument {
         mf.latest &&
         typeof mf.latest === "object" &&
         mf.floorStats &&
-        typeof mf.floorStats === "object",
+        typeof mf.floorStats === "object" &&
+        mf.puellStats &&
+        typeof mf.puellStats === "object" &&
+        mf.puellStats.below050x &&
+        typeof mf.puellStats.below050x === "object",
     )
   );
 }

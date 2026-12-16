@@ -605,6 +605,7 @@ export function isValidDailySnapshot(
   if (
     !isFiniteNumberArray(s.puellTail365IssuanceUsd, {
       positiveOnly: true,
+      allowNull: true,
       nonEmpty: true,
     })
   ) {

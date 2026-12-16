@@ -686,14 +686,24 @@ function OverlayContextStrip({
         </div>
       ) : modelId === "miner-floor" ? (
         (() => {
-          const puellMultiple =
-            overlayReading?.puellMultiple ??
-            models.minerFloor?.latest.puellMultiple ??
-            null;
-          const puell50Price =
-            overlayReading?.puell50Price ??
-            models.minerFloor?.latest.puell50Price ??
-            null;
+          const pickPositiveFinite = (
+            ...vals: (number | null | undefined)[]
+          ): number | null => {
+            for (const v of vals) {
+              if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+                return v;
+              }
+            }
+            return null;
+          };
+          const puellMultiple = pickPositiveFinite(
+            overlayReading?.puellMultiple,
+            models.minerFloor?.latest?.puellMultiple,
+          );
+          const puell50Price = pickPositiveFinite(
+            overlayReading?.puell50Price,
+            models.minerFloor?.latest?.puell50Price,
+          );
           const puellBelow050 = models.minerFloor?.puellStats?.below050x ?? null;
           const puellColor =
             puellMultiple === null

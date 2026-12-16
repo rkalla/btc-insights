@@ -335,7 +335,7 @@ export interface PuellMultiplePoint {
 export interface PuellMultipleSeriesResult {
   points: PuellMultiplePoint[];
   latest: PuellMultiplePoint | null;
-  tail365IssuanceUsd: number[];
+  tail365IssuanceUsd: (number | null)[];
 }
 
 export interface LivePuellMultipleResult {
@@ -435,12 +435,9 @@ export function computePuellMultipleSeries(
   }
 
   const tailStart = Math.max(0, n - windowDays);
-  const tail365IssuanceUsd: number[] = [];
+  const tail365IssuanceUsd: (number | null)[] = new Array(n - tailStart);
   for (let i = tailStart; i < n; i += 1) {
-    const v = dailyIssuanceUsdVals[i]!;
-    if (v !== null && Number.isFinite(v) && v > 0) {
-      tail365IssuanceUsd.push(v);
-    }
+    tail365IssuanceUsd[i - tailStart] = dailyIssuanceUsdVals[i]!;
   }
 
   return {
@@ -458,7 +455,7 @@ export function computePuellMultipleSeries(
 export function scoreLivePuellMultiple(
   liveSpotUsd: number,
   liveBlockHeight: number,
-  tailIssuanceUsd: readonly number[],
+  tailIssuanceUsd: readonly (number | null)[],
   options: {
     replaceLast?: boolean;
     smaWindowDays?: number;

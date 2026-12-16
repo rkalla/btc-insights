@@ -9,7 +9,10 @@ import {
 } from "../../shared/models/log-log-peaks.ts";
 import { computeFundingSeries } from "../../shared/models/funding.ts";
 import { computeMacroLiquiditySeries } from "../../shared/models/macro-liquidity.ts";
-import { computeMinerCostSeries } from "../../shared/models/miner-cost.ts";
+import {
+  computeMinerCostSeries,
+  computePuellMultipleSeries,
+} from "../../shared/models/miner-cost.ts";
 import { computeMvrvSeries } from "../../shared/models/onchain.ts";
 import { computePowerLawSeries } from "../../shared/models/power-law.ts";
 import { computeTechnicalSeries } from "../../shared/models/technical.ts";
@@ -32,6 +35,7 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
   const fullFunding = computeFundingSeries(funding);
   const fullBtcGold = computeBtcGoldSeries(btc, gold);
   const fullMinerCost = computeMinerCostSeries(btc);
+  const fullPuell = computePuellMultipleSeries(btc);
   const fullDaily = buildDailyArtifacts(
     btc,
     gold,
@@ -203,6 +207,11 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
         computeMinerCostSeries(prefixBtc).points[t],
         fullMinerCost.points[t],
         `miner-cost prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
+        computePuellMultipleSeries(prefixBtc).points[t],
+        fullPuell.points[t],
+        `puell-multiple prefix mismatch on ${date}`,
       );
 
       const prefixDaily = buildDailyArtifacts(
@@ -446,6 +455,19 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
           `${id} live modelValue mismatch on ${date}`,
         );
       }
+
+      const initMinerOv = daily.initialLive.overlays.find((o) => o.id === "miner-floor")!;
+      const liveMinerOv = live.overlays.find((o) => o.id === "miner-floor")!;
+      assert.strictEqual(
+        liveMinerOv.puellMultiple,
+        initMinerOv.puellMultiple,
+        `miner-floor live puellMultiple mismatch on ${date}`,
+      );
+      assert.strictEqual(
+        liveMinerOv.puell50Price,
+        initMinerOv.puell50Price,
+        `miner-floor live puell50Price mismatch on ${date}`,
+      );
 
       // Chart HUD hydration must also respect warming-up (null) state without emitting bogus $1.00 curves
       if (date === "2011-12-01" || date === "2021-11-08") {

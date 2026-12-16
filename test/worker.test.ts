@@ -1912,6 +1912,21 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     const missingPuellSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
     delete missingPuellSnap.puellTail365IssuanceUsd;
     assert.equal(isValidDailySnapshot(missingPuellSnap), false);
+    const zeroPuellSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    zeroPuellSnap.puellTail365IssuanceUsd = [0];
+    assert.equal(isValidDailySnapshot(zeroPuellSnap), false);
+    const negPuellSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    negPuellSnap.puellTail365IssuanceUsd = [-10];
+    assert.equal(isValidDailySnapshot(negPuellSnap), false);
+    const emptyPuellSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    emptyPuellSnap.puellTail365IssuanceUsd = [];
+    assert.equal(isValidDailySnapshot(emptyPuellSnap), false);
+    const positionalNullSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    positionalNullSnap.puellTail365IssuanceUsd = [
+      ...built.snapshot.puellTail365IssuanceUsd.slice(0, -1),
+      null,
+    ];
+    assert.equal(isValidDailySnapshot(positionalNullSnap), true);
     assert.equal(isValidDailySnapshot(built.snapshot), true);
   });
 });
