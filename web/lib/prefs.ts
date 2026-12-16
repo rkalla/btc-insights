@@ -46,6 +46,7 @@ export const OVERLAY_KEYS = [
   "realizedPrice",
   "deepCapitulation",
   "sma200w",
+  "minerFloor",
   "sma200d",
   "linearChannel",
   "semiLogCagr",
@@ -120,6 +121,16 @@ export const OVERLAY_SPECS: readonly OverlaySpec[] = [
     colorLight: "#a16207",
     category: "floor",
     description: "1,400-day simple moving average macro support",
+  },
+  {
+    key: "minerFloor",
+    label: "Miner Electrical Floor & All-In Cost",
+    shortLabel: "Miner Floor",
+    colorDark: "#06b6d4",
+    colorLight: "#0e7490",
+    category: "floor",
+    description:
+      "Causal non-circular miner electrical floor ($0.05/kWh, 1.10 PUE) & all-in production cost band (÷0.60)",
   },
   {
     key: "sma200d",
@@ -230,7 +241,7 @@ export const CHART_PRESETS: readonly ChartPresetSpec[] = [
     label: "Bear Floor Hunter",
     shortLabel: "Bear Floor",
     description:
-      "Cycle Lows Power Law + Realized Price + 200W SMA + 0.75× Deep Capitulation band (2014–2027)",
+      "Cycle Lows Power Law + Realized Price + 200W SMA + 0.75× Deep Capitulation + Miner Electrical Floor (2014–2027)",
     yAxis: "log",
     xAxis: "time",
     dateFrom: "2014-01-01",
@@ -244,6 +255,7 @@ export const CHART_PRESETS: readonly ChartPresetSpec[] = [
       "realizedPrice",
       "deepCapitulation",
       "sma200w",
+      "minerFloor",
     ]),
   },
   {
@@ -592,6 +604,14 @@ export function sanitizePrefs(
       if (typeof rawOverlays[key] === "boolean") {
         visibleOverlays[key] = rawOverlays[key] as boolean;
       }
+    }
+    // Clean migration for saved Bear Floor Hunter prefs persisted before minerFloor existed
+    if (
+      obj.preset === "bear-floor-hunter" &&
+      !Object.prototype.hasOwnProperty.call(rawOverlays, "minerFloor")
+    ) {
+      visibleOverlays.minerFloor =
+        CHART_PRESET_MAP["bear-floor-hunter"].visibleOverlays.minerFloor;
     }
   }
 

@@ -29,12 +29,15 @@ export const HISTORY_COLUMN_KEYS: readonly (keyof HistoryColumns)[] = [
   "logLogTrough",
   "linearCeiling",
   "linearFloor",
+  "minerElecFloor",
+  "minerProdCost",
   "powerLawPct",
   "cycleLowsPct",
   "logLogPeaksPct",
   "sma200wRatio",
   "mayerMultiple",
   "btcGoldZ4y",
+  "minerElecRatio",
   "scorePowerLaw",
   "scoreOnchainMvrv",
   "scoreTechnicalSma",
@@ -76,12 +79,15 @@ export function encodeHistoryDocument(
   const logLogTrough = new Array<number | null>(n);
   const linearCeiling = new Array<number | null>(n);
   const linearFloor = new Array<number | null>(n);
+  const minerElecFloor = new Array<number | null>(n);
+  const minerProdCost = new Array<number | null>(n);
   const powerLawPct = new Array<number>(n);
   const cycleLowsPct = new Array<number | null>(n);
   const logLogPeaksPct = new Array<number | null>(n);
   const sma200wRatio = new Array<number | null>(n);
   const mayerMultiple = new Array<number | null>(n);
   const btcGoldZ4y = new Array<number | null>(n);
+  const minerElecRatio = new Array<number | null>(n);
   const scorePowerLaw = new Array<number>(n);
   const scoreOnchainMvrv = new Array<number | null>(n);
   const scoreTechnicalSma = new Array<number | null>(n);
@@ -116,6 +122,8 @@ export function encodeHistoryDocument(
     logLogTrough[i] = r.models.logLogTrough;
     linearCeiling[i] = r.models.linearCeiling;
     linearFloor[i] = r.models.linearFloor;
+    minerElecFloor[i] = r.models.minerElecFloor;
+    minerProdCost[i] = r.models.minerProdCost;
 
     powerLawPct[i] = r.gaps.powerLawPct;
     cycleLowsPct[i] = r.gaps.cycleLowsPct;
@@ -123,6 +131,7 @@ export function encodeHistoryDocument(
     sma200wRatio[i] = r.gaps.sma200wRatio;
     mayerMultiple[i] = r.gaps.mayerMultiple;
     btcGoldZ4y[i] = r.gaps.btcGoldZ4y;
+    minerElecRatio[i] = r.gaps.minerElecRatio;
 
     scorePowerLaw[i] = r.signalScores["power-law"];
     scoreOnchainMvrv[i] = r.signalScores["onchain-mvrv"];
@@ -165,12 +174,15 @@ export function encodeHistoryDocument(
       logLogTrough,
       linearCeiling,
       linearFloor,
+      minerElecFloor,
+      minerProdCost,
       powerLawPct,
       cycleLowsPct,
       logLogPeaksPct,
       sma200wRatio,
       mayerMultiple,
       btcGoldZ4y,
+      minerElecRatio,
       scorePowerLaw,
       scoreOnchainMvrv,
       scoreTechnicalSma,
@@ -266,6 +278,8 @@ export function decodeHistoryDocument(doc: unknown): HistoryDocument | null {
           logLogTrough: c.logLogTrough[i]!,
           linearCeiling: c.linearCeiling[i]!,
           linearFloor: c.linearFloor[i]!,
+          minerElecFloor: c.minerElecFloor[i]!,
+          minerProdCost: c.minerProdCost[i]!,
         },
         gaps: {
           powerLawPct: c.powerLawPct[i]!,
@@ -275,6 +289,7 @@ export function decodeHistoryDocument(doc: unknown): HistoryDocument | null {
           mayerMultiple: c.mayerMultiple[i]!,
           btcGoldZ4y: z4y,
           btcGoldZ52w: z4y,
+          minerElecRatio: c.minerElecRatio[i]!,
         },
         signalScores: {
           "power-law": c.scorePowerLaw[i]!,

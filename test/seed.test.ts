@@ -80,6 +80,19 @@ describe("2010-2026 BTC & Gold seed dataset", () => {
         Number.isInteger(row.blkCnt) && row.blkCnt >= 0,
         `Invalid blkCnt on ${row.date}`,
       );
+      if (row.date >= "2014-01-01") {
+        assert.ok(
+          typeof row.hashRate === "number" &&
+            Number.isFinite(row.hashRate) &&
+            row.hashRate > 0,
+          `Expected positive Coin Metrics HashRate on ${row.date}, got ${row.hashRate}`,
+        );
+      } else if (row.hashRate !== undefined && row.hashRate !== null) {
+        assert.ok(
+          Number.isFinite(row.hashRate) && row.hashRate > 0,
+          `Invalid pre-2014 hashRate on ${row.date}`,
+        );
+      }
 
       if (row.mvrv !== null) {
         assert.ok(

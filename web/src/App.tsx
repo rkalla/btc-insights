@@ -232,6 +232,7 @@ export function App() {
           "cycle-lows": "cycleLows",
           "log-log-peaks": "logLogPeaks",
           "btc-gold": null,
+          "miner-floor": "minerFloor",
           "cycle-phase": "cowenMilestones",
           "linear-channel": "linearChannel",
           "vol-corridor": "volCorridor",
@@ -268,6 +269,9 @@ export function App() {
             break;
           case "btc-gold":
             patch.subPanel = "btc-gold";
+            break;
+          case "miner-floor":
+            nextOverlays.minerFloor = true;
             break;
           case "cycle-phase":
             nextOverlays.cowenMilestones = true;

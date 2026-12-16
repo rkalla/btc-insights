@@ -67,6 +67,7 @@ export interface CoinMetricsDailyBar {
   mvrv: number | null;
   realizedPrice: number | null;
   blkCnt: number;
+  hashRate?: number | null;
 }
 
 const DEFAULT_TIMEOUT_MS = 12_000;
@@ -829,7 +830,7 @@ export async function fetchCoinMetricsDailySince(
 
   const params = new URLSearchParams({
     assets: "btc",
-    metrics: "PriceUSD,CapMVRVCur,BlkCnt",
+    metrics: "PriceUSD,CapMVRVCur,BlkCnt,HashRate",
     start_time: startDate,
     page_size: "10000",
   });
@@ -885,6 +886,8 @@ export async function fetchCoinMetricsDailySince(
       continue;
     }
     const blkCnt = Math.round(parsedBlkCnt);
+    const rawHashRate = parseStrictFiniteNumber(row.HashRate);
+    const hashRate = rawHashRate !== null && rawHashRate > 0 ? rawHashRate : null;
 
     out.push({
       date,
@@ -892,6 +895,7 @@ export async function fetchCoinMetricsDailySince(
       mvrv,
       realizedPrice,
       blkCnt,
+      hashRate,
     });
   }
 

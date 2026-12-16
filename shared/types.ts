@@ -23,12 +23,13 @@ export type SignalId =
   | "derivatives-funding";
 
 /**
- * 6 Non-voting context, structural & forward-projection overlays (0% composite weight).
+ * 7 Non-voting context, structural & forward-projection overlays (0% composite weight).
  */
 export type OverlayId =
   | "cycle-lows"
   | "log-log-peaks"
   | "btc-gold"
+  | "miner-floor"
   | "cycle-phase"
   | "linear-channel"
   | "vol-corridor";
@@ -154,6 +155,7 @@ export interface BtcDailySeedRow {
   realizedPrice: number | null;
   blkCnt: number;
   blockHeight: number;
+  hashRate?: number | null;
 }
 
 export interface GoldDailySeedRow {
@@ -193,6 +195,8 @@ export interface DailyModelValues {
   logLogTrough: number | null;
   linearCeiling: number | null;
   linearFloor: number | null;
+  minerElecFloor: number | null;
+  minerProdCost: number | null;
 }
 
 export interface DailyModelGaps {
@@ -205,6 +209,8 @@ export interface DailyModelGaps {
   btcGoldZ4y: number | null;
   /** Legacy alias kept for chart sub-panel compatibility (equals btcGoldZ4y). */
   btcGoldZ52w: number | null;
+  /** Spot Price / Miner Electrical Floor multiple (non-voting supply-side floor). */
+  minerElecRatio: number | null;
 }
 
 export interface DailySignalScores {
@@ -276,12 +282,15 @@ export interface HistoryColumns {
   logLogTrough: Array<number | null>;
   linearCeiling: Array<number | null>;
   linearFloor: Array<number | null>;
+  minerElecFloor: Array<number | null>;
+  minerProdCost: Array<number | null>;
   powerLawPct: number[];
   cycleLowsPct: Array<number | null>;
   logLogPeaksPct: Array<number | null>;
   sma200wRatio: Array<number | null>;
   mayerMultiple: Array<number | null>;
   btcGoldZ4y: Array<number | null>;
+  minerElecRatio: Array<number | null>;
   scorePowerLaw: number[];
   scoreOnchainMvrv: Array<number | null>;
   scoreTechnicalSma: Array<number | null>;
@@ -479,6 +488,44 @@ export interface ModelMetadata {
   whereItBreaks: string;
 }
 
+export interface MinerFloorMilestone {
+  date: ISODate;
+  jPerTh: number;
+  hardwareNote: string;
+}
+
+export interface MinerFloorBreachStats {
+  thresholdRatio: number;
+  totalDays: number;
+  totalEpisodes: number;
+  forward1y: BacktestHorizonStats;
+}
+
+export interface MinerFloorSummary {
+  modelVersion: string;
+  assumptions: {
+    electricityRateUsdPerKwh: number;
+    pue: number;
+    elecToTotalCostRatio: number;
+    hashRateSmaDays: number;
+    asicEraStartDate: ISODate;
+  };
+  latest: {
+    asOfDate: ISODate;
+    hashRateEh: number | null;
+    fleetEfficiencyJPerTh: number | null;
+    nominalDailyIssuanceBtc: number;
+    minerElecFloor: number | null;
+    minerProdCost: number | null;
+    minerElecRatio: number | null;
+  };
+  milestones: MinerFloorMilestone[];
+  floorStats: {
+    below125x: MinerFloorBreachStats;
+    below100x: MinerFloorBreachStats;
+  };
+}
+
 export interface ModelsDocument {
   schemaVersion: 3;
   generatedAt: ISOTimestamp;
@@ -501,6 +548,7 @@ export interface ModelsDocument {
     troughMultiplier: number;
     cycleTargets: ForwardPeakTarget[];
   };
+  minerFloor: MinerFloorSummary;
   linearChannel: {
     highOriginYear: number;
     highBaseUsd: number;
@@ -559,11 +607,14 @@ export interface LiveSignalReading {
 }
 
 export interface LiveOverlayReading {
-  id: "cycle-lows" | "log-log-peaks" | "btc-gold";
+  id: "cycle-lows" | "log-log-peaks" | "btc-gold" | "miner-floor";
   name: string;
   score: number | null;
   modelValue: number | null;
+  secondaryModelValue?: number | null;
   gapPct: number | null;
+  ratio?: number | null;
+  asOfDate?: ISODate;
   displayReading: string;
   goldDriven?: boolean;
   note?: string;

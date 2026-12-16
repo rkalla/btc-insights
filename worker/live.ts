@@ -235,6 +235,26 @@ export function computeLiveDocuments(
     },
   });
 
+  const latestMinerFloor = snapshot.latestMinerFloor;
+  const minerElecFloor =
+    latestMinerFloor?.elecFloor !== undefined &&
+    latestMinerFloor.elecFloor !== null &&
+    Number.isFinite(latestMinerFloor.elecFloor) &&
+    latestMinerFloor.elecFloor > 0
+      ? latestMinerFloor.elecFloor
+      : null;
+  const minerProdCost =
+    latestMinerFloor?.prodCost !== undefined &&
+    latestMinerFloor.prodCost !== null &&
+    Number.isFinite(latestMinerFloor.prodCost) &&
+    latestMinerFloor.prodCost > 0
+      ? latestMinerFloor.prodCost
+      : null;
+  const minerElecRatio =
+    minerElecFloor !== null && inputs.spotPriceUsd > 0
+      ? inputs.spotPriceUsd / minerElecFloor
+      : null;
+
   const overlays = buildLiveOverlayReadings({
     cycleLows: { floor: clFloor, gapPct: clGapPct, score: clScore },
     logLogPeaks: { peak: llPeak, gapPct: llGapPct, score: llScore },
@@ -248,6 +268,12 @@ export function computeLiveDocuments(
       goldShare: bg.goldShare,
       btcLegPct: bg.btcLegPct,
       goldLegPct: bg.goldLegPct,
+    },
+    minerFloor: {
+      elecFloor: minerElecFloor,
+      prodCost: minerProdCost,
+      ratio: minerElecRatio,
+      asOfDate: latestMinerFloor?.asOfDate ?? snapshot.asOfDate,
     },
   });
 
@@ -546,6 +572,27 @@ export function isValidDailySnapshot(
     !isValidPrevClose(s.btcGoldPriorPrevClose)
   ) {
     return false;
+  }
+
+  if (s.latestMinerFloor !== undefined) {
+    if (!s.latestMinerFloor || typeof s.latestMinerFloor !== "object") {
+      return false;
+    }
+    const mf = s.latestMinerFloor as Record<string, unknown>;
+    const validHashRateEh =
+      mf.hashRateEh === null ||
+      (typeof mf.hashRateEh === "number" &&
+        Number.isFinite(mf.hashRateEh) &&
+        mf.hashRateEh >= 0);
+    if (
+      !isIsoDateString(mf.asOfDate) ||
+      !isNullablePositiveFinite(mf.elecFloor) ||
+      !isNullablePositiveFinite(mf.prodCost) ||
+      !validHashRateEh ||
+      !isNullablePositiveFinite(mf.fleetEfficiencyJPerTh)
+    ) {
+      return false;
+    }
   }
 
   return (

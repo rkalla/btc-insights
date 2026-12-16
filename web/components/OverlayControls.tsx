@@ -226,7 +226,7 @@ export function OverlayControls({
         </div>
       </div>
 
-      {/* Collapsible on < md: Axis Switches, Feature Toggles & 11 Overlay Pills */}
+      {/* Collapsible on < md: Axis Switches, Feature Toggles & 12 Overlay Pills */}
       <div
         className={
           expandedOnMobile

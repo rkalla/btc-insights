@@ -7,6 +7,16 @@ import {
 } from "./composite.ts";
 import { quantile, roundTo, wilsonLowerBound } from "./math.ts";
 import {
+  DEFAULT_ELEC_RATE_USD,
+  DEFAULT_PUE,
+  ELEC_TO_TOTAL_COST_RATIO,
+  FLEET_EFFICIENCY_MILESTONES,
+  MINER_ASIC_ERA_START_DATE,
+  MINER_COST_MODEL_VERSION,
+  MINER_HASHRATE_SMA_DAYS,
+  type MinerCostSeriesResult,
+} from "./models/miner-cost.ts";
+import {
   COMPOSITE_ZONES,
   CORE_SIGNAL_WEIGHTS,
   type BacktestHorizonStats,
@@ -14,6 +24,8 @@ import {
   type DcaComparisonSummary,
   type HistoryDailyRow,
   type ISODate,
+  type MinerFloorBreachStats,
+  type MinerFloorSummary,
   type SignalBacktestSummary,
   type SignalId,
   type UnconditionalBaseRateRow,
@@ -1011,5 +1023,101 @@ export function computeRollingDcaWinRate(
     total,
     winRatePct,
     windows,
+  };
+}
+
+function computeMinerBreachStats(
+  rows: readonly HistoryDailyRow[],
+  thresholdRatio: number,
+): MinerFloorBreachStats {
+  const domainPredicate = (row: HistoryDailyRow): boolean =>
+    row.gaps.minerElecRatio !== null &&
+    Number.isFinite(row.gaps.minerElecRatio) &&
+    row.gaps.minerElecRatio > 0;
+  const regimePredicate = (row: HistoryDailyRow): boolean =>
+    row.gaps.minerElecRatio !== null &&
+    Number.isFinite(row.gaps.minerElecRatio) &&
+    row.gaps.minerElecRatio < thresholdRatio;
+
+  const breachIndices: number[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (domainPredicate(rows[i]!) && regimePredicate(rows[i]!)) {
+      breachIndices.push(i);
+    }
+  }
+
+  // Count declustered episodes across full history (including any active open episode)
+  // using the same flicker-merge + anchor-locked 365d window as computeHorizonStats.
+  let totalEpisodes = 0;
+  let epAnchorIndex = -1;
+  for (const idx of breachIndices) {
+    if (epAnchorIndex === -1 || idx >= epAnchorIndex + 365) {
+      totalEpisodes += 1;
+      epAnchorIndex = idx;
+    }
+  }
+
+  const forward1y = computeHorizonStats(
+    rows,
+    domainPredicate,
+    regimePredicate,
+    1,
+    365,
+  );
+
+  return {
+    thresholdRatio,
+    totalDays: breachIndices.length,
+    totalEpisodes,
+    forward1y,
+  };
+}
+
+/**
+ * Computes the `/data/models.json` `minerFloor` summary metadata, including
+ * explicit assumptions, latest causal readings, hardware efficiency milestones,
+ * and non-overlapping historical `< 1.25x` and `< 1.00x` floor-breach stats.
+ */
+export function computeMinerFloorSummary(
+  rows: readonly HistoryDailyRow[],
+  minerSeries: MinerCostSeriesResult,
+): MinerFloorSummary {
+  const latestPoint = minerSeries.latest;
+  const latestRow = rows[rows.length - 1];
+  const asOfDate: ISODate = latestPoint?.date ?? latestRow?.date ?? MINER_ASIC_ERA_START_DATE;
+
+  const roundNullable = (val: number | null | undefined, dec: number): number | null =>
+    val !== null && val !== undefined && Number.isFinite(val) ? roundTo(val, dec) : null;
+
+  return {
+    modelVersion: MINER_COST_MODEL_VERSION,
+    assumptions: {
+      electricityRateUsdPerKwh: DEFAULT_ELEC_RATE_USD,
+      pue: DEFAULT_PUE,
+      elecToTotalCostRatio: ELEC_TO_TOTAL_COST_RATIO,
+      hashRateSmaDays: MINER_HASHRATE_SMA_DAYS,
+      asicEraStartDate: MINER_ASIC_ERA_START_DATE,
+    },
+    latest: {
+      asOfDate,
+      hashRateEh:
+        latestPoint?.hashRateEh !== null &&
+        latestPoint?.hashRateEh !== undefined &&
+        Number.isFinite(latestPoint.hashRateEh)
+          ? latestPoint.hashRateEh >= 1
+            ? roundTo(latestPoint.hashRateEh, 2)
+            : roundTo(latestPoint.hashRateEh, 6)
+          : null,
+      fleetEfficiencyJPerTh: roundNullable(latestPoint?.fleetEfficiencyJPerTh, 2),
+      nominalDailyIssuanceBtc: roundTo(latestPoint?.nominalDailyIssuanceBtc ?? 450, 4),
+      minerElecFloor: roundNullable(latestPoint?.minerElecFloor, 2),
+      minerProdCost: roundNullable(latestPoint?.minerProdCost, 2),
+      minerElecRatio: roundNullable(latestPoint?.minerElecRatio, 4),
+    },
+    milestones: FLEET_EFFICIENCY_MILESTONES.map((m) => ({ ...m })),
+    floorStats: {
+      below125x: computeMinerBreachStats(rows, 1.25),
+      below100x: computeMinerBreachStats(rows, 1.0),
+    },
   };
 }

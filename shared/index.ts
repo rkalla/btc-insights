@@ -9,6 +9,7 @@ export * from "./models/technical.ts";
 export * from "./models/macro-liquidity.ts";
 export * from "./models/funding.ts";
 export * from "./models/btc-gold.ts";
+export * from "./models/miner-cost.ts";
 export * from "./models/cycle-phase.ts";
 export * from "./models/volatility.ts";
 export * from "./composite.ts";
