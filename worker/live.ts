@@ -23,6 +23,7 @@ import {
   scoreLogLogPeaks,
 } from "../shared/models/log-log-peaks.ts";
 import { scoreLiveMacroLiquidity } from "../shared/models/macro-liquidity.ts";
+import { scoreLivePuellMultiple } from "../shared/models/miner-cost.ts";
 import { scoreLiveMvrv } from "../shared/models/onchain.ts";
 import { scoreLivePowerLaw } from "../shared/models/power-law.ts";
 import { scoreLiveTechnical } from "../shared/models/technical.ts";
@@ -254,6 +255,12 @@ export function computeLiveDocuments(
     minerElecFloor !== null && inputs.spotPriceUsd > 0
       ? inputs.spotPriceUsd / minerElecFloor
       : null;
+  const livePuell = scoreLivePuellMultiple(
+    inputs.spotPriceUsd,
+    inputs.blockHeight,
+    snapshot.puellTail365IssuanceUsd,
+    { replaceLast: isSameDay },
+  );
 
   const overlays = buildLiveOverlayReadings({
     cycleLows: { floor: clFloor, gapPct: clGapPct, score: clScore },
@@ -273,6 +280,8 @@ export function computeLiveDocuments(
       elecFloor: minerElecFloor,
       prodCost: minerProdCost,
       ratio: minerElecRatio,
+      puellMultiple: livePuell.puellMultiple,
+      puell50Price: livePuell.puell50Price,
       asOfDate: latestMinerFloor?.asOfDate ?? snapshot.asOfDate,
     },
   });
@@ -589,6 +598,15 @@ export function isValidDailySnapshot(
     !isNullablePositiveFinite(mf.prodCost) ||
     !validHashRateEh ||
     !isNullablePositiveFinite(mf.fleetEfficiencyJPerTh)
+  ) {
+    return false;
+  }
+
+  if (
+    !isFiniteNumberArray(s.puellTail365IssuanceUsd, {
+      positiveOnly: true,
+      nonEmpty: true,
+    })
   ) {
     return false;
   }

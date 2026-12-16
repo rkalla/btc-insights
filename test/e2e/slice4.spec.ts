@@ -63,12 +63,30 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
       "Non-Voting",
     );
+    await expect(page.getByTestId("miner-floor-puell-row")).toBeVisible();
+    await expect(page.getByTestId("miner-floor-puell-row")).toContainText(
+      "Puell Multiple (Rev / 365d Avg):",
+    );
+    await expect(page.getByTestId("miner-floor-puell-row")).toContainText(
+      "0.50× line $",
+    );
+    await expect(page.getByTestId("miner-floor-puell-row")).toContainText(
+      "Price / 365D SMA",
+    );
     await expect(page.getByTestId("miner-floor-breach-context")).toContainText(
       "<1.25×",
     );
     await expect(page.getByTestId("breaks-box-miner-floor")).toContainText(
       "halvings",
     );
+    await expect(page.getByTestId("breaks-box-miner-floor")).toContainText(
+      "Price / 365D SMA",
+    );
+    await expect(page.getByTestId("breaks-box-miner-floor")).toContainText(
+      "volatility compression",
+    );
+    // No standalone MasterChart overlay pill is added for Puell Multiple
+    await expect(page.locator('[data-testid*="puell"]')).toHaveCount(1);
 
     // Core vs Overlay filtering
     await page.getByTestId("signal-filter-core").click();

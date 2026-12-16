@@ -186,11 +186,11 @@ export const MODEL_METADATA: readonly ModelMetadata[] = [
     category: "overlay",
     weight: 0,
     summary:
-      "Non-voting physical supply-side bear floor derived from Coin Metrics 14d SMA HashRate, deterministic halving issuance, and a strictly causal non-circular ASIC fleet efficiency (J/TH) curve.",
+      "Non-voting physical supply-side bear floor derived from Coin Metrics 14d SMA HashRate, deterministic halving issuance, and a strictly causal non-circular ASIC fleet efficiency (J/TH) curve, paired with nominal Puell Multiple companion telemetry.",
     formula:
-      "ElecFloor = ((SMA14(HashRate) * J/TH(t) * 1.10 * 24 / 1000) * $0.05) / (144 * Subsidy),  All-In = ElecFloor / 0.60",
+      "ElecFloor = ((SMA14(HashRate) * J/TH(t) * 1.10 * 24 / 1000) * $0.05) / (144 * Subsidy),  All-In = ElecFloor / 0.60,  Puell = (Issuance * Price) / SMA365(Issuance * Price)",
     whereItBreaks:
-      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double modeled cost overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) spike P/Elec artificially; and levels depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions.",
+      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double modeled cost overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) spike P/Elec artificially; levels depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions; and companion Puell Multiple reduces identically to Price / 365D SMA outside 1-year post-halving windows while its 0.50× threshold is subject to volatility compression and halving-day step drops.",
   },
   {
     id: "cycle-phase",
@@ -597,6 +597,8 @@ export interface LiveOverlayFormatInputs {
     elecFloor: number | null;
     prodCost: number | null;
     ratio: number | null;
+    puellMultiple?: number | null;
+    puell50Price?: number | null;
     asOfDate: string;
   };
 }
@@ -674,6 +676,20 @@ export function buildLiveOverlayReadings(
         ? roundTo(mf.ratio, 3)
         : null;
     const gapPct = ratio !== null ? roundTo((ratio - 1) * 100, 2) : null;
+    const puellMultiple =
+      mf.puellMultiple !== undefined &&
+      mf.puellMultiple !== null &&
+      Number.isFinite(mf.puellMultiple) &&
+      mf.puellMultiple > 0
+        ? roundTo(mf.puellMultiple, 3)
+        : null;
+    const puell50Price =
+      mf.puell50Price !== undefined &&
+      mf.puell50Price !== null &&
+      Number.isFinite(mf.puell50Price) &&
+      mf.puell50Price > 0
+        ? roundTo(mf.puell50Price, 2)
+        : null;
     readings.push({
       id: "miner-floor",
       name: "Miner Electrical Production Cost",
@@ -682,11 +698,15 @@ export function buildLiveOverlayReadings(
       secondaryModelValue: prodCost,
       gapPct,
       ratio,
+      puellMultiple,
+      puell50Price,
       asOfDate: mf.asOfDate,
       displayReading:
         elecFloor !== null && ratio !== null
-          ? `${ratio.toFixed(2)}× vs $${Math.round(elecFloor).toLocaleString("en-US")} elec floor${prodCost !== null ? ` (All-In $${Math.round(prodCost).toLocaleString("en-US")})` : ""}`
-          : "Unavailable",
+          ? `${ratio.toFixed(2)}× vs $${Math.round(elecFloor).toLocaleString("en-US")} elec floor${prodCost !== null ? ` (All-In $${Math.round(prodCost).toLocaleString("en-US")})` : ""}${puellMultiple !== null ? ` · Puell ${puellMultiple.toFixed(2)}×` : ""}`
+          : puellMultiple !== null
+            ? `Puell ${puellMultiple.toFixed(2)}×`
+            : "Unavailable",
     });
   }
 

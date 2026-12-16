@@ -40,6 +40,9 @@ describe("Composite Signal Architecture v3 — 5 Pillars, 5 Quintiles, Regime-Br
     assert.ok(minerMeta);
     assert.equal(minerMeta.weight, 0);
     assert.ok(minerMeta.whereItBreaks.length > 40);
+    assert.ok(minerMeta.whereItBreaks.includes("Price / 365D SMA"));
+    assert.ok(minerMeta.whereItBreaks.includes("0.50×"));
+    assert.ok(minerMeta.whereItBreaks.includes("volatility compression"));
   });
 
   test("causally redistributes weights (25/25/25/25/0) when derivatives-funding is null during warmup", () => {
@@ -304,5 +307,10 @@ describe("Composite Signal Architecture v3 — 5 Pillars, 5 Quintiles, Regime-Br
       const liveSig = sameDayLive.live.signals.find((s) => s.id === id)!;
       assert.equal(liveSig.score, initSig.score, `Same-day mismatch on ${id}`);
     }
+
+    const initMiner = built.initialLive.overlays.find((o) => o.id === "miner-floor")!;
+    const liveMiner = sameDayLive.live.overlays.find((o) => o.id === "miner-floor")!;
+    assert.equal(liveMiner.puellMultiple, initMiner.puellMultiple);
+    assert.equal(liveMiner.puell50Price, initMiner.puell50Price);
   });
 });

@@ -14,7 +14,11 @@ import {
   MINER_ASIC_ERA_START_DATE,
   MINER_COST_MODEL_VERSION,
   MINER_HASHRATE_SMA_DAYS,
+  PUELL_SMA_WINDOW,
+  PUELL_STRESS_THRESHOLD,
+  computePuellMultipleSeries,
   type MinerCostSeriesResult,
+  type PuellMultipleSeriesResult,
 } from "./models/miner-cost.ts";
 import {
   COMPOSITE_ZONES,
@@ -1073,16 +1077,79 @@ function computeMinerBreachStats(
   };
 }
 
+function computePuellBreachStats(
+  rows: readonly HistoryDailyRow[],
+  puellSeries: PuellMultipleSeriesResult,
+  thresholdRatio: number,
+): MinerFloorBreachStats {
+  const domainPredicate = (_row: HistoryDailyRow, index: number): boolean => {
+    const val = puellSeries.points[index]?.puellMultiple;
+    return val !== null && val !== undefined && Number.isFinite(val) && val > 0;
+  };
+  const regimePredicate = (_row: HistoryDailyRow, index: number): boolean => {
+    const val = puellSeries.points[index]?.puellMultiple;
+    return (
+      val !== null &&
+      val !== undefined &&
+      Number.isFinite(val) &&
+      val < thresholdRatio
+    );
+  };
+
+  const breachIndices: number[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    if (domainPredicate(rows[i]!, i) && regimePredicate(rows[i]!, i)) {
+      breachIndices.push(i);
+    }
+  }
+
+  let totalEpisodes = 0;
+  let epAnchorIndex = -1;
+  for (const idx of breachIndices) {
+    if (epAnchorIndex === -1 || idx >= epAnchorIndex + 365) {
+      totalEpisodes += 1;
+      epAnchorIndex = idx;
+    }
+  }
+
+  const forward1y = computeHorizonStats(
+    rows,
+    domainPredicate,
+    regimePredicate,
+    1,
+    365,
+  );
+
+  return {
+    thresholdRatio,
+    totalDays: breachIndices.length,
+    totalEpisodes,
+    forward1y,
+  };
+}
+
 /**
  * Computes the `/data/models.json` `minerFloor` summary metadata, including
- * explicit assumptions, latest causal readings, hardware efficiency milestones,
- * and non-overlapping historical `< 1.25x` and `< 1.00x` floor-breach stats.
+ * explicit assumptions, latest causal readings (including companion Puell Multiple),
+ * hardware efficiency milestones, and non-overlapping historical `< 1.25x` / `< 1.00x`
+ * floor-breach and `< 0.50x` Puell revenue-stress stats.
  */
 export function computeMinerFloorSummary(
   rows: readonly HistoryDailyRow[],
   minerSeries: MinerCostSeriesResult,
+  puellSeries?: PuellMultipleSeriesResult,
 ): MinerFloorSummary {
   const latestPoint = minerSeries.latest;
+  const resolvedPuellSeries =
+    puellSeries ??
+    computePuellMultipleSeries(
+      rows.map((r) => ({
+        date: r.date,
+        priceUsd: r.price,
+        blockHeight: r.blockHeight,
+      })),
+    );
+  const latestPuell = resolvedPuellSeries.latest;
   const latestRow = rows[rows.length - 1];
   const asOfDate: ISODate = latestPoint?.date ?? latestRow?.date ?? MINER_ASIC_ERA_START_DATE;
 
@@ -1113,11 +1180,21 @@ export function computeMinerFloorSummary(
       minerElecFloor: roundNullable(latestPoint?.minerElecFloor, 2),
       minerProdCost: roundNullable(latestPoint?.minerProdCost, 2),
       minerElecRatio: roundNullable(latestPoint?.minerElecRatio, 4),
+      puellMultiple: roundNullable(latestPuell?.puellMultiple, 4),
+      puell50Price: roundNullable(latestPuell?.puell50Price, 2),
     },
     milestones: FLEET_EFFICIENCY_MILESTONES.map((m) => ({ ...m })),
     floorStats: {
       below125x: computeMinerBreachStats(rows, 1.25),
       below100x: computeMinerBreachStats(rows, 1.0),
+    },
+    puellStats: {
+      smaWindowDays: PUELL_SMA_WINDOW,
+      below050x: computePuellBreachStats(
+        rows,
+        resolvedPuellSeries,
+        PUELL_STRESS_THRESHOLD,
+      ),
     },
   };
 }
