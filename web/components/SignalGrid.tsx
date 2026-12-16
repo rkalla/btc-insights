@@ -213,6 +213,7 @@ interface LiveCardMetrics {
   gapLabel: string;
   gapValue: string;
   gapNumeric: number | null;
+  gapColor?: string;
   secondaryLine: string;
 }
 
@@ -376,6 +377,14 @@ function resolveCardMetrics(
       gapLabel: "Spot / Elec Floor",
       gapValue: ratio !== null ? `${ratio.toFixed(2)}×` : "—",
       gapNumeric: ratio !== null ? ratio - 1.25 : null,
+      gapColor:
+        ratio === null
+          ? "var(--text-muted)"
+          : ratio <= 1.25
+            ? "var(--tone-emerald)"
+            : ratio <= 1.67
+              ? "var(--tone-amber)"
+              : "var(--text-secondary)",
       secondaryLine: `Elec ${formatUsd(elecFloor)} · All-In ${formatUsd(prodCost)}${asOfDate ? ` (as of ${asOfDate})` : ""}`,
     };
   }
@@ -1338,11 +1347,12 @@ export function SignalGrid({
                       className="font-mono-tabular mt-0.5 text-sm font-bold"
                       style={{
                         color:
-                          metrics.gapNumeric === null
+                          metrics.gapColor ??
+                          (metrics.gapNumeric === null
                             ? "var(--text-muted)"
                             : metrics.gapNumeric <= 0
                               ? "var(--tone-emerald)"
-                              : "var(--tone-rose)",
+                              : "var(--tone-rose)"),
                       }}
                       data-testid={`signal-gap-${meta.id}`}
                     >

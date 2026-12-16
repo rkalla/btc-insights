@@ -160,6 +160,17 @@ describe("shared/models/miner-cost.ts — Strictly Causal Non-Circular Miner Pro
     ]);
     assert.equal(trailingNull.points[2]!.sma14HashRateThs, 1_000_000_000);
     assert.ok(trailingNull.points[2]!.minerElecFloor! > 40_000);
+
+    // Non-finite hashRateSmaDays falls back safely to default 14-day window
+    const nanSma = computeMinerCostSeries(
+      [
+        { date: "2026-12-01", priceUsd: 50_000, blockHeight: 975_000, hashRate: 900_000_000 },
+        { date: "2026-12-02", priceUsd: 50_000, blockHeight: 975_144, hashRate: 1_100_000_000 },
+      ],
+      { hashRateSmaDays: Number.NaN },
+    );
+    assert.equal(nanSma.points[1]!.sma14HashRateThs, 1_000_000_000);
+    assert.ok(nanSma.points[1]!.minerElecFloor! > 40_000);
   });
 
   test("strict prefix-invariance (zero look-ahead) across 2010-2026 seed dataset and landmark sanity checks", () => {

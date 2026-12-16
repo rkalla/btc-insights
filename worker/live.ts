@@ -574,25 +574,23 @@ export function isValidDailySnapshot(
     return false;
   }
 
-  if (s.latestMinerFloor !== undefined) {
-    if (!s.latestMinerFloor || typeof s.latestMinerFloor !== "object") {
-      return false;
-    }
-    const mf = s.latestMinerFloor as Record<string, unknown>;
-    const validHashRateEh =
-      mf.hashRateEh === null ||
-      (typeof mf.hashRateEh === "number" &&
-        Number.isFinite(mf.hashRateEh) &&
-        mf.hashRateEh >= 0);
-    if (
-      !isIsoDateString(mf.asOfDate) ||
-      !isNullablePositiveFinite(mf.elecFloor) ||
-      !isNullablePositiveFinite(mf.prodCost) ||
-      !validHashRateEh ||
-      !isNullablePositiveFinite(mf.fleetEfficiencyJPerTh)
-    ) {
-      return false;
-    }
+  if (!s.latestMinerFloor || typeof s.latestMinerFloor !== "object") {
+    return false;
+  }
+  const mf = s.latestMinerFloor as Record<string, unknown>;
+  const validHashRateEh =
+    mf.hashRateEh === null ||
+    (typeof mf.hashRateEh === "number" &&
+      Number.isFinite(mf.hashRateEh) &&
+      mf.hashRateEh >= 0);
+  if (
+    !isIsoDateString(mf.asOfDate) ||
+    !isNullablePositiveFinite(mf.elecFloor) ||
+    !isNullablePositiveFinite(mf.prodCost) ||
+    !validHashRateEh ||
+    !isNullablePositiveFinite(mf.fleetEfficiencyJPerTh)
+  ) {
+    return false;
   }
 
   return (

@@ -49,10 +49,21 @@ function parseHistoryDocument(raw: WireHistoryDocument): HistoryDocument {
 export function isValidModelsDocument(doc: unknown): doc is ModelsDocument {
   if (!doc || typeof doc !== "object") return false;
   const d = doc as Partial<ModelsDocument>;
+  const mf = d.minerFloor as Partial<ModelsDocument["minerFloor"]> | undefined;
   return (
     d.schemaVersion === MARKET_FEED_SCHEMA_VERSION &&
     Array.isArray(d.projections2027To2040) &&
-    Array.isArray(d.cowenRoadmap)
+    Array.isArray(d.cowenRoadmap) &&
+    Boolean(
+      mf &&
+        typeof mf === "object" &&
+        mf.assumptions &&
+        typeof mf.assumptions === "object" &&
+        mf.latest &&
+        typeof mf.latest === "object" &&
+        mf.floorStats &&
+        typeof mf.floorStats === "object",
+    )
   );
 }
 

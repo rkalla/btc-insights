@@ -279,10 +279,12 @@ export function computeMinerCostSeries(
     elecToTotalCostRatio?: number;
   } = {},
 ): MinerCostSeriesResult {
-  const windowDays = Math.max(
-    1,
-    Math.floor(options.hashRateSmaDays ?? MINER_HASHRATE_SMA_DAYS),
-  );
+  const rawWindowDays =
+    typeof options.hashRateSmaDays === "number" &&
+    Number.isFinite(options.hashRateSmaDays)
+      ? options.hashRateSmaDays
+      : MINER_HASHRATE_SMA_DAYS;
+  const windowDays = Math.max(1, Math.floor(rawWindowDays));
   const points: MinerCostDailyPoint[] = new Array(rows.length);
 
   for (let i = 0; i < rows.length; i += 1) {
