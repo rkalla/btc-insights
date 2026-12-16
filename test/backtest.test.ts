@@ -166,6 +166,8 @@ describe("Walk-Forward Backtest Engine, Window-Matched Base Rates & Anchor-Locke
         logLogTrough: null,
         linearCeiling: d.price,
         linearFloor: d.price,
+        minerElecFloor: null,
+        minerProdCost: null,
       },
       gaps: {
         powerLawPct: 0,
@@ -175,6 +177,7 @@ describe("Walk-Forward Backtest Engine, Window-Matched Base Rates & Anchor-Locke
         mayerMultiple: null,
         btcGoldZ4y: null,
         btcGoldZ52w: null,
+        minerElecRatio: null,
       },
       signalScores: {
         "power-law": d.signalScores?.["power-law"] ?? d.compositeScore,

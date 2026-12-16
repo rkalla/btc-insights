@@ -132,10 +132,10 @@ async function main() {
   );
 
   console.log(
-    "Fetching Coin Metrics PriceUSD,CapMVRVCur,BlkCnt (2010-07-18..present)...",
+    "Fetching Coin Metrics PriceUSD,CapMVRVCur,BlkCnt,HashRate (2010-07-18..present)...",
   );
   const rawDaily = await fetchCoinMetricsSeries(
-    "PriceUSD,CapMVRVCur,BlkCnt",
+    "PriceUSD,CapMVRVCur,BlkCnt,HashRate",
     "2010-07-18",
   );
 
@@ -169,6 +169,15 @@ async function main() {
     }
     cumulativeHeight += blkCnt;
 
+    const rawHashRate =
+      row.HashRate != null && String(row.HashRate).trim() !== ""
+        ? Number(row.HashRate)
+        : null;
+    const hashRate =
+      rawHashRate !== null && Number.isFinite(rawHashRate) && rawHashRate > 0
+        ? rawHashRate
+        : null;
+
     btcSeed.push({
       date,
       priceUsd,
@@ -176,6 +185,7 @@ async function main() {
       realizedPrice,
       blkCnt,
       blockHeight: cumulativeHeight,
+      hashRate,
     });
     prevDate = date;
   }

@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 
 test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Side Backtest Simulator", () => {
-  test("renders all 11 model cards (5 core + 6 overlays), expands deep dives, spotlights on MasterChart, and exercises Volatility Lab", async ({
+  test("renders all 12 model cards (5 core + 7 overlays), expands deep dives, spotlights on MasterChart, and exercises Volatility Lab", async ({
     page,
   }) => {
     const thirdPartyUrls: string[] = [];
@@ -23,7 +23,7 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
     await page.goto("/");
     await expect(page.getByTestId("signal-grid")).toBeVisible();
 
-    // All 11 model cards render with live levels, backtest/context strips, and "Where This Model Breaks"
+    // All 12 model cards render with live levels, backtest/context strips, and "Where This Model Breaks"
     const allIds = [
       "power-law",
       "onchain-mvrv",
@@ -33,6 +33,7 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       "cycle-lows",
       "log-log-peaks",
       "btc-gold",
+      "miner-floor",
       "cycle-phase",
       "linear-channel",
       "vol-corridor",
@@ -42,6 +43,32 @@ test.describe("Slice 4: Signal Deep-Dive Cards, 2030s Volatility Lab & Client-Si
       await expect(page.getByTestId(`breaks-box-${id}`)).toBeVisible();
       await expect(page.getByTestId(`backtest-strip-${id}`)).toBeVisible();
     }
+
+    // Miner Electrical Production Cost overlay card renders as Non-Voting with assumptions pill & caveats
+    await expect(page.getByTestId("signal-badge-miner-floor")).toContainText(
+      "Non-Voting Context · 0%",
+    );
+    await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
+      "$0.05/kWh",
+    );
+    await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
+      "1.10 PUE",
+    );
+    await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
+      "J/TH",
+    );
+    await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
+      "EH/s",
+    );
+    await expect(page.getByTestId("miner-floor-assumptions-pill")).toContainText(
+      "Non-Voting",
+    );
+    await expect(page.getByTestId("miner-floor-breach-context")).toContainText(
+      "<1.25×",
+    );
+    await expect(page.getByTestId("breaks-box-miner-floor")).toContainText(
+      "halvings",
+    );
 
     // Core vs Overlay filtering
     await page.getByTestId("signal-filter-core").click();

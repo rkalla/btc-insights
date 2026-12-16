@@ -86,6 +86,8 @@ describe("web/lib/prefs.ts persistence, presets & URL hash serialization", () =>
     assert.equal(bearFloor.visibleOverlays.cycleLows, true);
     assert.equal(bearFloor.visibleOverlays.realizedPrice, true);
     assert.equal(bearFloor.visibleOverlays.sma200w, true);
+    assert.equal(bearFloor.visibleOverlays.minerFloor, true);
+    assert.equal(DEFAULT_PREFS.visibleOverlays.minerFloor, false);
     assert.equal(isCustomized(bearFloor), true);
 
     const krueger = applyPreset(DEFAULT_PREFS, "cycle-lows-log-log");
@@ -250,6 +252,50 @@ describe("web/lib/prefs.ts persistence, presets & URL hash serialization", () =>
     assert.equal(fromHash.prefs.preset, "cowen-roadmap");
     assert.equal(fromHash.prefs.cyclePhaseShading, true);
     assert.equal(fromHash.prefs.dateTo, "2042-12-31");
+
+    // Pre-minerFloor localStorage migration: saved Bear Floor Hunter migrates cleanly with minerFloor=true
+    const legacyBearFloorRaw = {
+      ...applyPreset(DEFAULT_PREFS, "bear-floor-hunter"),
+      visibleOverlays: {
+        powerLaw: false,
+        cycleLows: true,
+        logLogPeaks: false,
+        realizedPrice: true,
+        deepCapitulation: true,
+        sma200w: true,
+        sma200d: false,
+        linearChannel: false,
+        semiLogCagr: false,
+        volCorridor: false,
+        cowenMilestones: false,
+      },
+    };
+    const migratedBearFloor = sanitizePrefs(legacyBearFloorRaw, DEFAULT_PREFS);
+    assert.equal(migratedBearFloor.preset, "bear-floor-hunter");
+    assert.equal(migratedBearFloor.visibleOverlays.minerFloor, true);
+
+    // Pre-minerFloor custom localStorage preserves user overlays with minerFloor=false
+    const legacyCustomRaw = {
+      ...DEFAULT_PREFS,
+      preset: "custom",
+      visibleOverlays: {
+        powerLaw: true,
+        cycleLows: false,
+        logLogPeaks: false,
+        realizedPrice: false,
+        deepCapitulation: false,
+        sma200w: true,
+        sma200d: false,
+        linearChannel: false,
+        semiLogCagr: false,
+        volCorridor: false,
+        cowenMilestones: false,
+      },
+    };
+    const migratedCustom = sanitizePrefs(legacyCustomRaw, DEFAULT_PREFS);
+    assert.equal(migratedCustom.visibleOverlays.powerLaw, true);
+    assert.equal(migratedCustom.visibleOverlays.sma200w, true);
+    assert.equal(migratedCustom.visibleOverlays.minerFloor, false);
 
     // Shared custom window without `tr` must NOT inherit recipient's `timeRangePreset`
     const storedWith1Y = updatePrefs(DEFAULT_PREFS, {

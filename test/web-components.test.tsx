@@ -463,6 +463,19 @@ describe("web/lib/chartData.ts dataset, ECharts option builder & Crosshair HUD",
           assert.ok(yAxes[0].min > 0, "Log Y-axis min must be strictly positive");
         }
 
+        if (preset.id === "bear-floor-hunter") {
+          assert.ok(series.some((s) => s.id === "minerFloor-band"));
+          assert.ok(series.some((s) => s.id === "minerFloor-elec-hist"));
+          assert.ok(series.some((s) => s.id === "minerFloor-prod-hist"));
+          // Miner floor must NEVER project into 2027-2040 future space
+          assert.equal(
+            series.some((s) => s.id === "minerFloor-elec-fut" || s.id === "minerFloor-prod-fut"),
+            false,
+          );
+        } else {
+          assert.equal(series.some((s) => s.id === "minerFloor-band"), false);
+        }
+
         const xAxes = opt.xAxis as Array<{ type?: string }>;
         assert.equal(
           xAxes[0].type,

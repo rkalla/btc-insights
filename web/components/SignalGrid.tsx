@@ -109,6 +109,14 @@ const MODEL_ORIGINS: Readonly<Record<AllModelId, ModelOriginInfo>> = {
       "Independent sovereign repricing of gold can stretch BTC/XAU for multi-quarter regimes regardless of BTC/USD valuation; excluded from composite voting.",
     chartTargetLabel: "BTC/Gold Sub-Panel",
   },
+  "miner-floor": {
+    origin: "Physical Supply-Side Miner Economics (Coin Metrics HashRate + Versioned ASIC J/TH Curve)",
+    thesis:
+      "Estimates Bitcoin's electrical production floor and all-in production cost band (÷0.60) using strictly causal 14-day SMA Coin Metrics HashRate, deterministic halving issuance (144 × subsidy), and a price-independent ASIC fleet efficiency curve (2014–2026). Non-circular & non-voting.",
+    caveat:
+      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double cost per BTC overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) distort P/Elec sharply upward; and floors depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions.",
+    chartTargetLabel: "Miner Floor",
+  },
   "cycle-phase": {
     origin: `210,000-block Halving Clock & Benjamin Cowen — ${COWEN_ROADMAP_TITLE}`,
     thesis:
@@ -333,6 +341,42 @@ function resolveCardMetrics(
       gapValue: formatZScore(z4y, 2),
       gapNumeric: z4y,
       secondaryLine: `COMEX Gold ${formatUsd(live.gold.priceUsd)}/oz${overlayReading?.goldDriven ? " · Symmetric Gold-Guard Active" : ""}`,
+    };
+  }
+
+  if (meta.id === "miner-floor") {
+    const elecFloor =
+      overlayReading?.modelValue ??
+      models.minerFloor?.latest.minerElecFloor ??
+      latestRow?.models.minerElecFloor ??
+      null;
+    const prodCost =
+      overlayReading?.secondaryModelValue ??
+      models.minerFloor?.latest.minerProdCost ??
+      latestRow?.models.minerProdCost ??
+      null;
+    const ratio =
+      elecFloor !== null && elecFloor > 0 && spot > 0
+        ? spot / elecFloor
+        : (overlayReading?.ratio ??
+          models.minerFloor?.latest.minerElecRatio ??
+          latestRow?.gaps.minerElecRatio ??
+          null);
+    const asOfDate =
+      overlayReading?.asOfDate ??
+      models.minerFloor?.latest.asOfDate ??
+      latestRow?.date ??
+      "";
+    return {
+      levelLabel: "Elec Floor / All-In",
+      levelValue:
+        elecFloor !== null
+          ? `${formatUsd(elecFloor, { compact: true })} / ${formatUsd(prodCost, { compact: true })}`
+          : "—",
+      gapLabel: "Spot / Elec Floor",
+      gapValue: ratio !== null ? `${ratio.toFixed(2)}×` : "—",
+      gapNumeric: ratio !== null ? ratio - 1.25 : null,
+      secondaryLine: `Elec ${formatUsd(elecFloor)} · All-In ${formatUsd(prodCost)}${asOfDate ? ` (as of ${asOfDate})` : ""}`,
     };
   }
 
@@ -631,6 +675,70 @@ function OverlayContextStrip({
             </p>
           ) : null}
         </div>
+      ) : modelId === "miner-floor" ? (
+        <div className="space-y-1.5">
+          {models.minerFloor ? (
+            <>
+              <div
+                className="font-mono-tabular inline-flex flex-wrap items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-primary)",
+                }}
+                data-testid="miner-floor-assumptions-pill"
+              >
+                <span>
+                  ${models.minerFloor.assumptions.electricityRateUsdPerKwh.toFixed(2)}/kWh
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{models.minerFloor.assumptions.pue.toFixed(2)} PUE</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {models.minerFloor.latest.fleetEfficiencyJPerTh !== null
+                    ? `${models.minerFloor.latest.fleetEfficiencyJPerTh.toFixed(1)} J/TH`
+                    : "— J/TH"}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {models.minerFloor.latest.hashRateEh !== null
+                    ? `${Math.round(models.minerFloor.latest.hashRateEh).toLocaleString("en-US")} EH/s`
+                    : "— EH/s"}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span style={{ color: "var(--tone-amber)" }}>Non-Voting</span>
+              </div>
+              <p
+                className="font-mono-tabular text-[11px] leading-relaxed"
+                style={{ color: "var(--text-secondary)" }}
+                data-testid="miner-floor-breach-context"
+              >
+                Floor breaches (2014–Present):{" "}
+                <strong>
+                  &lt;1.25× ({models.minerFloor.floorStats.below125x.totalEpisodes} ep,{" "}
+                  {models.minerFloor.floorStats.below125x.totalDays}d)
+                </strong>
+                {models.minerFloor.floorStats.below125x.forward1y.episodeCount > 0
+                  ? ` — 1Y completed: ${models.minerFloor.floorStats.below125x.forward1y.winCount}/${models.minerFloor.floorStats.below125x.forward1y.episodeCount} wins (med ${formatMedianReturn(models.minerFloor.floorStats.below125x.forward1y)})`
+                  : ""}
+                {" · "}
+                <strong>
+                  &lt;1.00× ({models.minerFloor.floorStats.below100x.totalEpisodes} ep,{" "}
+                  {models.minerFloor.floorStats.below100x.totalDays}d)
+                </strong>
+                . All-in band = Elec ÷ {models.minerFloor.assumptions.elecToTotalCostRatio.toFixed(2)}.
+              </p>
+            </>
+          ) : (
+            <p
+              className="font-mono-tabular text-[11px] leading-relaxed"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              $0.05/kWh · 1.10 PUE · 60% Elec-to-Total Cost Ratio · Non-Voting
+              supply-side bear floor overlay.
+            </p>
+          )}
+        </div>
       ) : modelId === "cycle-phase" ? (
         <div className="space-y-1">
           <p
@@ -783,6 +891,40 @@ function CalibrationDetails({
     );
   }
 
+  if (modelId === "miner-floor" && models.minerFloor) {
+    return (
+      <div className="space-y-1.5">
+        <p
+          className="font-mono-tabular text-[11px] font-semibold uppercase tracking-wider"
+          style={{ color: "var(--text-muted)" }}
+        >
+          Versioned ASIC Fleet Efficiency Curve ({models.minerFloor.modelVersion})
+        </p>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          {models.minerFloor.milestones.map((m) => (
+            <div
+              key={m.date}
+              className="font-mono-tabular rounded-lg border px-2 py-1 text-[11px]"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+              title={m.hardwareNote}
+            >
+              <div style={{ color: "var(--text-dim)" }}>{m.date}</div>
+              <div
+                className="font-semibold"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {m.jPerTh} J/TH
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   if (modelId === "cycle-phase") {
     return (
       <div className="space-y-1.5">
@@ -829,9 +971,17 @@ export function SignalGrid({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const metadataList = useMemo(
-    () => (models.metadata.length === 11 ? models.metadata : [...MODEL_METADATA]),
+    () =>
+      models.metadata.length === MODEL_METADATA.length
+        ? models.metadata
+        : [...MODEL_METADATA],
     [models.metadata],
   );
+  const coreCount = useMemo(
+    () => metadataList.filter((m) => m.category === "core").length,
+    [metadataList],
+  );
+  const overlayCount = metadataList.length - coreCount;
 
   const liveSignalMap = useMemo(
     () => new Map(live.signals.map((s) => [s.id, s])),
@@ -902,7 +1052,7 @@ export function SignalGrid({
   return (
     <section
       id="signal-scorecard"
-      aria-label="11-Model Multi-Factor Signal Scorecard Grid"
+      aria-label={`${metadataList.length}-Model Multi-Factor Signal Scorecard Grid`}
       className="space-y-4"
       data-testid="signal-grid"
     >
@@ -919,15 +1069,15 @@ export function SignalGrid({
             className="mt-0.5 text-xl font-bold tracking-tight sm:text-2xl"
             style={{ color: "var(--text-primary)" }}
           >
-            Multi-Factor Signal Scorecard (5 Core Pillars + 6 Context Overlays)
+            Multi-Factor Signal Scorecard ({coreCount} Core Pillars + {overlayCount} Context Overlays)
           </h2>
           <p
             className="mt-1 max-w-3xl text-sm"
             style={{ color: "var(--text-muted)" }}
           >
-            5 equal-weight Core Voting pillars (60% Valuation / 20% Macro
+            {coreCount} equal-weight Core Voting pillars (60% Valuation / 20% Macro
             Liquidity / 20% Perp Funding) normalized via causal EWMA empirical
-            percentiles, paired with 6 Non-Voting Context overlays. Every pillar
+            percentiles, paired with {overlayCount} Non-Voting Context overlays. Every pillar
             discloses its window-matched Unconditional BTC Base Rate, Δ vs Base
             Rate, anchor-locked episode count, and exact failure modes.
           </p>
@@ -945,9 +1095,9 @@ export function SignalGrid({
           >
             {(
               [
-                { id: "all", label: "All (11)" },
-                { id: "core", label: "Core Voting (5)" },
-                { id: "overlay", label: "Context (6)" },
+                { id: "all", label: `All (${metadataList.length})` },
+                { id: "core", label: `Core Voting (${coreCount})` },
+                { id: "overlay", label: `Context (${overlayCount})` },
               ] as const
             ).map((tab) => (
               <button
@@ -1055,7 +1205,7 @@ export function SignalGrid({
         </div>
       ) : null}
 
-      {/* 11-Model Responsive Card Grid */}
+      {/* Responsive Model Card Grid */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {filteredModels.map((meta) => {
           const coreId: SignalId | null =
@@ -1068,7 +1218,8 @@ export function SignalGrid({
             !isCore &&
             (meta.id === "cycle-lows" ||
               meta.id === "log-log-peaks" ||
-              meta.id === "btc-gold")
+              meta.id === "btc-gold" ||
+              meta.id === "miner-floor")
               ? liveOverlayMap.get(meta.id)
               : undefined;
           const backtest = coreId ? detailedBacktests.get(coreId) : undefined;

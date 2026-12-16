@@ -70,6 +70,9 @@ export interface ChartTimelinePoint {
   deepCapitulation: number | null;
   sma200w: number | null;
   sma200d: number | null;
+  minerElecFloor: number | null;
+  minerProdCost: number | null;
+  minerElecRatio: number | null;
   linearCeiling: number | null;
   linearFloor: number | null;
   semiLogCagr: number | null;
@@ -151,6 +154,7 @@ export interface HudModelReading {
   primaryValue: number | null;
   secondaryValue?: number | null;
   gapPct: number | null;
+  ratioValue?: number | null;
   secondaryLabel?: string;
   textValue?: string;
 }
@@ -289,6 +293,9 @@ export function prepareChartDataset(
         realizedPrice !== null ? realizedPrice * 0.75 : null,
       sma200w: positiveOrNull(row.sma200w),
       sma200d: positiveOrNull(row.sma200d),
+      minerElecFloor: positiveOrNull(row.models.minerElecFloor),
+      minerProdCost: positiveOrNull(row.models.minerProdCost),
+      minerElecRatio: positiveOrNull(row.gaps.minerElecRatio),
       linearCeiling: positiveOrNull(row.models.linearCeiling),
       linearFloor: positiveOrNull(row.models.linearFloor),
       semiLogCagr,
@@ -329,6 +336,7 @@ export function prepareChartDataset(
   const clSig = liveOverlayMap.get("cycle-lows");
   const llSig = liveOverlayMap.get("log-log-peaks");
   const bgSig = liveOverlayMap.get("btc-gold");
+  const mfSig = liveOverlayMap.get("miner-floor");
 
   const livePowerLawFair =
     positiveOrNull(plSig?.modelValue) ??
@@ -452,6 +460,15 @@ export function prepareChartDataset(
       ? Boolean(bgSig.goldDriven)
       : Boolean(liveBtcGold?.goldDriven ?? lastHist.goldDriven);
 
+  const liveMinerElecFloor =
+    positiveOrNull(mfSig?.modelValue) ?? lastHist.minerElecFloor;
+  const liveMinerProdCost =
+    positiveOrNull(mfSig?.secondaryModelValue) ?? lastHist.minerProdCost;
+  const liveMinerElecRatio =
+    liveMinerElecFloor !== null && liveMinerElecFloor > 0 && livePrice > 0
+      ? roundTo(livePrice / liveMinerElecFloor, 4)
+      : (positiveOrNull(mfSig?.ratio) ?? lastHist.minerElecRatio);
+
   const hydratedTodayFields = {
     blockHeight: liveHeight,
     price: livePrice,
@@ -464,6 +481,9 @@ export function prepareChartDataset(
     deepCapitulation: liveDeepCapitulation,
     sma200w: liveSma200w,
     sma200d: liveSma200d,
+    minerElecFloor: liveMinerElecFloor,
+    minerProdCost: liveMinerProdCost,
+    minerElecRatio: liveMinerElecRatio,
     linearCeiling: liveLinearCeiling,
     linearFloor: liveLinearFloor,
     semiLogCagr: liveSemiLogCagr,
@@ -511,6 +531,9 @@ export function prepareChartDataset(
       deepCapitulation: null,
       sma200w: null,
       sma200d: null,
+      minerElecFloor: null,
+      minerProdCost: null,
+      minerElecRatio: null,
       linearCeiling: positiveOrNull(p.linearCeiling),
       linearFloor: positiveOrNull(p.linearFloor),
       semiLogCagr: positiveOrNull(p.semiLogCagr),
@@ -760,6 +783,18 @@ export function buildHudSnapshotFromPoint(
           gapPct: pctGap(btcPrice, point.sma200w),
         });
         break;
+      case "minerFloor":
+        models.push({
+          key,
+          label: "Miner Elec Floor",
+          color,
+          primaryValue: point.minerElecFloor,
+          secondaryValue: point.minerProdCost,
+          secondaryLabel: "All-In Prod",
+          ratioValue: point.minerElecRatio,
+          gapPct: pctGap(btcPrice, point.minerElecFloor),
+        });
+        break;
       case "sma200d":
         models.push({
           key,
@@ -895,6 +930,9 @@ export function lookupHudSnapshot(
       deepCapitulation: null,
       sma200w: null,
       sma200d: null,
+      minerElecFloor: null,
+      minerProdCost: null,
+      minerElecRatio: null,
       linearCeiling: null,
       linearFloor: null,
       semiLogCagr: null,
@@ -1167,6 +1205,10 @@ export function buildMasterChartOption(
     if (prefs.visibleOverlays.deepCapitulation)
       considerY(x, pt.deepCapitulation);
     if (prefs.visibleOverlays.sma200w) considerY(x, pt.sma200w);
+    if (prefs.visibleOverlays.minerFloor) {
+      considerY(x, pt.minerElecFloor);
+      considerY(x, pt.minerProdCost);
+    }
     if (prefs.visibleOverlays.sma200d) considerY(x, pt.sma200d);
     if (prefs.visibleOverlays.linearChannel) {
       considerY(x, pt.linearCeiling);
@@ -1524,6 +1566,39 @@ export function buildMasterChartOption(
 
   if (prefs.visibleOverlays.sma200w) {
     pushOverlayLine("sma200w", "line", (p) => p.sma200w, { width: 1.6 });
+  }
+
+  if (prefs.visibleOverlays.minerFloor) {
+    const triples: Array<[number, number, number]> = [];
+    for (const pt of historicalPoints) {
+      if (pt.minerElecFloor !== null && pt.minerProdCost !== null) {
+        triples.push([xOf(pt), pt.minerElecFloor, pt.minerProdCost]);
+      }
+    }
+    if (triples.length > 1) {
+      series.push(
+        buildBandCustomSeries(
+          "minerFloor-band",
+          triples,
+          colorFor("minerFloor"),
+          spotlightOverlay === "minerFloor"
+            ? 0.26
+            : spotlightOverlay
+              ? 0.03
+              : isDark
+                ? 0.14
+                : 0.12,
+        ),
+      );
+    }
+    pushOverlayLine("minerFloor", "elec", (p) => p.minerElecFloor, {
+      width: 1.7,
+    });
+    pushOverlayLine("minerFloor", "prod", (p) => p.minerProdCost, {
+      width: 1.2,
+      opacity: 0.65,
+      histLineType: "dashed",
+    });
   }
 
   if (prefs.visibleOverlays.sma200d) {

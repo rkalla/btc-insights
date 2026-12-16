@@ -194,11 +194,37 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.ok(summaryRaw.length < 3072, `Expected compact summary.json, got ${summaryRaw.length}B`);
     assert.equal(models.projections2027To2040.length, 168);
     assert.equal(live.signals.length, 5);
-    assert.equal(live.overlays.length, 3);
-    assert.equal(models.metadata.length, 11);
+    assert.equal(live.overlays.length, 4);
+    assert.equal(models.metadata.length, 12);
+    assert.ok(models.minerFloor);
+    assert.equal(models.minerFloor.assumptions.electricityRateUsdPerKwh, 0.05);
+    assert.equal(models.minerFloor.assumptions.pue, 1.1);
+    assert.equal(models.minerFloor.assumptions.elecToTotalCostRatio, 0.6);
+    assert.ok(
+      models.minerFloor.latest.minerElecFloor !== null &&
+        models.minerFloor.latest.minerElecFloor > 0,
+    );
+    assert.ok(
+      models.minerFloor.latest.minerProdCost !== null &&
+        models.minerFloor.latest.minerProdCost > models.minerFloor.latest.minerElecFloor!,
+    );
+    assert.ok(
+      models.minerFloor.floorStats.below125x.totalEpisodes >= 4 &&
+        models.minerFloor.floorStats.below125x.forward1y.episodeCount >= 4,
+    );
+    const minerLiveOverlay = live.overlays.find((o) => o.id === "miner-floor");
+    assert.ok(minerLiveOverlay);
+    assert.equal(minerLiveOverlay.score, null);
+    assert.ok(minerLiveOverlay.modelValue !== null && minerLiveOverlay.modelValue > 0);
+    assert.ok(
+      minerLiveOverlay.secondaryModelValue !== undefined &&
+        minerLiveOverlay.secondaryModelValue !== null &&
+        minerLiveOverlay.secondaryModelValue > minerLiveOverlay.modelValue!,
+    );
     const llmsTxt = readFileSync(join(root, "llms.txt"), "utf8");
     assert.ok(llmsTxt.includes("Schema Version: 3"));
     assert.ok(llmsTxt.includes("5 Core Voting Pillars"));
+    assert.ok(llmsTxt.includes("Miner Electrical Production Cost"));
   });
 
   test("full live vendor failure exits cleanly without corrupting existing live.json & summary.json", async () => {
@@ -1765,5 +1791,83 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       sampleHours: 24,
       source: "deribit",
     });
+  });
+
+  test("fetchCoinMetricsDailySince requests HashRate, handles null HashRate gracefully, and live worker computes live miner-floor spot ratio", async () => {
+    let requestedUrl = "";
+    const mockFetch: typeof fetch = async (input) => {
+      requestedUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              time: "2026-12-13T00:00:00.000000000Z",
+              PriceUSD: "47662.06",
+              CapMVRVCur: "0.94",
+              BlkCnt: "144",
+              HashRate: "1050000000.5",
+            },
+            {
+              time: "2026-12-14T00:00:00.000000000Z",
+              PriceUSD: "46500.00",
+              CapMVRVCur: "0.92",
+              BlkCnt: "140",
+              HashRate: null,
+            },
+          ],
+          next_page_url: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const bars = await fetchCoinMetricsDailySince(
+      "2026-12-13",
+      {},
+      { fetchImpl: mockFetch, sleepImpl: noSleep, maxRetries: 0 },
+    );
+    assert.ok(requestedUrl.includes("HashRate"));
+    assert.equal(bars.length, 2);
+    assert.equal(bars[0]!.hashRate, 1_050_000_000.5);
+    assert.equal(bars[1]!.hashRate, null);
+
+    // Live worker updates miner-floor ratio using live spot vs latest daily elecFloor, carrying daily asOfDate honestly
+    const seed = loadSeedDataset();
+    const built = buildDailyArtifacts(
+      seed.btc,
+      seed.gold,
+      seed.macro,
+      seed.funding,
+      "2026-12-12T23:59:59.000Z",
+    );
+    const elecFloor = built.snapshot.latestMinerFloor!.elecFloor!;
+    assert.ok(elecFloor > 40_000);
+    const liveSpot = Math.round(elecFloor * 1.5);
+    const { live } = computeLiveDocuments(
+      built.snapshot,
+      {
+        spotPriceUsd: liveSpot,
+        change24hPct: 5.0,
+        spotSource: "coinbase",
+        spotStale: false,
+        spotAsOf: "2026-12-13T12:00:00.000Z",
+        blockHeight: built.snapshot.latestBtc.blockHeight + 72,
+        blockHeightSource: "mempool.space",
+        blockHeightStale: false,
+        blockHeightAsOf: "2026-12-13T12:00:00.000Z",
+        goldPriceUsd: built.snapshot.latestGold.closeUsd,
+        goldFilled: false,
+        goldSourceDate: built.snapshot.latestGold.sourceDate,
+        goldSource: "comex-gc-f",
+        goldStale: false,
+        goldAsOf: `${built.snapshot.latestGold.sourceDate}T21:00:00.000Z`,
+      },
+      "2026-12-13T12:00:00.000Z",
+    );
+    const mf = live.overlays.find((o) => o.id === "miner-floor");
+    assert.ok(mf);
+    assert.equal(mf.asOfDate, "2026-12-12");
+    assert.equal(mf.modelValue, elecFloor);
+    assert.ok(mf.ratio !== undefined && mf.ratio !== null && Math.abs(mf.ratio - liveSpot / elecFloor) < 0.002);
   });
 });

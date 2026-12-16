@@ -20,7 +20,7 @@ import { computeLiveDocuments } from "../worker/live.ts";
 import { loadSeedDataset } from "../worker/run.ts";
 
 describe("Composite Signal Architecture v3 — 5 Pillars, 5 Quintiles, Regime-Break Guard & Independence", () => {
-  test("maps 0-100 across all 5 symmetric quintiles cleanly and includes metadata for all 11 models (5 core + 6 overlays)", () => {
+  test("maps 0-100 across all 5 symmetric quintiles cleanly and includes metadata for all 12 models (5 core + 7 overlays)", () => {
     assert.equal(getCompositeZone(0).id, "deep-value");
     assert.equal(getCompositeZone(19.99).id, "deep-value");
     assert.equal(getCompositeZone(20).id, "value");
@@ -29,13 +29,17 @@ describe("Composite Signal Architecture v3 — 5 Pillars, 5 Quintiles, Regime-Br
     assert.equal(getCompositeZone(80).id, "overheated");
     assert.equal(getCompositeZone(100).id, "overheated");
 
-    assert.equal(MODEL_METADATA.length, 11);
+    assert.equal(MODEL_METADATA.length, 12);
     const core = MODEL_METADATA.filter((m) => m.category === "core");
     const overlays = MODEL_METADATA.filter((m) => m.category === "overlay");
     assert.equal(core.length, 5);
-    assert.equal(overlays.length, 6);
+    assert.equal(overlays.length, 7);
     for (const c of core) assert.equal(c.weight, 0.2);
     for (const o of overlays) assert.equal(o.weight, 0);
+    const minerMeta = overlays.find((m) => m.id === "miner-floor");
+    assert.ok(minerMeta);
+    assert.equal(minerMeta.weight, 0);
+    assert.ok(minerMeta.whereItBreaks.length > 40);
   });
 
   test("causally redistributes weights (25/25/25/25/0) when derivatives-funding is null during warmup", () => {

@@ -9,6 +9,7 @@ import {
 } from "../../shared/models/log-log-peaks.ts";
 import { computeFundingSeries } from "../../shared/models/funding.ts";
 import { computeMacroLiquiditySeries } from "../../shared/models/macro-liquidity.ts";
+import { computeMinerCostSeries } from "../../shared/models/miner-cost.ts";
 import { computeMvrvSeries } from "../../shared/models/onchain.ts";
 import { computePowerLawSeries } from "../../shared/models/power-law.ts";
 import { computeTechnicalSeries } from "../../shared/models/technical.ts";
@@ -30,6 +31,7 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
   const fullMacro = computeMacroLiquiditySeries(macro);
   const fullFunding = computeFundingSeries(funding);
   const fullBtcGold = computeBtcGoldSeries(btc, gold);
+  const fullMinerCost = computeMinerCostSeries(btc);
   const fullDaily = buildDailyArtifacts(
     btc,
     gold,
@@ -196,6 +198,11 @@ describe("Strict Prefix-Invariance (Zero Look-Ahead Bias Audit)", () => {
         computeBtcGoldSeries(prefixBtc, prefixGold).points[t],
         fullBtcGold.points[t],
         `btc-gold prefix mismatch on ${date}`,
+      );
+      assert.deepStrictEqual(
+        computeMinerCostSeries(prefixBtc).points[t],
+        fullMinerCost.points[t],
+        `miner-cost prefix mismatch on ${date}`,
       );
 
       const prefixDaily = buildDailyArtifacts(

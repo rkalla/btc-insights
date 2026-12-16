@@ -135,6 +135,24 @@ test.describe("Slice 6: Unified Dashboard & Insights E2E + Accessibility Suite",
     await expect(
       page.getByTestId("overlay-pill-deepCapitulation"),
     ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("overlay-pill-minerFloor")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByTestId("hud-miner-floor")).toBeVisible();
+    await expect(page.getByTestId("crosshair-hud")).toContainText("All-In Prod:");
+    // Toggle minerFloor off & back on cleanly in OverlayControls
+    await page.getByTestId("overlay-pill-minerFloor").click();
+    await expect(page.getByTestId("overlay-pill-minerFloor")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(page.getByTestId("hud-miner-floor")).toHaveCount(0);
+    await page.getByTestId("overlay-pill-minerFloor").click();
+    await expect(page.getByTestId("overlay-pill-minerFloor")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     await expect(page.getByTestId("overlay-pill-powerLaw")).toHaveAttribute(
       "aria-pressed",
       "false",

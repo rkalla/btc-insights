@@ -358,42 +358,77 @@ function CrosshairHud({
                 style={{ backgroundColor: m.color }}
                 aria-hidden="true"
               />
-              <span style={{ color: "var(--text-muted)" }}>{m.label}</span>
-              {m.primaryValue !== null ? (
-                <span
-                  className="font-medium"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  {formatUsd(m.primaryValue, { compact: m.primaryValue >= 1000 })}
-                </span>
-              ) : m.textValue ? (
-                <span
-                  className="font-medium"
-                  style={{ color: "var(--text-primary)" }}
-                >
-                  {m.textValue}
-                </span>
+              {m.key === "minerFloor" && m.primaryValue !== null ? (
+                <>
+                  <span style={{ color: "var(--text-muted)" }}>{m.label}:</span>
+                  <span
+                    className="font-medium"
+                    style={{ color: "var(--text-primary)" }}
+                    data-testid="hud-miner-floor"
+                  >
+                    {formatUsd(m.primaryValue)}
+                  </span>
+                  {m.ratioValue !== undefined && m.ratioValue !== null ? (
+                    <span
+                      className="text-[11px] font-medium"
+                      style={{
+                        color:
+                          m.ratioValue <= 1.25
+                            ? "var(--tone-emerald)"
+                            : m.ratioValue <= 1.67
+                              ? "var(--tone-amber)"
+                              : "var(--text-secondary)",
+                      }}
+                    >
+                      ({m.ratioValue.toFixed(2)}×)
+                    </span>
+                  ) : null}
+                  {m.secondaryValue !== undefined && m.secondaryValue !== null ? (
+                    <span style={{ color: "var(--text-dim)" }}>
+                      · {m.secondaryLabel ?? "All-In Prod"}: {formatUsd(m.secondaryValue)}
+                    </span>
+                  ) : null}
+                </>
               ) : (
-                <span style={{ color: "var(--text-dim)" }}>—</span>
+                <>
+                  <span style={{ color: "var(--text-muted)" }}>{m.label}</span>
+                  {m.primaryValue !== null ? (
+                    <span
+                      className="font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {formatUsd(m.primaryValue, { compact: m.primaryValue >= 1000 })}
+                    </span>
+                  ) : m.textValue ? (
+                    <span
+                      className="font-medium"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      {m.textValue}
+                    </span>
+                  ) : (
+                    <span style={{ color: "var(--text-dim)" }}>—</span>
+                  )}
+                  {m.secondaryValue !== undefined && m.secondaryValue !== null ? (
+                    <span style={{ color: "var(--text-dim)" }}>
+                      / {formatUsd(m.secondaryValue, { compact: m.secondaryValue >= 1000 })}
+                    </span>
+                  ) : null}
+                  {m.gapPct !== null ? (
+                    <span
+                      className="text-[11px] font-medium"
+                      style={{
+                        color:
+                          m.gapPct <= 0
+                            ? "var(--tone-emerald)"
+                            : "var(--tone-rose)",
+                      }}
+                    >
+                      ({formatSignedPct(m.gapPct, 1)})
+                    </span>
+                  ) : null}
+                </>
               )}
-              {m.secondaryValue !== undefined && m.secondaryValue !== null ? (
-                <span style={{ color: "var(--text-dim)" }}>
-                  / {formatUsd(m.secondaryValue, { compact: m.secondaryValue >= 1000 })}
-                </span>
-              ) : null}
-              {m.gapPct !== null ? (
-                <span
-                  className="text-[11px] font-medium"
-                  style={{
-                    color:
-                      m.gapPct <= 0
-                        ? "var(--tone-emerald)"
-                        : "var(--tone-rose)",
-                  }}
-                >
-                  ({formatSignedPct(m.gapPct, 1)})
-                </span>
-              ) : null}
             </div>
           ))}
         </div>

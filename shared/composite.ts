@@ -57,6 +57,7 @@ export const OVERLAY_MODEL_IDS: readonly OverlayId[] = [
   "cycle-lows",
   "log-log-peaks",
   "btc-gold",
+  "miner-floor",
   "cycle-phase",
   "linear-channel",
   "vol-corridor",
@@ -177,6 +178,19 @@ export const MODEL_METADATA: readonly ModelMetadata[] = [
       "Z_4Y = (ln(R) - mean_4Y(ln R)) / std_4Y(ln R),  symmetric guard if |Δln(Gold)|/|Δln(R)| > 15%",
     whereItBreaks:
       "Sovereign gold repricing can stretch BTC/XAU for multi-quarter regimes independently of BTC/USD fundamentals; excluded from composite voting.",
+  },
+  {
+    id: "miner-floor",
+    name: "Miner Electrical Production Cost",
+    shortName: "Miner Floor",
+    category: "overlay",
+    weight: 0,
+    summary:
+      "Non-voting physical supply-side bear floor derived from Coin Metrics 14d SMA HashRate, deterministic halving issuance, and a strictly causal non-circular ASIC fleet efficiency (J/TH) curve.",
+    formula:
+      "ElecFloor = ((SMA14(HashRate) * J/TH(t) * 1.10 * 24 / 1000) * $0.05) / (144 * Subsidy),  All-In = ElecFloor / 0.60",
+    whereItBreaks:
+      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double modeled cost overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) spike P/Elec artificially; and levels depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions.",
   },
   {
     id: "cycle-phase",
@@ -579,6 +593,12 @@ export interface LiveOverlayFormatInputs {
     btcLegPct: number;
     goldLegPct: number;
   };
+  minerFloor?: {
+    elecFloor: number | null;
+    prodCost: number | null;
+    ratio: number | null;
+    asOfDate: string;
+  };
 }
 
 export function buildLiveOverlayReadings(
@@ -637,7 +657,40 @@ export function buildLiveOverlayReadings(
       : {}),
   };
 
-  return [clReading, llReading, bgReading];
+  const readings: LiveOverlayReading[] = [clReading, llReading, bgReading];
+
+  if (inputs.minerFloor) {
+    const mf = inputs.minerFloor;
+    const elecFloor =
+      mf.elecFloor !== null && Number.isFinite(mf.elecFloor) && mf.elecFloor > 0
+        ? roundTo(mf.elecFloor, 2)
+        : null;
+    const prodCost =
+      mf.prodCost !== null && Number.isFinite(mf.prodCost) && mf.prodCost > 0
+        ? roundTo(mf.prodCost, 2)
+        : null;
+    const ratio =
+      mf.ratio !== null && Number.isFinite(mf.ratio) && mf.ratio > 0
+        ? roundTo(mf.ratio, 3)
+        : null;
+    const gapPct = ratio !== null ? roundTo((ratio - 1) * 100, 2) : null;
+    readings.push({
+      id: "miner-floor",
+      name: "Miner Electrical Production Cost",
+      score: null,
+      modelValue: elecFloor,
+      secondaryModelValue: prodCost,
+      gapPct,
+      ratio,
+      asOfDate: mf.asOfDate,
+      displayReading:
+        elecFloor !== null && ratio !== null
+          ? `${ratio.toFixed(2)}× vs $${Math.round(elecFloor).toLocaleString("en-US")} elec floor${prodCost !== null ? ` (All-In $${Math.round(prodCost).toLocaleString("en-US")})` : ""}`
+          : "Unavailable",
+    });
+  }
+
+  return readings;
 }
 
 /**
