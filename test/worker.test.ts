@@ -212,6 +212,19 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
       models.minerFloor.floorStats.below125x.totalEpisodes >= 4 &&
         models.minerFloor.floorStats.below125x.forward1y.episodeCount >= 4,
     );
+    assert.ok(
+      models.minerFloor.latest.puellMultiple !== null &&
+        models.minerFloor.latest.puellMultiple > 0,
+    );
+    assert.ok(
+      models.minerFloor.latest.puell50Price !== null &&
+        models.minerFloor.latest.puell50Price > 0,
+    );
+    assert.equal(models.minerFloor.puellStats.smaWindowDays, 365);
+    assert.ok(
+      models.minerFloor.puellStats.below050x.totalEpisodes >= 4 &&
+        models.minerFloor.puellStats.below050x.totalDays > 50,
+    );
     const minerLiveOverlay = live.overlays.find((o) => o.id === "miner-floor");
     assert.ok(minerLiveOverlay);
     assert.equal(minerLiveOverlay.score, null);
@@ -221,6 +234,17 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
         minerLiveOverlay.secondaryModelValue !== null &&
         minerLiveOverlay.secondaryModelValue > minerLiveOverlay.modelValue!,
     );
+    assert.ok(
+      minerLiveOverlay.puellMultiple !== undefined &&
+        minerLiveOverlay.puellMultiple !== null &&
+        minerLiveOverlay.puellMultiple > 0,
+    );
+    assert.ok(
+      minerLiveOverlay.puell50Price !== undefined &&
+        minerLiveOverlay.puell50Price !== null &&
+        minerLiveOverlay.puell50Price > 0,
+    );
+    assert.ok(minerLiveOverlay.displayReading.includes("Puell "));
     const llmsTxt = readFileSync(join(root, "llms.txt"), "utf8");
     assert.ok(llmsTxt.includes("Schema Version: 3"));
     assert.ok(llmsTxt.includes("5 Core Voting Pillars"));
@@ -1869,11 +1893,25 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     assert.equal(mf.asOfDate, "2026-12-12");
     assert.equal(mf.modelValue, elecFloor);
     assert.ok(mf.ratio !== undefined && mf.ratio !== null && Math.abs(mf.ratio - liveSpot / elecFloor) < 0.002);
+    assert.ok(
+      mf.puellMultiple !== undefined &&
+        mf.puellMultiple !== null &&
+        mf.puellMultiple > built.models.minerFloor.latest.puellMultiple!,
+      "Expected higher live spot to raise live Puell Multiple",
+    );
+    assert.ok(
+      mf.puell50Price !== undefined &&
+        mf.puell50Price !== null &&
+        mf.puell50Price > 0,
+    );
 
-    // v7 snapshot missing latestMinerFloor is rejected so live worker rebuilds it cleanly
+    // v8 snapshot missing latestMinerFloor or puellTail365IssuanceUsd is rejected so live worker rebuilds it cleanly
     const brokenSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
     delete brokenSnap.latestMinerFloor;
     assert.equal(isValidDailySnapshot(brokenSnap), false);
+    const missingPuellSnap = structuredClone(built.snapshot) as unknown as Record<string, unknown>;
+    delete missingPuellSnap.puellTail365IssuanceUsd;
+    assert.equal(isValidDailySnapshot(missingPuellSnap), false);
     assert.equal(isValidDailySnapshot(built.snapshot), true);
   });
 });

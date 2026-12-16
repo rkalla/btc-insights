@@ -38,7 +38,10 @@ import {
   computeMacroLiquiditySeries,
 } from "../shared/models/macro-liquidity.ts";
 import { computeMvrvSeries } from "../shared/models/onchain.ts";
-import { computeMinerCostSeries } from "../shared/models/miner-cost.ts";
+import {
+  computeMinerCostSeries,
+  computePuellMultipleSeries,
+} from "../shared/models/miner-cost.ts";
 import { computePowerLawSeries } from "../shared/models/power-law.ts";
 import { computeTechnicalSeries } from "../shared/models/technical.ts";
 import {
@@ -81,7 +84,7 @@ import {
   type VendorEnvConfig,
 } from "./vendors.ts";
 
-export const DAILY_SNAPSHOT_VERSION = 7;
+export const DAILY_SNAPSHOT_VERSION = 8;
 
 /**
  * Canonical settlement timestamp suffix for daily COMEX GC=F closes.
@@ -140,6 +143,7 @@ export interface DailySnapshotState {
     hashRateEh: number | null;
     fleetEfficiencyJPerTh: number | null;
   };
+  puellTail365IssuanceUsd: number[];
   cycleAthDate: ISODate;
   cycleAthPrice: number;
 }
@@ -289,6 +293,7 @@ export function buildDailyArtifacts(
   const logLogPeaks = computeLogLogPeaksSeries(btcRows);
   const btcGold = computeBtcGoldSeries(btcRows, goldRows);
   const minerCost = computeMinerCostSeries(btcRows);
+  const puellSeries = computePuellMultipleSeries(btcRows);
   const volatility = computeRealizedVolatilitySeries(btcRows);
 
   const historyRows: HistoryDailyRow[] = [];
@@ -418,7 +423,7 @@ export function buildDailyArtifacts(
 
   const independence = computeArchitectureIndependence(historyRows);
   const backtest = runFullBacktestSuite(historyRows);
-  const minerFloor = computeMinerFloorSummary(historyRows, minerCost);
+  const minerFloor = computeMinerFloorSummary(historyRows, minerCost, puellSeries);
 
   const models: ModelsDocument = {
     schemaVersion: 3,
@@ -523,6 +528,7 @@ export function buildDailyArtifacts(
       hashRateEh: minerFloor.latest.hashRateEh,
       fleetEfficiencyJPerTh: minerFloor.latest.fleetEfficiencyJPerTh,
     },
+    puellTail365IssuanceUsd: puellSeries.tail365IssuanceUsd,
     cycleAthDate,
     cycleAthPrice,
   };
@@ -595,6 +601,8 @@ export function buildDailyArtifacts(
       elecFloor: latestRow.models.minerElecFloor,
       prodCost: latestRow.models.minerProdCost,
       ratio: latestRow.gaps.minerElecRatio,
+      puellMultiple: puellSeries.latest?.puellMultiple ?? null,
+      puell50Price: puellSeries.latest?.puell50Price ?? null,
       asOfDate,
     },
   });

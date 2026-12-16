@@ -34,6 +34,11 @@ export const BLOCKS_PER_HALVING = 210_000;
 export const NOMINAL_BLOCKS_PER_DAY = 144;
 export const INITIAL_BLOCK_SUBSIDY_BTC = 50;
 
+/** Trailing causal SMA window (days) for the nominal Puell Multiple companion metric. */
+export const PUELL_SMA_WINDOW = 365;
+/** Deep miner revenue-stress threshold for the Puell Multiple (< 0.50x trailing 1Y average). */
+export const PUELL_STRESS_THRESHOLD = 0.5;
+
 /**
  * Versioned piecewise log-linear ASIC fleet efficiency milestones (J/TH).
  *
@@ -315,5 +320,218 @@ export function computeMinerCostSeries(
   return {
     points,
     latest: points.length > 0 ? points[points.length - 1]! : null,
+  };
+}
+
+export interface PuellMultiplePoint {
+  date: ISODate;
+  nominalDailyIssuanceBtc: number;
+  dailyIssuanceUsd: number | null;
+  sma365IssuanceUsd: number | null;
+  puellMultiple: number | null;
+  puell50Price: number | null;
+}
+
+export interface PuellMultipleSeriesResult {
+  points: PuellMultiplePoint[];
+  latest: PuellMultiplePoint | null;
+  tail365IssuanceUsd: number[];
+}
+
+export interface LivePuellMultipleResult {
+  nominalDailyIssuanceBtc: number;
+  dailyIssuanceUsd: number | null;
+  sma365IssuanceUsd: number | null;
+  puellMultiple: number | null;
+  puell50Price: number | null;
+}
+
+function resolvePuellWindowDays(rawWindowDays: number | undefined): number {
+  const value =
+    typeof rawWindowDays === "number" && Number.isFinite(rawWindowDays)
+      ? rawWindowDays
+      : PUELL_SMA_WINDOW;
+  return Math.max(1, Math.floor(value));
+}
+
+/**
+ * Strictly causal nominal Puell Multiple series (Issue #123, companion to #96).
+ *
+ * Uses deterministic nominal issuance (`144 * blockSubsidy(blockHeight)`) rather than
+ * noisy realized daily `blkCnt` so Poisson block-arrival variance does not distort the
+ * multiple. Outside 365-day post-halving windows, nominal subsidy is constant and
+ * `puellMultiple` is algebraically identical to `priceUsd / SMA_365(priceUsd)`.
+ *
+ * Direct window sums eliminate cumulative IEEE-754 drift and guarantee bit-exact parity
+ * with `scoreLivePuellMultiple`. Strictly non-voting companion telemetry only.
+ */
+export function computePuellMultipleSeries(
+  rows: readonly Pick<BtcDailySeedRow, "date" | "priceUsd" | "blockHeight">[],
+  options: {
+    smaWindowDays?: number;
+  } = {},
+): PuellMultipleSeriesResult {
+  const windowDays = resolvePuellWindowDays(options.smaWindowDays);
+  const n = rows.length;
+  const dailyIssuanceUsdVals = new Array<number | null>(n);
+  const nominalIssuanceVals = new Array<number>(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const row = rows[i]!;
+    const validHeight = Number.isFinite(row.blockHeight) && row.blockHeight >= 0;
+    const nominalBtc = validHeight ? computeNominalDailyIssuance(row.blockHeight) : 0;
+    nominalIssuanceVals[i] = nominalBtc;
+    dailyIssuanceUsdVals[i] =
+      validHeight &&
+      Number.isFinite(row.priceUsd) &&
+      row.priceUsd > 0 &&
+      Number.isFinite(nominalBtc) &&
+      nominalBtc > 0
+        ? nominalBtc * row.priceUsd
+        : null;
+  }
+
+  const points: PuellMultiplePoint[] = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const row = rows[i]!;
+    const nominalDailyIssuanceBtc = nominalIssuanceVals[i]!;
+    const dailyIssuanceUsd = dailyIssuanceUsdVals[i]!;
+
+    let sma365IssuanceUsd: number | null = null;
+    let puellMultiple: number | null = null;
+    let puell50Price: number | null = null;
+
+    if (
+      i >= windowDays - 1 &&
+      dailyIssuanceUsd !== null &&
+      nominalDailyIssuanceBtc > 0
+    ) {
+      let sum = 0;
+      let allValid = true;
+      for (let j = i - windowDays + 1; j <= i; j += 1) {
+        const v = dailyIssuanceUsdVals[j]!;
+        if (v === null || !Number.isFinite(v) || v <= 0) {
+          allValid = false;
+          break;
+        }
+        sum += v;
+      }
+      if (allValid && sum > 0) {
+        sma365IssuanceUsd = sum / windowDays;
+        puellMultiple = dailyIssuanceUsd / sma365IssuanceUsd;
+        puell50Price =
+          (PUELL_STRESS_THRESHOLD * sma365IssuanceUsd) / nominalDailyIssuanceBtc;
+      }
+    }
+
+    points[i] = {
+      date: row.date,
+      nominalDailyIssuanceBtc,
+      dailyIssuanceUsd,
+      sma365IssuanceUsd,
+      puellMultiple,
+      puell50Price,
+    };
+  }
+
+  const tailStart = Math.max(0, n - windowDays);
+  const tail365IssuanceUsd: number[] = [];
+  for (let i = tailStart; i < n; i += 1) {
+    const v = dailyIssuanceUsdVals[i]!;
+    if (v !== null && Number.isFinite(v) && v > 0) {
+      tail365IssuanceUsd.push(v);
+    }
+  }
+
+  return {
+    points,
+    latest: n > 0 ? points[n - 1]! : null,
+    tail365IssuanceUsd,
+  };
+}
+
+/**
+ * Evaluates live Puell Multiple and implied 0.50x BTC price against live spot and
+ * live block height using the trailing daily USD issuance tail from daily-snapshot.json.
+ * Supports `replaceLast` parity matching `scoreLiveTechnical` in `shared/models/technical.ts`.
+ */
+export function scoreLivePuellMultiple(
+  liveSpotUsd: number,
+  liveBlockHeight: number,
+  tailIssuanceUsd: readonly number[],
+  options: {
+    replaceLast?: boolean;
+    smaWindowDays?: number;
+  } = {},
+): LivePuellMultipleResult {
+  const windowDays = resolvePuellWindowDays(options.smaWindowDays);
+  const validHeight = Number.isFinite(liveBlockHeight) && liveBlockHeight >= 0;
+  const nominalDailyIssuanceBtc = validHeight
+    ? computeNominalDailyIssuance(liveBlockHeight)
+    : 0;
+  const dailyIssuanceUsd =
+    validHeight &&
+    Number.isFinite(liveSpotUsd) &&
+    liveSpotUsd > 0 &&
+    Number.isFinite(nominalDailyIssuanceBtc) &&
+    nominalDailyIssuanceBtc > 0
+      ? nominalDailyIssuanceBtc * liveSpotUsd
+      : null;
+
+  if (dailyIssuanceUsd === null || nominalDailyIssuanceBtc <= 0) {
+    return {
+      nominalDailyIssuanceBtc,
+      dailyIssuanceUsd,
+      sma365IssuanceUsd: null,
+      puellMultiple: null,
+      puell50Price: null,
+    };
+  }
+
+  const baseTail = options.replaceLast
+    ? tailIssuanceUsd.slice(0, -1)
+    : tailIssuanceUsd;
+
+  if (baseTail.length < windowDays - 1) {
+    return {
+      nominalDailyIssuanceBtc,
+      dailyIssuanceUsd,
+      sma365IssuanceUsd: null,
+      puellMultiple: null,
+      puell50Price: null,
+    };
+  }
+
+  let sum = 0;
+  const sliceStart = baseTail.length - (windowDays - 1);
+  for (let i = sliceStart; i < baseTail.length; i += 1) {
+    const v = baseTail[i]!;
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
+      return {
+        nominalDailyIssuanceBtc,
+        dailyIssuanceUsd,
+        sma365IssuanceUsd: null,
+        puellMultiple: null,
+        puell50Price: null,
+      };
+    }
+    sum += v;
+  }
+  sum += dailyIssuanceUsd;
+
+  const sma365IssuanceUsd = sum / windowDays;
+  const puellMultiple =
+    sma365IssuanceUsd > 0 ? dailyIssuanceUsd / sma365IssuanceUsd : null;
+  const puell50Price =
+    sma365IssuanceUsd > 0
+      ? (PUELL_STRESS_THRESHOLD * sma365IssuanceUsd) / nominalDailyIssuanceBtc
+      : null;
+
+  return {
+    nominalDailyIssuanceBtc,
+    dailyIssuanceUsd,
+    sma365IssuanceUsd,
+    puellMultiple,
+    puell50Price,
   };
 }

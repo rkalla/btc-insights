@@ -518,11 +518,17 @@ export interface MinerFloorSummary {
     minerElecFloor: number | null;
     minerProdCost: number | null;
     minerElecRatio: number | null;
+    puellMultiple: number | null;
+    puell50Price: number | null;
   };
   milestones: MinerFloorMilestone[];
   floorStats: {
     below125x: MinerFloorBreachStats;
     below100x: MinerFloorBreachStats;
+  };
+  puellStats: {
+    smaWindowDays: number;
+    below050x: MinerFloorBreachStats;
   };
 }
 
@@ -614,6 +620,8 @@ export interface LiveOverlayReading {
   secondaryModelValue?: number | null;
   gapPct: number | null;
   ratio?: number | null;
+  puellMultiple?: number | null;
+  puell50Price?: number | null;
   asOfDate?: ISODate;
   displayReading: string;
   goldDriven?: boolean;

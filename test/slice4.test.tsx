@@ -494,6 +494,54 @@ describe("Slice 4: Component rendering & Volatility/Backtest option builders", (
     );
     assert.ok(highGapMatch);
     assert.equal(highGapMatch[1], "var(--text-secondary)");
+
+    // Companion Puell Multiple row renders inside Miner Electrical Floor card with live values & asymmetric colors
+    const stressPuellLive: LiveDocument = {
+      ...live,
+      overlays: live.overlays.map((o) =>
+        o.id === "miner-floor"
+          ? { ...o, puellMultiple: 0.42, puell50Price: 38_500 }
+          : o,
+      ),
+    };
+    const stressPuellHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={stressPuellLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    assert.ok(stressPuellHtml.includes('data-testid="miner-floor-puell-row"'));
+    assert.ok(stressPuellHtml.includes("Puell Multiple (Rev / 365d Avg):"));
+    assert.ok(stressPuellHtml.includes("0.42×"));
+    assert.ok(stressPuellHtml.includes("0.50× line $38,500"));
+    assert.ok(stressPuellHtml.includes("Price / 365D SMA"));
+    assert.ok(
+      stressPuellHtml.includes('style="color:var(--tone-emerald)">0.42×'),
+      "Expected <0.50x Puell Multiple to highlight in emerald",
+    );
+
+    const elevatedPuellLive: LiveDocument = {
+      ...live,
+      overlays: live.overlays.map((o) =>
+        o.id === "miner-floor"
+          ? { ...o, puellMultiple: 1.85, puell50Price: 41_200 }
+          : o,
+      ),
+    };
+    const elevatedPuellHtml = renderToStaticMarkup(
+      <SignalGrid
+        history={history}
+        models={models}
+        live={elevatedPuellLive}
+        onSpotlightModel={() => {}}
+      />,
+    );
+    assert.ok(
+      elevatedPuellHtml.includes('style="color:var(--text-primary)">1.85×'),
+      "Expected >0.75x Puell Multiple to stay neutral (never rose/red)",
+    );
   });
 
   test("VolatilityLab roadmap & explorer render all 3 decay curves, Cycles 5-7 numbering, and troughMultiplier static floor", () => {

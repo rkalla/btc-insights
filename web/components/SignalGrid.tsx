@@ -112,9 +112,9 @@ const MODEL_ORIGINS: Readonly<Record<AllModelId, ModelOriginInfo>> = {
   "miner-floor": {
     origin: "Physical Supply-Side Miner Economics (Coin Metrics HashRate + Versioned ASIC J/TH Curve)",
     thesis:
-      "Estimates Bitcoin's electrical production floor and all-in production cost band (÷0.60) using strictly causal 14-day SMA Coin Metrics HashRate, deterministic halving issuance (144 × subsidy), and a price-independent ASIC fleet efficiency curve (2014–2026). Non-circular & non-voting.",
+      "Estimates Bitcoin's electrical production floor and all-in production cost band (÷0.60) using strictly causal 14-day SMA Coin Metrics HashRate, deterministic halving issuance (144 × subsidy), and a price-independent ASIC fleet efficiency curve (2014–2026), paired with nominal Puell Multiple companion revenue telemetry. Non-circular & non-voting.",
     caveat:
-      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double cost per BTC overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) distort P/Elec sharply upward; and floors depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions.",
+      "Secular margin compression breaks sell/top signals (peak P/Elec decayed across cycles); halvings double cost per BTC overnight (step-function discontinuity); geopolitical hashrate shocks (e.g. June 2021 China ban) distort P/Elec sharply upward; floors depend on modeled $0.05/kWh electricity, 1.10 PUE, and fleet J/TH lag assumptions; and companion Puell Multiple reduces identically to Price / 365D SMA outside 1-year post-halving windows while its 0.50× threshold is subject to volatility compression and halving-day step drops.",
     chartTargetLabel: "Miner Floor",
   },
   "cycle-phase": {
@@ -685,69 +685,125 @@ function OverlayContextStrip({
           ) : null}
         </div>
       ) : modelId === "miner-floor" ? (
-        <div className="space-y-1.5">
-          {models.minerFloor ? (
-            <>
-              <div
-                className="font-mono-tabular inline-flex flex-wrap items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold"
-                style={{
-                  backgroundColor: "var(--bg-surface)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-primary)",
-                }}
-                data-testid="miner-floor-assumptions-pill"
-              >
-                <span>
-                  ${models.minerFloor.assumptions.electricityRateUsdPerKwh.toFixed(2)}/kWh
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{models.minerFloor.assumptions.pue.toFixed(2)} PUE</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {models.minerFloor.latest.fleetEfficiencyJPerTh !== null
-                    ? `${models.minerFloor.latest.fleetEfficiencyJPerTh.toFixed(1)} J/TH`
-                    : "— J/TH"}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {models.minerFloor.latest.hashRateEh !== null
-                    ? `${Math.round(models.minerFloor.latest.hashRateEh).toLocaleString("en-US")} EH/s`
-                    : "— EH/s"}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span style={{ color: "var(--tone-amber)" }}>Non-Voting</span>
-              </div>
-              <p
-                className="font-mono-tabular text-[11px] leading-relaxed"
-                style={{ color: "var(--text-secondary)" }}
-                data-testid="miner-floor-breach-context"
-              >
-                Floor breaches (2014–Present):{" "}
-                <strong>
-                  &lt;1.25× ({models.minerFloor.floorStats.below125x.totalEpisodes} ep,{" "}
-                  {models.minerFloor.floorStats.below125x.totalDays}d)
-                </strong>
-                {models.minerFloor.floorStats.below125x.forward1y.episodeCount > 0
-                  ? ` — 1Y completed: ${models.minerFloor.floorStats.below125x.forward1y.winCount}/${models.minerFloor.floorStats.below125x.forward1y.episodeCount} wins (med ${formatMedianReturn(models.minerFloor.floorStats.below125x.forward1y)})`
-                  : ""}
-                {" · "}
-                <strong>
-                  &lt;1.00× ({models.minerFloor.floorStats.below100x.totalEpisodes} ep,{" "}
-                  {models.minerFloor.floorStats.below100x.totalDays}d)
-                </strong>
-                . All-in band = Elec ÷ {models.minerFloor.assumptions.elecToTotalCostRatio.toFixed(2)}.
-              </p>
-            </>
-          ) : (
-            <p
-              className="font-mono-tabular text-[11px] leading-relaxed"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              $0.05/kWh · 1.10 PUE · 60% Elec-to-Total Cost Ratio · Non-Voting
-              supply-side bear floor overlay.
-            </p>
-          )}
-        </div>
+        (() => {
+          const puellMultiple =
+            overlayReading?.puellMultiple ??
+            models.minerFloor?.latest.puellMultiple ??
+            null;
+          const puell50Price =
+            overlayReading?.puell50Price ??
+            models.minerFloor?.latest.puell50Price ??
+            null;
+          const puellBelow050 = models.minerFloor?.puellStats?.below050x ?? null;
+          const puellColor =
+            puellMultiple === null
+              ? "var(--text-muted)"
+              : puellMultiple < 0.5
+                ? "var(--tone-emerald)"
+                : puellMultiple <= 0.75
+                  ? "var(--tone-amber)"
+                  : "var(--text-primary)";
+
+          return (
+            <div className="space-y-1.5">
+              {models.minerFloor ? (
+                <>
+                  <div
+                    className="font-mono-tabular inline-flex flex-wrap items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }}
+                    data-testid="miner-floor-assumptions-pill"
+                  >
+                    <span>
+                      ${models.minerFloor.assumptions.electricityRateUsdPerKwh.toFixed(2)}/kWh
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{models.minerFloor.assumptions.pue.toFixed(2)} PUE</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {models.minerFloor.latest.fleetEfficiencyJPerTh !== null
+                        ? `${models.minerFloor.latest.fleetEfficiencyJPerTh.toFixed(1)} J/TH`
+                        : "— J/TH"}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {models.minerFloor.latest.hashRateEh !== null
+                        ? `${Math.round(models.minerFloor.latest.hashRateEh).toLocaleString("en-US")} EH/s`
+                        : "— EH/s"}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span style={{ color: "var(--tone-amber)" }}>Non-Voting</span>
+                  </div>
+                  <div
+                    className="font-mono-tabular rounded-lg border px-2 py-1.5 text-[11px]"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                    title="Nominal Puell Multiple = Daily Miner Issuance USD ÷ 365-day SMA of Daily Miner Issuance USD (144 × block subsidy × price). Measures miner revenue vs. 1Y average and equals Price / 365D SMA outside 1-year post-halving windows."
+                    data-testid="miner-floor-puell-row"
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                      <span style={{ color: "var(--text-muted)" }}>
+                        Puell Multiple (Rev / 365d Avg):
+                      </span>
+                      <span className="font-semibold" style={{ color: puellColor }}>
+                        {puellMultiple !== null ? `${puellMultiple.toFixed(2)}×` : "—"}
+                        {puell50Price !== null ? (
+                          <span style={{ color: "var(--text-primary)" }}>
+                            {" · "}0.50× line {formatUsd(puell50Price)}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-0.5 text-[10px] leading-snug"
+                      style={{ color: "var(--text-dim)" }}
+                    >
+                      Miner revenue vs. 1Y avg (equals Price / 365D SMA outside
+                      post-halving years)
+                      {puellBelow050 && puellBelow050.totalEpisodes > 0
+                        ? ` · <0.50×: ${puellBelow050.totalEpisodes} ep (${puellBelow050.totalDays}d)`
+                        : ""}
+                      .
+                    </p>
+                  </div>
+                  <p
+                    className="font-mono-tabular text-[11px] leading-relaxed"
+                    style={{ color: "var(--text-secondary)" }}
+                    data-testid="miner-floor-breach-context"
+                  >
+                    Floor breaches (2014–Present):{" "}
+                    <strong>
+                      &lt;1.25× ({models.minerFloor.floorStats.below125x.totalEpisodes} ep,{" "}
+                      {models.minerFloor.floorStats.below125x.totalDays}d)
+                    </strong>
+                    {models.minerFloor.floorStats.below125x.forward1y.episodeCount > 0
+                      ? ` — 1Y completed: ${models.minerFloor.floorStats.below125x.forward1y.winCount}/${models.minerFloor.floorStats.below125x.forward1y.episodeCount} wins (med ${formatMedianReturn(models.minerFloor.floorStats.below125x.forward1y)})`
+                      : ""}
+                    {" · "}
+                    <strong>
+                      &lt;1.00× ({models.minerFloor.floorStats.below100x.totalEpisodes} ep,{" "}
+                      {models.minerFloor.floorStats.below100x.totalDays}d)
+                    </strong>
+                    . All-in band = Elec ÷ {models.minerFloor.assumptions.elecToTotalCostRatio.toFixed(2)}.
+                  </p>
+                </>
+              ) : (
+                <p
+                  className="font-mono-tabular text-[11px] leading-relaxed"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  $0.05/kWh · 1.10 PUE · 60% Elec-to-Total Cost Ratio · Non-Voting
+                  supply-side bear floor overlay.
+                </p>
+              )}
+            </div>
+          );
+        })()
       ) : modelId === "cycle-phase" ? (
         <div className="space-y-1">
           <p

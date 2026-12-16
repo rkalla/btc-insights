@@ -5,11 +5,15 @@ import {
   DEFAULT_PUE,
   ELEC_TO_TOTAL_COST_RATIO,
   FLEET_EFFICIENCY_MILESTONES,
+  PUELL_SMA_WINDOW,
+  PUELL_STRESS_THRESHOLD,
   computeBlockSubsidy,
   computeMinerCostPoint,
   computeMinerCostSeries,
   computeNominalDailyIssuance,
+  computePuellMultipleSeries,
   evaluateFleetEfficiencyJPerTh,
+  scoreLivePuellMultiple,
 } from "../shared/models/miner-cost.ts";
 import { buildDailyArtifacts } from "../worker/daily.ts";
 import { loadSeedDataset } from "../worker/run.ts";
@@ -289,5 +293,197 @@ describe("shared/models/miner-cost.ts — Strictly Causal Non-Circular Miner Pro
       withHashRate.models.backtest.dcaComparison,
       perturbedHashRate.models.backtest.dcaComparison,
     );
+  });
+});
+
+describe("shared/models/miner-cost.ts — Strictly Causal Nominal Puell Multiple Companion (Issue #123)", () => {
+  test("exact formula verification across halving boundaries (210k / 420k / 630k / 840k / 1.05M) and warm-up", () => {
+    // Empty input returns empty result
+    const empty = computePuellMultipleSeries([]);
+    assert.deepEqual(empty.points, []);
+    assert.equal(empty.latest, null);
+    assert.deepEqual(empty.tail365IssuanceUsd, []);
+
+    const halvingBlocks = [210_000, 420_000, 630_000, 840_000, 1_050_000] as const;
+    for (const halvingBlock of halvingBlocks) {
+      const flatPrice = 50_000;
+      const rows = Array.from({ length: 366 }, (_, i) => ({
+        date: `2024-${String(Math.floor(i / 31) + 1).padStart(2, "0")}-${String((i % 31) + 1).padStart(2, "0")}`,
+        priceUsd: flatPrice,
+        blockHeight: i < 365 ? halvingBlock - 1 : halvingBlock,
+      }));
+
+      const res = computePuellMultipleSeries(rows);
+      // Warm-up: indices 0..363 must be null
+      for (let i = 0; i < PUELL_SMA_WINDOW - 1; i += 1) {
+        assert.equal(res.points[i]!.puellMultiple, null);
+        assert.equal(res.points[i]!.puell50Price, null);
+        assert.equal(res.points[i]!.sma365IssuanceUsd, null);
+      }
+
+      // Day 364 (index 364, pre-halving flat price): Puell = 1.0, puell50Price = 0.50 * flatPrice
+      const pre = res.points[364]!;
+      assert.ok(Math.abs(pre.puellMultiple! - 1.0) < 1e-12);
+      assert.ok(Math.abs(pre.puell50Price! - 0.5 * flatPrice) < 1e-12);
+
+      // Day 365 (index 365, halving day): issuance halves overnight while 364 prior days had pre-halving subsidy
+      const post = res.points[365]!;
+      const expectedPuell = 0.5 / (364.5 / 365);
+      const expectedPuell50 = (364.5 / 365) * flatPrice;
+      assert.ok(
+        Math.abs(post.puellMultiple! - expectedPuell) < 1e-12,
+        `Halving ${halvingBlock}: expected Puell ${expectedPuell}, got ${post.puellMultiple}`,
+      );
+      assert.ok(
+        Math.abs(post.puell50Price! - expectedPuell50) < 1e-10,
+        `Halving ${halvingBlock}: expected puell50Price ${expectedPuell50}, got ${post.puell50Price}`,
+      );
+    }
+  });
+
+  test("exact algebraic identity (< 1e-12 diff) to Price / SMA_365 outside 365-day post-halving windows, landmark checks, and strict prefix-invariance", () => {
+    const { btc } = loadSeedDataset();
+    const full = computePuellMultipleSeries(btc);
+    assert.equal(full.points.length, btc.length);
+    assert.equal(full.tail365IssuanceUsd.length, PUELL_SMA_WINDOW);
+
+    // Warm-up gate on seed dataset: first 364 days null, day 365 (index 364) non-null
+    for (let i = 0; i < PUELL_SMA_WINDOW - 1; i += 1) {
+      assert.equal(full.points[i]!.puellMultiple, null);
+      assert.equal(full.points[i]!.puell50Price, null);
+    }
+    assert.ok(full.points[PUELL_SMA_WINDOW - 1]!.puellMultiple! > 0);
+
+    // Verify exact equality (< 1e-12 diff) to Price / SMA_365(Price) whenever subsidy is constant across [i-364..i]
+    let outsideHalvingWindowCount = 0;
+    let insideHalvingWindowCount = 0;
+    for (let i = PUELL_SMA_WINDOW - 1; i < btc.length; i += 1) {
+      const startSubsidy = computeBlockSubsidy(btc[i - PUELL_SMA_WINDOW + 1]!.blockHeight);
+      const endSubsidy = computeBlockSubsidy(btc[i]!.blockHeight);
+      const pt = full.points[i]!;
+      assert.ok(pt.puellMultiple !== null && pt.puell50Price !== null);
+
+      if (startSubsidy === endSubsidy) {
+        outsideHalvingWindowCount += 1;
+        let priceSum = 0;
+        for (let j = i - PUELL_SMA_WINDOW + 1; j <= i; j += 1) {
+          priceSum += btc[j]!.priceUsd;
+        }
+        const sma365Price = priceSum / PUELL_SMA_WINDOW;
+        const expectedPuell = btc[i]!.priceUsd / sma365Price;
+        const expectedPuell50 = PUELL_STRESS_THRESHOLD * sma365Price;
+        assert.ok(
+          Math.abs(pt.puellMultiple - expectedPuell) < 1e-12,
+          `Algebraic identity violated on ${btc[i]!.date}: diff=${Math.abs(pt.puellMultiple - expectedPuell)}`,
+        );
+        assert.ok(
+          Math.abs(pt.puell50Price - expectedPuell50) < 1e-9,
+          `puell50Price identity violated on ${btc[i]!.date}: diff=${Math.abs(pt.puell50Price - expectedPuell50)}`,
+        );
+      } else {
+        insideHalvingWindowCount += 1;
+      }
+    }
+    assert.ok(outsideHalvingWindowCount > 3_500);
+    assert.ok(insideHalvingWindowCount > 1_000);
+
+    // Landmark sanity checks from issue #123
+    const at = (d: string) => full.points[btc.findIndex((r) => r.date === d)]!;
+    assert.ok(Math.abs(at("2015-01-14").puellMultiple! - 0.35) < 0.01);
+    assert.ok(Math.abs(at("2018-12-15").puellMultiple! - 0.40) < 0.01);
+    assert.ok(Math.abs(at("2020-05-11").puellMultiple! - 0.49) < 0.01);
+    assert.ok(Math.abs(at("2022-06-18").puellMultiple! - 0.44) < 0.01);
+    assert.ok(Math.abs(at("2022-11-21").puellMultiple! - 0.49) < 0.01);
+    assert.ok(Math.abs(at("2026-12-05").puellMultiple! - 0.58) < 0.01);
+    assert.ok(Math.abs(at("2026-12-12").puellMultiple! - 0.65) < 0.01);
+
+    // Strict prefix-invariance (zero look-ahead) at sampled landmarks & halvings
+    const checkDates = [
+      "2011-07-16",
+      "2011-07-17",
+      "2012-11-28",
+      "2015-01-14",
+      "2016-07-09",
+      "2018-12-15",
+      "2020-05-11",
+      "2022-06-18",
+      "2022-11-21",
+      "2024-04-20",
+      "2025-10-06",
+      "2026-12-12",
+    ] as const;
+
+    for (const date of checkDates) {
+      const k = btc.findIndex((r) => r.date === date) + 1;
+      assert.ok(k > 0, `Missing date ${date}`);
+      const prefix = computePuellMultipleSeries(btc.slice(0, k));
+      assert.deepStrictEqual(
+        prefix.points[k - 1],
+        full.points[k - 1],
+        `Puell prefix invariance violated on ${date}`,
+      );
+    }
+  });
+
+  test("scoreLivePuellMultiple matches daily series bit-for-bit on replaceLast parity and handles edge cases safely", () => {
+    const { btc } = loadSeedDataset();
+    const full = computePuellMultipleSeries(btc);
+    const latestBtc = btc[btc.length - 1]!;
+    const latestPt = full.latest!;
+
+    // Same-day replaceLast: true must match daily series bit-for-bit
+    const sameDay = scoreLivePuellMultiple(
+      latestBtc.priceUsd,
+      latestBtc.blockHeight,
+      full.tail365IssuanceUsd,
+      { replaceLast: true },
+    );
+    assert.strictEqual(sameDay.dailyIssuanceUsd, latestPt.dailyIssuanceUsd);
+    assert.strictEqual(sameDay.sma365IssuanceUsd, latestPt.sma365IssuanceUsd);
+    assert.strictEqual(sameDay.puellMultiple, latestPt.puellMultiple);
+    assert.strictEqual(sameDay.puell50Price, latestPt.puell50Price);
+
+    // Next-day (replaceLast: false) with a synthetic appended row matches computePuellMultipleSeries bit-for-bit
+    const nextRow = {
+      date: "2026-12-13",
+      priceUsd: 35_000,
+      blockHeight: latestBtc.blockHeight + 144,
+    };
+    const extended = computePuellMultipleSeries([...btc, nextRow]);
+    const nextDayLive = scoreLivePuellMultiple(
+      nextRow.priceUsd,
+      nextRow.blockHeight,
+      full.tail365IssuanceUsd,
+      { replaceLast: false },
+    );
+    assert.strictEqual(nextDayLive.puellMultiple, extended.latest!.puellMultiple);
+    assert.strictEqual(nextDayLive.puell50Price, extended.latest!.puell50Price);
+
+    // Edge cases: short tail, invalid spot, invalid blockHeight, NaN tail entry
+    const shortTail = scoreLivePuellMultiple(50_000, 900_000, [10_000_000], {
+      replaceLast: false,
+    });
+    assert.equal(shortTail.puellMultiple, null);
+    assert.equal(shortTail.puell50Price, null);
+
+    const zeroSpot = scoreLivePuellMultiple(0, 900_000, full.tail365IssuanceUsd, {
+      replaceLast: true,
+    });
+    assert.equal(zeroSpot.puellMultiple, null);
+    assert.equal(zeroSpot.puell50Price, null);
+
+    const negHeight = scoreLivePuellMultiple(50_000, -1, full.tail365IssuanceUsd, {
+      replaceLast: true,
+    });
+    assert.equal(negHeight.puellMultiple, null);
+    assert.equal(negHeight.puell50Price, null);
+
+    const badTail = [...full.tail365IssuanceUsd];
+    badTail[10] = Number.NaN;
+    const corruptedTail = scoreLivePuellMultiple(50_000, 900_000, badTail, {
+      replaceLast: true,
+    });
+    assert.equal(corruptedTail.puellMultiple, null);
+    assert.equal(corruptedTail.puell50Price, null);
   });
 });
