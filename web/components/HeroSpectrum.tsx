@@ -496,53 +496,66 @@ export function HeroSpectrum({ live }: HeroSpectrumProps) {
         </div>
 
         {/* 2. ATH Drawdown */}
-        <div
-          className="btc-inset rounded-xl p-2.5"
-          title={`Measured from the ${formatUsd(live.cyclePhase.cycleAthPrice)} daily-close ATH on ${live.cyclePhase.cycleAthDate} (Coin Metrics UTC daily close; intraday exchange wicks may be higher)`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span
-              className="font-mono-tabular text-[11px] uppercase tracking-wider"
-              style={{ color: "var(--text-muted)" }}
+        {(() => {
+          const isLiveIntradayAth =
+            live.cyclePhase.daysSinceAth === 0 &&
+            live.spot.priceUsd >= live.cyclePhase.cycleAthPrice;
+          return (
+            <div
+              className="btc-inset rounded-xl p-2.5"
+              title={
+                isLiveIntradayAth
+                  ? `Live spot is setting a new cycle high (${formatUsd(live.cyclePhase.cycleAthPrice)} on ${live.cyclePhase.cycleAthDate})`
+                  : `Measured from the ${formatUsd(live.cyclePhase.cycleAthPrice)} daily-close ATH on ${live.cyclePhase.cycleAthDate} (Coin Metrics UTC daily close; intraday exchange wicks may be higher)`
+              }
             >
-              ATH Drawdown
-            </span>
-            <span
-              className="font-mono-tabular text-[11px]"
-              style={{ color: "var(--text-dim)" }}
-            >
-              {athMonthYear} Daily Close
-            </span>
-          </div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span
-              className="font-mono-tabular text-xl font-bold tracking-tight"
-              style={{
-                color:
-                  live.cyclePhase.drawdownFromAthPct <= -35
-                    ? "var(--tone-emerald)"
-                    : live.cyclePhase.drawdownFromAthPct <= -15
-                      ? "var(--tone-amber)"
-                      : "var(--text-primary)",
-              }}
-              data-testid="telemetry-ath-drawdown"
-            >
-              {formatSignedPct(live.cyclePhase.drawdownFromAthPct, 1)}
-            </span>
-            <span
-              className="font-mono-tabular text-xs"
-              style={{ color: "var(--text-muted)" }}
-            >
-              off {athCompact} daily-close ATH
-            </span>
-          </div>
-          <p
-            className="font-mono-tabular mt-1 text-[11px]"
-            style={{ color: "var(--text-dim)" }}
-          >
-            {athMonthYear} {athCompact} close · {live.cyclePhase.daysSinceAth}d elapsed
-          </p>
-        </div>
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="font-mono-tabular text-[11px] uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  ATH Drawdown
+                </span>
+                <span
+                  className="font-mono-tabular text-[11px]"
+                  style={{ color: "var(--text-dim)" }}
+                >
+                  {athMonthYear} {isLiveIntradayAth ? "Live High" : "Daily Close"}
+                </span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span
+                  className="font-mono-tabular text-xl font-bold tracking-tight"
+                  style={{
+                    color:
+                      live.cyclePhase.drawdownFromAthPct <= -35
+                        ? "var(--tone-emerald)"
+                        : live.cyclePhase.drawdownFromAthPct <= -15
+                          ? "var(--tone-amber)"
+                          : "var(--text-primary)",
+                  }}
+                  data-testid="telemetry-ath-drawdown"
+                >
+                  {formatSignedPct(live.cyclePhase.drawdownFromAthPct, 1)}
+                </span>
+                <span
+                  className="font-mono-tabular text-xs"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  off {athCompact} {isLiveIntradayAth ? "live ATH" : "daily-close ATH"}
+                </span>
+              </div>
+              <p
+                className="font-mono-tabular mt-1 text-[11px]"
+                style={{ color: "var(--text-dim)" }}
+              >
+                {athMonthYear} {athCompact}{" "}
+                {isLiveIntradayAth ? "high" : "close"} ·{" "}
+                {live.cyclePhase.daysSinceAth}d elapsed
+              </p>
+            </div>
+          );
+        })()}
 
         {/* 3. Model Consensus Pill */}
         <div className="btc-inset rounded-xl p-2.5">

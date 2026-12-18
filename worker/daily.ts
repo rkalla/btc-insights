@@ -240,7 +240,17 @@ export function formatLlmsTxt(params: {
     "",
     "## Cycle & Structural Benchmarks",
     `- Cycle Phase: Cycle ${live.cyclePhase.currentCycle}, ${live.cyclePhase.daysSinceHalving}d post-halving, ${live.cyclePhase.daysUntilNextHalving}d to next halving`,
-    `- ATH Drawdown: ${roundTo(live.cyclePhase.drawdownFromAthPct, 1)}% from $${Math.round(live.cyclePhase.cycleAthPrice).toLocaleString("en-US")} (${live.cyclePhase.cycleAthDate} daily close)`,
+    `- ATH Drawdown: ${roundTo(
+      live.cyclePhase.cycleAthPrice > 0
+        ? Math.min(0, ((live.spot.priceUsd / live.cyclePhase.cycleAthPrice) - 1) * 100)
+        : live.cyclePhase.drawdownFromAthPct,
+      1,
+    )}% from $${Math.round(live.cyclePhase.cycleAthPrice).toLocaleString("en-US")} (${live.cyclePhase.cycleAthDate} ${
+      live.cyclePhase.daysSinceAth === 0 &&
+      live.spot.priceUsd >= live.cyclePhase.cycleAthPrice
+        ? "ATH"
+        : "daily close"
+    })`,
     `- Cowen Roadmap (${COWEN_ROADMAP_TITLE}): ${live.cyclePhase.cowenCurrentPhase}`,
     `- Cycle Lows Block-Height OLS: slope ${roundTo(models.cycleLows.blockHeightOls.slope, 3)}, R² ${roundTo(models.cycleLows.blockHeightOls.rSquared * 100, 3)}%`,
     `- Diminishing-Return Log-Log Slope: ${roundTo(models.logLogPeaks.peakOls.slope, 3)}`,
@@ -1178,17 +1188,42 @@ export async function runDailyWorker(
       ? null
       : readJsonIfExists<unknown>(rowsCachePath);
 
-    let currentRows: PersistedDailyRows = isValidPersistedDailyRows(
-      cachedRows,
-      seed,
-    )
-      ? cachedRows
-      : {
-          btc: seed.btc,
-          gold: seed.gold,
-          macro: seed.macro,
-          funding: seed.funding,
+    let currentRows: PersistedDailyRows;
+    if (isValidPersistedDailyRows(cachedRows, seed)) {
+      const seedLen = seed.btc.length;
+      if (cachedRows.btc.length > seedLen) {
+        const seedLastHeight = seed.btc[seedLen - 1].blockHeight;
+        const cachedAtSeedLastHeight = cachedRows.btc[seedLen - 1].blockHeight;
+        const heightDelta = seedLastHeight - cachedAtSeedLastHeight;
+        const postSeedBtc =
+          heightDelta === 0
+            ? cachedRows.btc.slice(seedLen)
+            : cachedRows.btc.slice(seedLen).map((row) => ({
+                ...row,
+                blockHeight: Math.max(1, row.blockHeight + heightDelta),
+              }));
+        currentRows = {
+          btc: [...seed.btc, ...postSeedBtc],
+          gold: [...seed.gold, ...cachedRows.gold.slice(seedLen)],
+          macro: [...seed.macro, ...cachedRows.macro.slice(seedLen)],
+          funding: [...seed.funding, ...cachedRows.funding.slice(seedLen)],
         };
+      } else {
+        currentRows = {
+          btc: [...seed.btc],
+          gold: [...seed.gold],
+          macro: [...seed.macro],
+          funding: [...seed.funding],
+        };
+      }
+    } else {
+      currentRows = {
+        btc: seed.btc,
+        gold: seed.gold,
+        macro: seed.macro,
+        funding: seed.funding,
+      };
+    }
 
     const generatedAt = deps.nowIso ?? new Date().toISOString();
     const parsedNowMs = Date.parse(generatedAt);
@@ -1434,6 +1469,7 @@ export async function runDailyWorker(
 
       if (runFailed) {
         const consecutiveFailures = (priorHealth?.consecutiveFailures ?? 0) + 1;
+        const utcHour = new Date(nowMs).getUTCHours();
         const nextHealth: DailyHealthState = {
           consecutiveFailures,
           firstFailureAt: priorHealth?.firstFailureAt ?? generatedAt,
@@ -1446,7 +1482,8 @@ export async function runDailyWorker(
         if (
           haltReason === "gold-fill-cap-exceeded" ||
           consecutiveFailures >= DAILY_SUSTAINED_FAILURE_THRESHOLD ||
-          lagDays > 2
+          lagDays > 2 ||
+          (lagDays >= 2 && utcHour >= 12)
         ) {
           degraded = true;
           degradedReason =

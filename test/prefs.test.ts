@@ -18,9 +18,11 @@ import {
   resolveTimeRangeDates,
   sanitizePrefs,
   sanitizeSignalWeights,
+  savePrefsPatchToStorage,
   savePrefsToStorage,
   serializePrefsToHash,
   soloOverlay,
+  syncDynamicTimeRange,
   toggleOverlay,
   updatePrefs,
   type StorageLike,
@@ -726,5 +728,59 @@ describe("web/lib/useMarketData.ts & format.ts helpers", () => {
     assert.equal(formatSignedPct(4.25, 1), "+4.3%");
     assert.equal(formatMonthsPostPeak(0), "At ATH");
     assert.equal(formatMonthsPostPeak(365), "12.0 mo post-peak");
+  });
+
+  test("syncDynamicTimeRange rolls 1Y, cycle, and all forward while savePrefsPatchToStorage prevents cross-tab clobbering", () => {
+    const stale1Y = updatePrefs(DEFAULT_PREFS, {
+      dateFrom: "2025-12-01",
+      dateTo: "2026-12-01",
+      futureHorizon: false,
+      timeRangePreset: "1Y",
+    });
+    const synced1Y = syncDynamicTimeRange(stale1Y, "2026-12-18");
+    assert.equal(synced1Y.dateTo, "2026-12-18");
+    assert.equal(synced1Y.dateFrom, "2025-12-18");
+    assert.equal(synced1Y.timeRangePreset, "1Y");
+
+    const customPrefs = updatePrefs(DEFAULT_PREFS, {
+      dateFrom: "2020-01-01",
+      dateTo: "2024-01-01",
+      timeRangePreset: "custom",
+    });
+    assert.equal(syncDynamicTimeRange(customPrefs, "2026-12-18"), customPrefs);
+
+    const store = new Map<string, string>();
+    const mockStorage: StorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      },
+    };
+
+    // Tab A sets Linear Channel preset
+    savePrefsToStorage(applyPreset(DEFAULT_PREFS, "linear-channel"), mockStorage);
+    // Tab B (/simulator/) updates customSignalWeights via patch
+    savePrefsPatchToStorage(
+      {
+        customSignalWeights: {
+          "power-law": 0.6,
+          "onchain-mvrv": 0.1,
+          "technical-sma": 0.1,
+          "macro-liquidity": 0.1,
+          "derivatives-funding": 0.1,
+        },
+      },
+      mockStorage,
+    );
+    // Tab C (/insights/) toggles theme via patch
+    savePrefsPatchToStorage({ theme: "light" }, mockStorage);
+
+    const finalPrefs = loadPrefsFromStorage(mockStorage);
+    assert.equal(finalPrefs.preset, "linear-channel");
+    assert.equal(finalPrefs.theme, "light");
+    assert.equal(finalPrefs.customSignalWeights["power-law"], 0.6);
   });
 });

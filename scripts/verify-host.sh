@@ -31,7 +31,8 @@ done
 echo 'btc-insights timers (live/daily/traffic): enabled & active'
 ! systemctl is-active --quiet docker.service
 ! systemctl is-active --quiet docker.socket
-echo 'docker: inactive'
+! systemctl is-active --quiet containerd.service
+echo 'docker & containerd: inactive'
 
 echo '--- permissions & data files ---'
 stat -c '%a %U:%G' /var/www/html | grep -qx '2750 ${DEPLOY_USER}:www-data'
@@ -67,8 +68,8 @@ sudo -u www-data test ! -w /var/www/html/data
 echo 'locked'
 
 stat -c '%a %U:%G' '/home/${DEPLOY_USER}/btc-insights' | grep -qx '700 ${DEPLOY_USER}:${DEPLOY_USER}'
-stat -c '%a %U:%G' '/home/${DEPLOY_USER}/btc-insights/.env' | grep -qx '600 ${DEPLOY_USER}:${DEPLOY_USER}'
-echo 'secrets & job dirs: ok'
+! test -e '/home/${DEPLOY_USER}/btc-insights/.env'
+echo 'zero-.env & job dirs: ok'
 
 echo '--- origin http caching, gzip & security headers ---'
 check_route() {
@@ -110,6 +111,10 @@ for vpath in /visitors /visitors/; do
   printf '%s\n' \"\$visitors_headers\" | grep -qi '^HTTP/1\.[01] 301'
   printf '%s\n' \"\$visitors_headers\" | grep -qi '^Location: /insights\$'
 done
+
+www_headers=\$(curl -sSI -H 'Host: www.btcinsights.app' 'http://localhost:8000/simulator/' | tr -d '\r')
+printf '%s\n' \"\$www_headers\" | grep -qi '^HTTP/1\.[01] 301'
+printf '%s\n' \"\$www_headers\" | grep -qi '^Location: https://btcinsights.app/simulator/\$'
 
 for errpath in /.env /.git /assets/nonexistent-audit-check.js; do
   err_headers=\$(curl -sSI \"http://localhost:8000\${errpath}\" | tr -d '\r')

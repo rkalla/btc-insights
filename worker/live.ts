@@ -1053,8 +1053,12 @@ export async function runLiveWorker(
           Number.isFinite(existingBlockMs) &&
           (!Number.isFinite(snapshotSpotMs) || existingBlockMs > snapshotSpotMs)));
 
+    const minKnownBlockHeight = Math.max(
+      snapshot.latestBtc.blockHeight,
+      useExistingBlock ? existingLive.blockHeight.height : 0,
+    );
     const blockHeight = blockRes
-      ? blockRes.height
+      ? Math.max(minKnownBlockHeight, blockRes.height)
       : useExistingBlock
         ? existingLive.blockHeight.height
         : snapshot.latestBtc.blockHeight;

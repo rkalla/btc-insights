@@ -166,6 +166,30 @@ export function computeRealizedVolatilitySeries(
  * Generates monthly 2027-01-01 through 2040-12-01 projection points (168 months)
  * combining all structural & forward corridor models.
  */
+export function evaluateVolCompressedCorridor(
+  logLogPeakFit: OlsFitStats,
+  date: ISODate,
+): { high: number; low: number } {
+  const logLogPeak = evaluateLogLogPeak(logLogPeakFit, date);
+  const t = decimalYear(date);
+  const volDecay = evaluateVolatilityDecayAtYear(t);
+  const blendedVolPct =
+    0.5 * (volDecay.asymptoticGoldFloor + volDecay.powerLawDecay);
+  const compressedDrawdown = clamp(
+    (VOL_DRAWDOWN_MULTIPLIER * blendedVolPct) / 100,
+    VOL_COMPRESSED_DRAWDOWN_MIN,
+    VOL_COMPRESSED_DRAWDOWN_MAX,
+  );
+  const priorYearPeak = evaluateLogLogPeak(
+    logLogPeakFit,
+    addDays(date, -365),
+  );
+  return {
+    high: logLogPeak,
+    low: priorYearPeak * (1 - compressedDrawdown),
+  };
+}
+
 export function buildProjections2027To2040(params: {
   latestDate: ISODate;
   latestBlockHeight: number;
@@ -199,23 +223,10 @@ export function buildProjections2027To2040(params: {
       const logLogTrough = logLogPeak * params.troughMultiplier;
       const linear = evaluateLinearChannel(date);
       const semiLogCagr = evaluateSemiLogCagr(date);
-
-      // Compressed volatility drawdown band applied to prior-year Diminishing-Return peak:
-      // 1.25x average of asymptotic Gold Floor and Power-Law decay -> ~52% (2030), ~45% (2034), ~40% (2038).
-      const t = decimalYear(date);
-      const volDecay = evaluateVolatilityDecayAtYear(t);
-      const blendedVolPct =
-        0.5 * (volDecay.asymptoticGoldFloor + volDecay.powerLawDecay);
-      const compressedDrawdown = clamp(
-        (VOL_DRAWDOWN_MULTIPLIER * blendedVolPct) / 100,
-        VOL_COMPRESSED_DRAWDOWN_MIN,
-        VOL_COMPRESSED_DRAWDOWN_MAX,
-      );
-      const priorYearPeak = evaluateLogLogPeak(
+      const volCorridor = evaluateVolCompressedCorridor(
         params.logLogPeakFit,
-        addDays(date, -365),
+        date,
       );
-      const volCorridorLow = priorYearPeak * (1 - compressedDrawdown);
 
       points.push({
         date,
@@ -227,8 +238,8 @@ export function buildProjections2027To2040(params: {
         linearCeiling: linear.ceiling ?? 0,
         linearFloor: linear.floor ?? 0,
         semiLogCagr,
-        volCorridorHigh: logLogPeak,
-        volCorridorLow,
+        volCorridorHigh: volCorridor.high,
+        volCorridorLow: volCorridor.low,
       });
     }
   }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BacktestLab,
   computeLiveCustomComposite,
@@ -7,9 +7,10 @@ import { Header } from "../components/Header.tsx";
 import { PersonalDrawer } from "../components/PersonalDrawer.tsx";
 import {
   DEFAULT_SIGNAL_WEIGHTS,
+  PREFS_STORAGE_KEY,
   hasCustomSignalWeights,
   loadPrefsFromStorage,
-  savePrefsToStorage,
+  savePrefsPatchToStorage,
   updatePrefs,
   type SignalWeightsMap,
   type ThemeMode,
@@ -78,9 +79,27 @@ export function SimulatorApp() {
     applyThemeToDocument(prefs.theme);
   }, [prefs.theme]);
 
+  const didMountRef = useRef(false);
   useEffect(() => {
-    savePrefsToStorage(prefs);
-  }, [prefs]);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    savePrefsPatchToStorage({
+      theme: prefs.theme,
+      customSignalWeights: prefs.customSignalWeights,
+    });
+  }, [prefs.theme, prefs.customSignalWeights]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== PREFS_STORAGE_KEY) return;
+      setPrefs(loadPrefsFromStorage());
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
 
   const handleToggleTheme = useCallback(() => {
     setPrefs((prev) =>

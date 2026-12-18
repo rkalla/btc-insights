@@ -306,6 +306,11 @@ export function buildVolatilityExplorerOption(
           position: isMobile ? a.mobileLabelPosition : a.labelPosition,
           formatter: isMobile ? a.mobileLabel : a.label,
           color: isDark ? a.colorDark : a.colorLight,
+          backgroundColor: isDark
+            ? "rgba(11, 14, 20, 0.82)"
+            : "rgba(255, 255, 255, 0.86)",
+          padding: [1, 4],
+          borderRadius: 2,
           fontSize: isMobile ? 9.5 : 10,
           ...(isMobile ? { distance: 2 } : {}),
           fontFamily: "Geist Mono, monospace",
@@ -392,6 +397,7 @@ export function buildVolatilityExplorerOption(
   const yAxisMax = Math.max(200, Math.ceil((maxVol + 8) / 20) * 20);
 
   return {
+    useUTC: true,
     animation: false,
     backgroundColor: "transparent",
     grid: {

@@ -293,6 +293,8 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     }
 
     // 2. Above-the-fold fit: presets on 1 row, MasterChart canvas visibly starts < 900px
+    const canvasWrapper = page.getByTestId("master-chart-canvas-wrapper");
+    await expect(canvasWrapper).toBeVisible();
     const presetYs = await page.evaluate(() =>
       Array.from(document.querySelectorAll('[data-testid^="preset-"]')).map(
         (el) => el.getBoundingClientRect().top,
@@ -302,8 +304,6 @@ test.describe("Issue #92 Acceptance Matrix (Desktop 1440x900 & Mobile 390x844, D
     for (const y of presetYs) {
       expect(Math.abs(y - presetYs[0])).toBeLessThan(4);
     }
-    const canvasWrapper = page.getByTestId("master-chart-canvas-wrapper");
-    await expect(canvasWrapper).toBeVisible();
     const canvasBox = (await canvasWrapper.boundingBox())!;
     expect(canvasBox.y).toBeLessThan(900);
 

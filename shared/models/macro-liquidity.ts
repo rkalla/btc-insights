@@ -248,7 +248,11 @@ export function buildNextMacroDailyRow(params: {
   // transiently missed FRED prints (`obsDate > prevRow.<series>Date`) as soon as FRED
   // publishes them, while strictly enforcing `releaseDate <= date` (zero look-ahead).
   const wObs = latestUpTo(walclByRelease, date, prevRow.walclDate);
-  const tObs = latestUpTo(wtregenByRelease, date, prevRow.walclDate);
+  const tObs = latestUpTo(
+    wtregenByRelease,
+    date,
+    prevRow.wtregenDate ?? prevRow.walclDate,
+  );
   const rObs =
     date >= FRED_RRP_FACILITY_START_DATE
       ? latestUpTo(rrpByRelease, date, addDays(prevRow.date, -7))
@@ -265,6 +269,9 @@ export function buildNextMacroDailyRow(params: {
         : prevRow.rrpBillions;
   const nfci = nObs ? nObs.value : prevRow.nfci;
   const walclDate = wObs ? wObs.obsDate : prevRow.walclDate;
+  const wtregenDate = tObs
+    ? tObs.obsDate
+    : (prevRow.wtregenDate ?? prevRow.walclDate);
   const nfciDate = nObs ? nObs.obsDate : prevRow.nfciDate;
 
   const netLiquidityMillions = computeNetLiquidityMillions(
@@ -287,6 +294,7 @@ export function buildNextMacroDailyRow(params: {
       netLiquidityYoYPct !== null ? roundTo(netLiquidityYoYPct, 4) : null,
     nfci: roundTo(nfci, 4),
     walclDate,
+    wtregenDate,
     nfciDate,
   };
 }

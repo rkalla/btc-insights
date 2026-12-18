@@ -283,6 +283,8 @@ export function buildBacktestChartOption(
     }
   }
 
+  const showSinglePointSymbol = simulation.points.length <= 1;
+
   const series: Array<Record<string, unknown>> = [
     {
       id: "bt-dynamic",
@@ -293,7 +295,8 @@ export function buildBacktestChartOption(
             ? "Dynamic DCA (Actual BTC Bought)"
             : "Dynamic DCA Portfolio Value ($)",
       type: "line",
-      showSymbol: false,
+      showSymbol: showSinglePointSymbol,
+      symbolSize: 6,
       smooth: false,
       lineStyle: {
         width: 2.5,
@@ -312,7 +315,8 @@ export function buildBacktestChartOption(
           ? "Steady Weekly DCA Value ($)"
           : "Steady Weekly DCA (BTC)",
       type: "line",
-      showSymbol: false,
+      showSymbol: showSinglePointSymbol,
+      symbolSize: 6,
       smooth: false,
       lineStyle: {
         width: 2,
@@ -329,7 +333,8 @@ export function buildBacktestChartOption(
       id: "bt-invested",
       name: "Total Cash Invested ($)",
       type: "line",
-      showSymbol: false,
+      showSymbol: showSinglePointSymbol,
+      symbolSize: 6,
       smooth: false,
       lineStyle: {
         width: 1.5,
@@ -344,6 +349,7 @@ export function buildBacktestChartOption(
   const isBtcMode = chartMode === "btc" || chartMode === "btc-actual";
 
   return {
+    useUTC: true,
     animation: false,
     backgroundColor: "transparent",
     legend: { show: false },
@@ -741,7 +747,8 @@ export function BacktestLab({
               className="font-mono-tabular text-[11px]"
               style={{ color: "var(--text-muted)" }}
             >
-              {summary.startDate} → {summary.endDate} ({summary.weeks} weeks)
+              {summary.startDate} → {summary.endDate} ({summary.weeks}{" "}
+              {summary.weeks === 1 ? "week" : "weeks"})
             </span>
           ) : null}
         </div>
@@ -1054,7 +1061,8 @@ export function BacktestLab({
               {startingCashReserveUsd > 0
                 ? ` + ${formatWholeOrUsd(startingCashReserveUsd)} reserve`
                 : ""}{" "}
-              over {summary.weeks} weeks): Dynamic DCA ended at{" "}
+              over {summary.weeks} {summary.weeks === 1 ? "week" : "weeks"}):
+              Dynamic DCA ended at{" "}
               <strong style={{ color: "var(--text-primary)" }}>
                 {formatUsd(simulation.dynamicFinalValueUsd)}
               </strong>{" "}
@@ -1944,7 +1952,7 @@ export function BacktestLab({
           role="region"
           aria-label="5-Quintile Composite Zone Backtest vs Unconditional Base Rate"
         >
-          <table className="font-mono-tabular w-full min-w-[680px] border-collapse text-xs">
+          <table className="font-mono-tabular w-full min-w-[540px] border-collapse text-xs">
             <thead>
               <tr
                 className="border-b text-left text-[11px]"
@@ -1953,19 +1961,19 @@ export function BacktestLab({
                   color: "var(--text-muted)",
                 }}
               >
-                <th scope="col" className="py-2 pr-3 font-semibold">
+                <th scope="col" className="py-2 pr-2 font-semibold">
                   Quintile Zone
                 </th>
-                <th scope="col" className="px-2 py-2 font-semibold">
+                <th scope="col" className="px-1.5 py-2 font-semibold">
                   Share
                 </th>
-                <th scope="col" className="px-2 py-2 font-semibold">
+                <th scope="col" className="px-1.5 py-2 font-semibold">
                   1Y Med · Δ vs Base
                 </th>
-                <th scope="col" className="px-2 py-2 font-semibold">
+                <th scope="col" className="px-1.5 py-2 font-semibold">
                   2Y Med · Δ vs Base
                 </th>
-                <th scope="col" className="pl-2 py-2 font-semibold">
+                <th scope="col" className="pl-1.5 py-2 font-semibold">
                   4Y Med · Δ vs Base
                 </th>
               </tr>
@@ -1981,7 +1989,7 @@ export function BacktestLab({
               >
                 <th
                   scope="row"
-                  className="py-2.5 pr-3 text-left font-semibold whitespace-nowrap"
+                  className="py-2.5 pr-2 text-left font-semibold whitespace-nowrap"
                   style={{ color: "var(--text-primary)" }}
                 >
                   Unconditional BTC Base Rate
@@ -1995,7 +2003,7 @@ export function BacktestLab({
                   </div>
                 </th>
                 <td
-                  className="px-2 py-2.5 whitespace-nowrap"
+                  className="px-1.5 py-2.5 whitespace-nowrap"
                   style={{ color: "var(--text-muted)" }}
                 >
                   100%
@@ -2004,7 +2012,7 @@ export function BacktestLab({
                   (h: BacktestHorizonStats) => (
                     <td
                       key={h.horizonYears}
-                      className="px-2 py-2.5 whitespace-nowrap"
+                      className="px-1.5 py-2.5 whitespace-nowrap"
                     >
                       <div
                         className="font-bold"
@@ -2043,7 +2051,7 @@ export function BacktestLab({
                   >
                     <th
                       scope="row"
-                      className="py-2 pr-3 text-left font-semibold whitespace-nowrap"
+                      className="py-2 pr-2 text-left font-semibold whitespace-nowrap"
                       style={{ color: zColor }}
                     >
                       {z.label}
@@ -2057,7 +2065,7 @@ export function BacktestLab({
                       ) : null}
                     </th>
                     <td
-                      className="px-2 py-2 whitespace-nowrap"
+                      className="px-1.5 py-2 whitespace-nowrap"
                       style={{ color: "var(--text-muted)" }}
                     >
                       {z.sharePct.toFixed(1)}%
@@ -2075,7 +2083,7 @@ export function BacktestLab({
                       return (
                         <td
                           key={h.horizonYears}
-                          className="px-2 py-2 whitespace-nowrap"
+                          className="px-1.5 py-2 whitespace-nowrap"
                         >
                           <div className="flex items-baseline gap-1.5">
                             <span

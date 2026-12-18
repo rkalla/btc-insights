@@ -174,6 +174,7 @@ export interface MacroDailySeedRow {
   netLiquidityYoYPct: number | null;
   nfci: number;
   walclDate: ISODate;
+  wtregenDate?: ISODate;
   nfciDate: ISODate;
 }
 

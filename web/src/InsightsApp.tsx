@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Header } from "../components/Header.tsx";
 import {
+  PREFS_STORAGE_KEY,
   loadPrefsFromStorage,
-  savePrefsToStorage,
+  savePrefsPatchToStorage,
   updatePrefs,
   type UserPrefs,
 } from "../lib/prefs.ts";
@@ -19,9 +20,24 @@ export function InsightsApp() {
     document.documentElement.classList.add(prefs.theme);
   }, [prefs.theme]);
 
+  const didMountRef = useRef(false);
   useEffect(() => {
-    savePrefsToStorage(prefs);
-  }, [prefs]);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    savePrefsPatchToStorage({ theme: prefs.theme });
+  }, [prefs.theme]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== PREFS_STORAGE_KEY) return;
+      setPrefs(loadPrefsFromStorage());
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
 
   const handleToggleTheme = useCallback(() => {
     setPrefs((prev) =>
