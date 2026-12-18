@@ -793,6 +793,34 @@ export function resolveTimeRangeDates(
   }
 }
 
+export function syncDynamicTimeRange(
+  prefs: UserPrefs,
+  latestDate: ISODate,
+): UserPrefs {
+  if (
+    prefs.timeRangePreset !== "1Y" &&
+    prefs.timeRangePreset !== "cycle" &&
+    prefs.timeRangePreset !== "all"
+  ) {
+    return prefs;
+  }
+  const resolved = resolveTimeRangeDates(prefs.timeRangePreset, latestDate);
+  const nextFuture = resolved.futureHorizon ?? prefs.futureHorizon;
+  if (
+    prefs.dateFrom === resolved.dateFrom &&
+    prefs.dateTo === resolved.dateTo &&
+    prefs.futureHorizon === nextFuture
+  ) {
+    return prefs;
+  }
+  return updatePrefs(prefs, {
+    dateFrom: resolved.dateFrom,
+    dateTo: resolved.dateTo,
+    futureHorizon: nextFuture,
+    timeRangePreset: prefs.timeRangePreset,
+  });
+}
+
 /**
  * Returns true if any chart preference differs from the Full Atlas defaults.
  */
@@ -851,6 +879,16 @@ export function savePrefsToStorage(
   } catch {
     return false;
   }
+}
+
+export function savePrefsPatchToStorage(
+  patch: Partial<UserPrefs>,
+  storage: StorageLike | null = getBrowserStorage(),
+): boolean {
+  if (!storage) return false;
+  const current = loadPrefsFromStorage(storage);
+  const merged = updatePrefs(current, patch);
+  return savePrefsToStorage(merged, storage);
 }
 
 export function clearPrefsStorage(

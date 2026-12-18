@@ -28,6 +28,7 @@ import {
 import {
   evaluateLinearChannel,
   evaluateSemiLogCagr,
+  evaluateVolCompressedCorridor,
   evaluateVolatilityDecayAtYear,
 } from "../../shared/models/volatility.ts";
 import type {
@@ -200,12 +201,22 @@ function extractHistoricalPeaks(
   history: HistoryDocument,
   live: LiveDocument,
 ): ExtremeMarkerPoint[] {
+  const athDate = live.cyclePhase.cycleAthDate;
+  const athPrice = live.cyclePhase.cycleAthPrice;
   const windows: Array<{ label: string; shortLabel: string; start: ISODate; end: ISODate }> = [
     { label: "2011 Peak", shortLabel: "Jun '11", start: "2011-01-01", end: "2011-08-01" },
     { label: "Cycle 1 Peak", shortLabel: "Nov '13", start: "2013-08-01", end: "2014-01-01" },
     { label: "Cycle 2 Peak", shortLabel: "Dec '17", start: "2017-08-01", end: "2018-02-01" },
     { label: "Cycle 3 Peak", shortLabel: "Nov '21", start: "2021-01-01", end: "2021-12-31" },
   ];
+  if (live.cyclePhase.currentCycle >= 5 && athDate >= "2028-04-01") {
+    windows.push({
+      label: "Cycle 4 Peak",
+      shortLabel: "Oct '25",
+      start: "2024-04-20",
+      end: "2028-03-31",
+    });
+  }
 
   const peaks: ExtremeMarkerPoint[] = [];
   for (const w of windows) {
@@ -227,17 +238,16 @@ function extractHistoricalPeaks(
     }
   }
 
-  // Current cycle ATH (Oct 2025 $126.2k ATH)
-  const athDate = live.cyclePhase.cycleAthDate;
-  const athPrice = live.cyclePhase.cycleAthPrice;
+  // Latest global / current cycle ATH
   const athRow = history.rows.find((r) => r.date === athDate);
   const lastRow = history.rows[history.rows.length - 1];
   const athHeight = athRow
     ? athRow.blockHeight
     : estimateBlockHeight(athDate, lastRow.date, lastRow.blockHeight);
+  const athCycle = Math.max(4, Math.floor(athHeight / 210_000));
   peaks.push({
     kind: "peak",
-    label: `Cycle 4 ATH (${formatMonthYear(athDate)} ${formatUsd(athPrice, { compact: true })})`,
+    label: `Cycle ${athCycle} ATH (${formatMonthYear(athDate)} ${formatUsd(athPrice, { compact: true })})`,
     shortLabel: `${formatMonthYear(athDate)} ${formatUsd(athPrice, { compact: true })}`,
     date: athDate,
     ts: parseUtcDateMs(athDate),
@@ -469,6 +479,21 @@ export function prepareChartDataset(
       ? roundTo(livePrice / liveMinerElecFloor, 4)
       : (positiveOrNull(mfSig?.ratio) ?? lastHist.minerElecRatio);
 
+  const isInVolCorridorWindow =
+    effectiveLiveDate >= "2027-01-01" &&
+    effectiveLiveDate <= "2040-12-31" &&
+    !llWarmingUp &&
+    models.logLogPeaks.peakOls.sampleCount >= 2;
+  const liveVolCorridor = isInVolCorridorWindow
+    ? evaluateVolCompressedCorridor(models.logLogPeaks.peakOls, effectiveLiveDate)
+    : null;
+  const liveVolCorridorHigh = liveVolCorridor
+    ? positiveOrNull(roundTo(liveVolCorridor.high, 2))
+    : null;
+  const liveVolCorridorLow = liveVolCorridor
+    ? positiveOrNull(roundTo(liveVolCorridor.low, 2))
+    : null;
+
   const hydratedTodayFields = {
     blockHeight: liveHeight,
     price: livePrice,
@@ -487,6 +512,8 @@ export function prepareChartDataset(
     linearCeiling: liveLinearCeiling,
     linearFloor: liveLinearFloor,
     semiLogCagr: liveSemiLogCagr,
+    volCorridorHigh: liveVolCorridorHigh,
+    volCorridorLow: liveVolCorridorLow,
     mvrv: liveMvrv,
     btcGoldZ: liveBtcGoldZ,
     btcLegPct: liveBtcLegPct,
@@ -511,15 +538,21 @@ export function prepareChartDataset(
 
   const historicalCount = timeline.length;
 
-  // Add monthly 2027–2040 projections from models.json
+  // Add monthly 2027–2040 projections from models.json, rebasing blockHeight monotonically off todayPoint
+  let prevTimelineHeight = todayPoint.blockHeight;
   for (const p of models.projections2027To2040) {
     if (p.date <= todayPoint.date) continue;
     const yearFrac = decimalYear(p.date);
     const decay = evaluateVolatilityDecayAtYear(yearFrac);
+    const rebasedHeight = Math.max(
+      prevTimelineHeight + 1,
+      estimateBlockHeight(p.date, todayPoint.date, todayPoint.blockHeight),
+    );
+    prevTimelineHeight = rebasedHeight;
     timeline.push({
       date: p.date,
       ts: parseUtcDateMs(p.date),
-      blockHeight: p.blockHeightEstimate,
+      blockHeight: rebasedHeight,
       isFuture: true,
       price: null,
       compositeScore: null,
@@ -552,6 +585,18 @@ export function prepareChartDataset(
     });
   }
 
+  // Exact historical block height when in history, otherwise monotonic estimate from todayPoint
+  const blockHeightByDate = new Map<ISODate, number>();
+  for (const r of history.rows) {
+    blockHeightByDate.set(r.date, r.blockHeight);
+  }
+  blockHeightByDate.set(todayPoint.date, todayPoint.blockHeight);
+  const blockHeightForDate = (date: ISODate): number => {
+    const exact = blockHeightByDate.get(date);
+    if (exact !== undefined) return exact;
+    return estimateBlockHeight(date, todayPoint.date, todayPoint.blockHeight);
+  };
+
   // Extended volatility decay points (2026..2045) for the Volatility sub-panel
   const volDecayPoints: PreparedChartDataset["volDecayPoints"] = [];
   for (let year = 2026; year <= 2045; year += 1) {
@@ -560,7 +605,7 @@ export function prepareChartDataset(
     volDecayPoints.push({
       date,
       ts: parseUtcDateMs(date),
-      blockHeight: estimateBlockHeight(date, todayPoint.date, todayPoint.blockHeight),
+      blockHeight: blockHeightForDate(date),
       rawExponential: roundTo(decay.rawExponential, 2),
       asymptoticGoldFloor: roundTo(decay.asymptoticGoldFloor, 2),
       powerLawDecay: roundTo(decay.powerLawDecay, 2),
@@ -582,7 +627,7 @@ export function prepareChartDataset(
       out.push({
         date,
         ts: parseUtcDateMs(date),
-        blockHeight: estimateBlockHeight(date, todayPoint.date, todayPoint.blockHeight),
+        blockHeight: blockHeightForDate(date),
         price,
       });
     }
@@ -591,13 +636,6 @@ export function prepareChartDataset(
 
   const bearAnalogue2018 = mapAnalogue(bearAnalogues.cycle2018);
   const bearAnalogue2022 = mapAnalogue(bearAnalogues.cycle2022);
-
-  // Cowen April 2020 Milestone target markers (use exact historical block height when in history)
-  const blockHeightForDate = (date: ISODate): number => {
-    const exact = history.rows.find((r) => r.date === date);
-    if (exact) return exact.blockHeight;
-    return estimateBlockHeight(date, todayPoint.date, todayPoint.blockHeight);
-  };
 
   const cowenTargets: CowenTargetMarker[] = [
     {
@@ -1144,17 +1182,24 @@ export function buildMasterChartOption(
   const xOf = (pt: { ts: number; blockHeight: number }) =>
     isLogX ? pt.blockHeight : pt.ts;
 
+  const effectivePresetDateTo: ISODate =
+    prefs.preset === "bear-floor-hunter" && dataset.todayDate > prefs.dateTo
+      ? (addDays(dataset.todayDate, 365) > dataset.maxDate
+          ? dataset.maxDate
+          : addDays(dataset.todayDate, 365))
+      : prefs.dateTo;
+
   const effectiveMaxDate: ISODate = prefs.futureHorizon
-    ? prefs.dateTo > dataset.maxDate
-      ? prefs.dateTo
+    ? effectivePresetDateTo > dataset.maxDate
+      ? effectivePresetDateTo
       : dataset.maxDate
     : dataset.todayDate;
 
   const windowStartDate = prefs.dateFrom;
   const windowEndDate =
-    !prefs.futureHorizon && prefs.dateTo > dataset.todayDate
+    !prefs.futureHorizon && effectivePresetDateTo > dataset.todayDate
       ? dataset.todayDate
-      : prefs.dateTo;
+      : effectivePresetDateTo;
 
   const xMinBound = getXForDate(dataset, dataset.minDate, prefs.xAxis);
   const xMaxBound = getXForDate(
@@ -1814,10 +1859,18 @@ export function buildMasterChartOption(
           params.data.shortLabel ?? "",
       },
       labelLayout: { hideOverlap: true },
-      data: peakMarkers.map((m) => ({
-        value: [isLogX ? m.blockHeight : m.ts, m.price],
-        shortLabel: m.shortLabel,
-      })),
+      data: peakMarkers.map((m, idx) => {
+        const isNearToday =
+          idx === peakMarkers.length - 1 &&
+          Math.abs(diffDays(dataset.todayDate, m.date)) < 730;
+        return {
+          value: [isLogX ? m.blockHeight : m.ts, m.price],
+          shortLabel: m.shortLabel,
+          ...(isNearToday
+            ? { label: { position: "left" as const, distance: 6 } }
+            : {}),
+        };
+      }),
     });
 
     if (!prefs.visibleOverlays.cycleLows) {
@@ -2123,6 +2176,19 @@ export function buildMasterChartOption(
       );
 
       if (prefs.futureHorizon) {
+        const todayDecay = evaluateVolatilityDecayAtYear(
+          decimalYear(dataset.todayDate),
+        );
+        const futureVolDecayPoints = [
+          {
+            ts: dataset.todayTs,
+            blockHeight: dataset.todayBlockHeight,
+            asymptoticGoldFloor: roundTo(todayDecay.asymptoticGoldFloor, 2),
+            powerLawDecay: roundTo(todayDecay.powerLawDecay, 2),
+            rawExponential: roundTo(todayDecay.rawExponential, 2),
+          },
+          ...dataset.volDecayPoints.filter((d) => d.date > dataset.todayDate),
+        ];
         series.push(
           {
             id: "sub-vol-decay-base",
@@ -2137,7 +2203,7 @@ export function buildMasterChartOption(
               width: 1.6,
               type: "dashed",
             },
-            data: dataset.volDecayPoints.map((d) => [xOf(d), d.asymptoticGoldFloor]),
+            data: futureVolDecayPoints.map((d) => [xOf(d), d.asymptoticGoldFloor]),
           },
           {
             id: "sub-vol-decay-upper",
@@ -2152,7 +2218,7 @@ export function buildMasterChartOption(
               width: 1.3,
               type: "dotted",
             },
-            data: dataset.volDecayPoints.map((d) => [xOf(d), d.powerLawDecay]),
+            data: futureVolDecayPoints.map((d) => [xOf(d), d.powerLawDecay]),
           },
           {
             id: "sub-vol-decay-raw",
@@ -2167,7 +2233,7 @@ export function buildMasterChartOption(
               width: 1.2,
               type: "dashed",
             },
-            data: dataset.volDecayPoints.map((d) => [xOf(d), d.rawExponential]),
+            data: futureVolDecayPoints.map((d) => [xOf(d), d.rawExponential]),
           },
         );
       }
@@ -2360,7 +2426,9 @@ export function buildMasterChartOption(
           },
           data: historicalPoints.map((p) => [
             xOf(p),
-            p.btcGoldZ !== null && p.btcGoldZ <= 0.15 && p.btcLegPct !== null
+            p.btcGoldZ !== null &&
+            (p.btcGoldZ <= 0.15 || p.goldDriven) &&
+            p.btcLegPct !== null
               ? roundTo(p.btcLegPct, 1)
               : null,
           ]),
@@ -2381,7 +2449,9 @@ export function buildMasterChartOption(
           },
           data: historicalPoints.map((p) => [
             xOf(p),
-            p.btcGoldZ !== null && p.btcGoldZ <= 0.15 && p.goldLegPct !== null
+            p.btcGoldZ !== null &&
+            (p.btcGoldZ <= 0.15 || p.goldDriven) &&
+            p.goldLegPct !== null
               ? roundTo(p.goldLegPct, 1)
               : null,
           ]),
@@ -2393,6 +2463,7 @@ export function buildMasterChartOption(
   const xAxisIndices = hasSubPanel ? [0, 1] : [0];
 
   return {
+    useUTC: true,
     animation: false,
     backgroundColor: "transparent",
     grid: grids,

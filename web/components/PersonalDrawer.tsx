@@ -156,12 +156,15 @@ function parseNullablePctInput(raw: string): number | null {
   return roundTo(clamp(num, 0, 100), 1);
 }
 
-function formatWholeOrUsd(amount: number): string {
-  if (!Number.isFinite(amount)) return "—";
-  if (Number.isInteger(amount)) {
-    return `$${amount.toLocaleString("en-US")}`;
+function formatWholeOrUsd(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return "—";
   }
-  return formatUsd(amount);
+  const rounded = roundTo(amount, 2);
+  if (Number.isInteger(rounded)) {
+    return formatUsd(rounded, { decimals: 0 });
+  }
+  return formatUsd(rounded, { decimals: 2 });
 }
 
 export function formatZoneStripAmounts(
@@ -757,7 +760,7 @@ export function PersonalDrawer({
                     style={{ color: toneVar }}
                     data-testid="sizing-suggested-usd"
                   >
-                    {formatUsd(preview.effectiveDeploymentUsd)}
+                    {formatWholeOrUsd(preview.effectiveDeploymentUsd)}
                   </div>
                   <div
                     className="font-mono-tabular text-[11px]"
@@ -783,26 +786,26 @@ export function PersonalDrawer({
                     preview.targetDeploymentUsd ? (
                       <>
                         Capped by your{" "}
-                        <strong>{formatUsd(sizing.dryPowderUsd)}</strong>{" "}
+                        <strong>{formatWholeOrUsd(sizing.dryPowderUsd)}</strong>{" "}
                         dry-powder reserve — draws{" "}
                         <strong>
-                          {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
+                          {formatWholeOrUsd(Math.abs(preview.dryPowderDeltaUsd))}
                         </strong>{" "}
-                        above your {formatUsd(preview.baselineBudgetUsd)}/
+                        above your {formatWholeOrUsd(preview.baselineBudgetUsd)}/
                         {periodNoun} base budget (full{" "}
                         {preview.multiplier.toFixed(1)}× target:{" "}
-                        {formatUsd(preview.targetDeploymentUsd)}).
+                        {formatWholeOrUsd(preview.targetDeploymentUsd)}).
                       </>
                     ) : (
                       <>
                         Draws{" "}
                         <strong>
-                          {formatUsd(Math.abs(preview.dryPowderDeltaUsd))}
+                          {formatWholeOrUsd(Math.abs(preview.dryPowderDeltaUsd))}
                         </strong>{" "}
-                        from your {formatUsd(sizing.dryPowderUsd)} dry-powder
+                        from your {formatWholeOrUsd(sizing.dryPowderUsd)} dry-powder
                         reserve above your{" "}
-                        {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
-                        budget (target {formatUsd(preview.targetDeploymentUsd)}
+                        {formatWholeOrUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                        budget (target {formatWholeOrUsd(preview.targetDeploymentUsd)}
                         ).
                       </>
                     )}
@@ -810,34 +813,34 @@ export function PersonalDrawer({
                 ) : preview.dryPowderDeltaUsd > 0 ? (
                   <span>
                     Parks{" "}
-                    <strong>{formatUsd(preview.dryPowderDeltaUsd)}</strong>/
+                    <strong>{formatWholeOrUsd(preview.dryPowderDeltaUsd)}</strong>/
                     {periodNoun} into dry powder while deploying{" "}
-                    {formatUsd(preview.effectiveDeploymentUsd)}.
+                    {formatWholeOrUsd(preview.effectiveDeploymentUsd)}.
                   </span>
                 ) : preview.multiplier > 1 && sizing.dryPowderUsd === null ? (
                   <span>
                     No dry-powder cap entered — showing unconstrained{" "}
                     {preview.multiplier.toFixed(1)}× target (
-                    {formatUsd(preview.targetDeploymentUsd)}, or{" "}
-                    {formatUsd(
+                    {formatWholeOrUsd(preview.targetDeploymentUsd)}, or{" "}
+                    {formatWholeOrUsd(
                       preview.targetDeploymentUsd - preview.baselineBudgetUsd,
                     )}{" "}
-                    above your {formatUsd(preview.baselineBudgetUsd)}/
+                    above your {formatWholeOrUsd(preview.baselineBudgetUsd)}/
                     {periodNoun} base budget).
                   </span>
                 ) : preview.multiplier > 1 && sizing.dryPowderUsd === 0 ? (
                   <span>
                     Capped by your <strong>{formatUsd(0)}</strong> dry-powder
                     reserve — deploying your{" "}
-                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                    {formatWholeOrUsd(preview.baselineBudgetUsd)}/{periodNoun} base
                     budget (full {preview.multiplier.toFixed(1)}× target:{" "}
-                    {formatUsd(preview.targetDeploymentUsd)}).
+                    {formatWholeOrUsd(preview.targetDeploymentUsd)}).
                   </span>
                 ) : (
                   <span>
                     Target deployment is {preview.multiplier.toFixed(1)}× your{" "}
-                    {formatUsd(preview.baselineBudgetUsd)}/{periodNoun} base
-                    budget ({formatUsd(preview.targetDeploymentUsd)}).
+                    {formatWholeOrUsd(preview.baselineBudgetUsd)}/{periodNoun} base
+                    budget ({formatWholeOrUsd(preview.targetDeploymentUsd)}).
                   </span>
                 )}
                 <div

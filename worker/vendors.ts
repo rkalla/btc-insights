@@ -309,8 +309,10 @@ export function writeAtomicFileWithGzip(
     writeFileSync(tmpGz, gzBuf, { mode: 0o640 });
     chmodSync(tmpGz, 0o640);
 
-    renameSync(tmpRaw, targetPath);
+    // Rename .gz first so nginx `gzip_static on` + `open_file_cache` never sees a
+    // brand-new targetPath before its pre-compressed companion exists.
     renameSync(tmpGz, `${targetPath}.gz`);
+    renameSync(tmpRaw, targetPath);
   } catch (err) {
     for (const leftover of [tmpRaw, tmpGz]) {
       try {
@@ -385,7 +387,23 @@ async function fetchTextWithRetry(
         lastError = err;
         continue;
       }
-      return await response.text();
+      const maxResponseBytes = 16 * 1024 * 1024;
+      const contentLengthHeader = response.headers?.get?.("content-length");
+      if (contentLengthHeader) {
+        const declaredBytes = Number(contentLengthHeader);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxResponseBytes) {
+          throw new Error(
+            `Response Content-Length ${declaredBytes} exceeds ${maxResponseBytes}B limit for ${url}`,
+          );
+        }
+      }
+      const text = await response.text();
+      if (Buffer.byteLength(text, "utf8") > maxResponseBytes) {
+        throw new Error(
+          `Response body exceeds ${maxResponseBytes}B limit for ${url}`,
+        );
+      }
+      return text;
     } catch (err) {
       if (err instanceof NonRetryableHttpError) {
         throw err;
@@ -607,7 +625,7 @@ export async function fetchCoinbaseSpot(
       liveDeps,
     );
     const priceUsd = parseStrictFiniteNumber(product.price);
-    if (priceUsd === null || priceUsd <= 0) {
+    if (priceUsd === null || priceUsd <= 100 || priceUsd >= 100_000_000) {
       throw new Error(`Invalid Coinbase v3 product price: ${product.price}`);
     }
     const change24hPct =
@@ -626,7 +644,7 @@ export async function fetchCoinbaseSpot(
       liveDeps,
     );
     const priceUsd = parseStrictFiniteNumber(ticker.price);
-    if (priceUsd === null || priceUsd <= 0) {
+    if (priceUsd === null || priceUsd <= 100 || priceUsd >= 100_000_000) {
       throw new Error(`Invalid Coinbase ticker price: ${ticker.price}`);
     }
     const change24hPct = await fetchCoinbaseRolling24hChange(
@@ -660,7 +678,7 @@ export async function fetchKrakenSpot(
 
   const pairData = payload.result?.XXBTZUSD ?? Object.values(payload.result ?? {})[0];
   const priceUsd = parseStrictFiniteNumber(pairData?.c?.[0]);
-  if (priceUsd === null || priceUsd <= 0) {
+  if (priceUsd === null || priceUsd <= 100 || priceUsd >= 100_000_000) {
     throw new Error(`Invalid Kraken XBTUSD price: ${JSON.stringify(pairData)}`);
   }
 
@@ -699,7 +717,7 @@ export async function fetchCoinGeckoSpot(
   );
 
   const priceUsd = Number(payload.bitcoin?.usd);
-  if (!Number.isFinite(priceUsd) || priceUsd <= 0) {
+  if (!Number.isFinite(priceUsd) || priceUsd <= 100 || priceUsd >= 100_000_000) {
     throw new Error(`Invalid CoinGecko price: ${JSON.stringify(payload)}`);
   }
   const rawChange = payload.bitcoin?.usd_24h_change;
@@ -882,7 +900,7 @@ export async function fetchCoinMetricsDailySince(
     const mvrv = rawMvrv !== null && rawMvrv > 0 ? rawMvrv : null;
     const realizedPrice = mvrv !== null ? priceUsd / mvrv : null;
     const parsedBlkCnt = parseStrictFiniteNumber(row.BlkCnt);
-    if (parsedBlkCnt === null || parsedBlkCnt < 0) {
+    if (parsedBlkCnt === null || parsedBlkCnt < 0.5) {
       continue;
     }
     const blkCnt = Math.round(parsedBlkCnt);
@@ -987,23 +1005,39 @@ export async function fetchFredMacroMaps(
     fetchCsv("NFCI"),
   ]);
 
+  const walclByRelease = parseFredCsvWithPublicationLag(
+    walclCsv,
+    FRED_PUBLICATION_LAGS.WALCL,
+  );
+  const wtregenByRelease = parseFredCsvWithPublicationLag(
+    wtregenCsv,
+    FRED_PUBLICATION_LAGS.WTREGEN,
+  );
+  const rrpByRelease = parseFredCsvWithPublicationLag(
+    rrpCsv,
+    FRED_PUBLICATION_LAGS.RRPONTSYD,
+  );
+  const nfciByRelease = parseFredCsvWithPublicationLag(
+    nfciCsv,
+    FRED_PUBLICATION_LAGS.NFCI,
+  );
+
+  if (
+    walclByRelease.size === 0 ||
+    wtregenByRelease.size === 0 ||
+    rrpByRelease.size === 0 ||
+    nfciByRelease.size === 0
+  ) {
+    throw new Error(
+      `FRED CSV parsed 0 observations (WALCL=${walclByRelease.size}, WTREGEN=${wtregenByRelease.size}, RRPONTSYD=${rrpByRelease.size}, NFCI=${nfciByRelease.size})`,
+    );
+  }
+
   return {
-    walclByRelease: parseFredCsvWithPublicationLag(
-      walclCsv,
-      FRED_PUBLICATION_LAGS.WALCL,
-    ),
-    wtregenByRelease: parseFredCsvWithPublicationLag(
-      wtregenCsv,
-      FRED_PUBLICATION_LAGS.WTREGEN,
-    ),
-    rrpByRelease: parseFredCsvWithPublicationLag(
-      rrpCsv,
-      FRED_PUBLICATION_LAGS.RRPONTSYD,
-    ),
-    nfciByRelease: parseFredCsvWithPublicationLag(
-      nfciCsv,
-      FRED_PUBLICATION_LAGS.NFCI,
-    ),
+    walclByRelease,
+    wtregenByRelease,
+    rrpByRelease,
+    nfciByRelease,
   };
 }
 
@@ -1043,7 +1077,10 @@ export async function fetchDeribitDailyFundingSince(
   while (cursor <= endMs) {
     if (chunkIdx > 0) await sleepImpl(150);
     const chunkEnd = Math.min(endMs, cursor + chunkMs - 1);
-    const url = `https://www.deribit.com/api/v2/public/get_funding_rate_history?instrument_name=BTC-PERPETUAL&start_timestamp=${cursor}&end_timestamp=${chunkEnd}`;
+    // Deribit treats `start_timestamp` as strictly exclusive (`timestamp > start_timestamp`),
+    // so subtract 1ms to include the 00:00:00.000Z boundary print on startDate/chunk boundaries.
+    const queryStart = Math.max(0, cursor - 1);
+    const url = `https://www.deribit.com/api/v2/public/get_funding_rate_history?instrument_name=BTC-PERPETUAL&start_timestamp=${queryStart}&end_timestamp=${chunkEnd}`;
     const payload = await fetchJsonWithRetry<{
       result?: Array<{ timestamp?: number; interest_1h?: number }>;
     }>(url, {}, deps);
@@ -1053,6 +1090,8 @@ export async function fetchDeribitDailyFundingSince(
       if (
         typeof r.timestamp !== "number" ||
         !Number.isFinite(r.timestamp) ||
+        r.timestamp < cursor ||
+        r.timestamp > chunkEnd ||
         typeof r.interest_1h !== "number" ||
         !Number.isFinite(r.interest_1h)
       ) {

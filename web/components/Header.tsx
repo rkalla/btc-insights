@@ -105,7 +105,7 @@ export function Header({
       }}
     >
       <div className="mx-auto flex max-w-7xl flex-nowrap items-center justify-between gap-1 px-2 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
-        <div className="flex min-w-0 items-center gap-1 sm:gap-6">
+        <div className="flex min-w-0 items-center gap-0.5 sm:gap-6">
           <a
             href="/"
             className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center gap-1 whitespace-nowrap text-[11px] font-semibold tracking-tight no-underline sm:min-h-[36px] sm:justify-start sm:gap-2.5 sm:text-base"
@@ -140,11 +140,11 @@ export function Header({
             <span className="sr-only sm:not-sr-only">BTC Insights</span>
           </a>
 
-          <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
+          <nav aria-label="Primary" className="flex items-center gap-0 sm:gap-1">
             <a
               href="/"
               aria-current={activeRoute === "dashboard" ? "page" : undefined}
-              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[10.5px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "dashboard"
@@ -161,7 +161,7 @@ export function Header({
             <a
               href="/simulator/"
               aria-current={activeRoute === "simulator" ? "page" : undefined}
-              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[10.5px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "simulator"
@@ -178,7 +178,7 @@ export function Header({
             <a
               href="/insights/"
               aria-current={activeRoute === "insights" ? "page" : undefined}
-              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
+              className="inline-flex min-h-[32px] items-center whitespace-nowrap rounded-md px-1 py-1 text-[10.5px] font-medium no-underline transition-colors sm:min-h-[36px] sm:px-2.5 sm:py-1.5 sm:text-sm"
               style={{
                 color:
                   activeRoute === "insights"
@@ -222,11 +222,16 @@ export function Header({
                 }}
                 aria-hidden="true"
               />
+              {!isStale ? (
+                <span className="sm:hidden">
+                  {isRefreshing ? "Sync" : "Live"}
+                </span>
+              ) : null}
               <span className="hidden sm:inline">
                 {isStale ? "Feed Stale" : isRefreshing ? "Syncing" : "Live"}
               </span>
               <span
-                className={isStale ? "hidden sm:inline" : ""}
+                className="hidden sm:inline"
                 style={{
                   color: isStale
                     ? "var(--text-primary)"
@@ -247,7 +252,7 @@ export function Header({
               </span>
               {isStale ? (
                 <span
-                  className="rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:px-1.5"
+                  className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide sm:px-1.5 sm:text-[10px]"
                   style={{
                     backgroundColor: "var(--tone-amber)",
                     color: "var(--bg-canvas)",
@@ -287,11 +292,16 @@ export function Header({
                   }}
                   aria-hidden="true"
                 />
+                {!trafficStale ? (
+                  <span className="sm:hidden">
+                    {isRefreshing ? "Sync" : "Live"}
+                  </span>
+                ) : null}
                 <span className="hidden sm:inline">
                   {trafficStale ? "Feed Stale" : isRefreshing ? "Syncing" : "Live · 5m"}
                 </span>
                 <span
-                  className={trafficStale ? "hidden sm:inline" : ""}
+                  className="hidden sm:inline"
                   style={{
                     color: trafficStale
                       ? "var(--text-primary)"
@@ -312,7 +322,7 @@ export function Header({
                 </span>
                 {trafficStale ? (
                   <span
-                    className="rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide sm:px-1.5"
+                    className="rounded px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide sm:px-1.5 sm:text-[10px]"
                     style={{
                       backgroundColor: "var(--tone-amber)",
                       color: "var(--bg-canvas)",

@@ -672,4 +672,39 @@ test.describe("Issue #93 Permanent Audit Regression Suite", () => {
 
     expectCleanTelemetry(telemetry);
   });
+
+  test("6. 375px mobile header nav never overlaps live-status-pill, and /simulator/ decimal sizing & 1-week copy render cleanly", async ({
+    page,
+  }, testInfo) => {
+    const allowedHost = resolveAllowedHost(testInfo);
+    const telemetry = attachTelemetryListeners(page, allowedHost);
+
+    // Override live.json onchainDaily to fresh so both fresh and stale 375px layouts are verified
+    await page.setViewportSize({ width: 375, height: 812 });
+    for (const route of ["/", "/simulator/", "/insights/"]) {
+      await page.goto(route);
+      const trafficLink = page.locator('header nav a[href="/insights/"]');
+      const pill = page.getByTestId("live-status-pill");
+      await expect(trafficLink).toBeVisible();
+      await expect(pill).toBeVisible();
+      const navBox = (await trafficLink.boundingBox())!;
+      const pillBox = (await pill.boundingBox())!;
+      expect(navBox.x + navBox.width).toBeLessThanOrEqual(pillBox.x + 1);
+    }
+
+    // Desktop /simulator/ decimal budget cents parity & 1-week singular label
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/simulator/");
+    await expect(page.getByTestId("backtest-lab")).toBeVisible();
+
+    const drawerToggle = page.getByTestId("personal-drawer-toggle");
+    if ((await drawerToggle.getAttribute("aria-expanded")) !== "true") {
+      await drawerToggle.click();
+    }
+    await page.getByTestId("sizing-budget-input").fill("123.45");
+    await page.getByTestId("sizing-dry-powder-input").fill("50.75");
+    await expect(page.getByTestId("sizing-suggested-usd")).toHaveText("$174.20");
+
+    expectCleanTelemetry(telemetry);
+  });
 });

@@ -1293,7 +1293,8 @@ export function MasterChart({
             <span>
               {history.rowCount.toLocaleString("en-US")} daily bars (
               {history.startDate} → {history.endDate}) +{" "}
-              {models.projections2027To2040.length} monthly projections to 2040
+              {Math.max(0, dataset.timeline.length - dataset.historicalCount)}{" "}
+              monthly projections to 2040
             </span>
             <span className="hidden md:inline">
               Ctrl + scroll to zoom · Drag to pan · Press{" "}

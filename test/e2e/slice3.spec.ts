@@ -417,6 +417,7 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
     await page.clock.install();
 
     let liveFetches = 0;
+    let liveFulfilled = 0;
     let historyFetches = 0;
     let modelsFetches = 0;
     let bumpDailyOnNextLive = false;
@@ -445,17 +446,21 @@ test.describe("Slice 3: Hero Guidance Spectrum & Interactive Multi-Trend Chart",
         contentType: "application/json",
         body: JSON.stringify(json),
       });
+      liveFulfilled += 1;
     });
 
     await page.goto("/");
     await expect(page.getByTestId("hero-spectrum")).toBeVisible();
     expect(liveFetches).toBe(1);
+    await expect.poll(() => liveFulfilled).toBe(1);
     const initialHistoryFetches = historyFetches;
     const initialModelsFetches = modelsFetches;
 
-    // Advance 61s while visible -> polls live.json once
+    // Advance 61s while visible -> polls live.json once and wait for response commit
     await page.clock.runFor(61_000);
-    await expect.poll(() => liveFetches).toBe(2);
+    await expect.poll(() => liveFulfilled).toBe(2);
+    // Let React/fetch microtasks settle `lastPollAtRef.current = Date.now()` before advancing fake clock
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r(null))));
 
     // Hide the tab and advance 3 minutes -> ZERO additional live.json polls
     await page.evaluate(() => {

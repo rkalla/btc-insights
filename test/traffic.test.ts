@@ -15,6 +15,7 @@ import {
   classifyTrafficRequest,
   extractPublicClientKey,
   extractReferrerDomain,
+  listNginxAccessLogFiles,
   parseNginxLogLine,
   parseNginxTimestamp,
   rollupNginxLogs,
@@ -1043,6 +1044,25 @@ describe("runTrafficJob filesystem & atomic .json/.gz pipeline", () => {
         () => runTrafficJob({ dataDir, stateDir, logDir }),
         LockContentionError,
       );
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("listNginxAccessLogFiles deduplicates in-progress logrotate .gz companions", () => {
+    const base = mkdtempSync(join(tmpdir(), "btc-traffic-dedup-"));
+    try {
+      writeFileSync(join(base, "access.log"), "");
+      writeFileSync(join(base, "access.log.1"), "");
+      writeFileSync(join(base, "access.log.2"), "");
+      writeFileSync(join(base, "access.log.2.gz"), "");
+      writeFileSync(join(base, "access.log.3.gz"), "");
+      assert.deepEqual(listNginxAccessLogFiles(base), [
+        "access.log",
+        "access.log.1",
+        "access.log.2",
+        "access.log.3.gz",
+      ]);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

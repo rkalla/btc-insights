@@ -995,4 +995,42 @@ describe("Issue #92 responsive chart options, HeroSpectrum ticks/legend, Overlay
     assert.ok(html.includes('data-testid="clear-spotlight-btn"'));
     assert.ok(html.includes("Spotlight: BTC/Gold Sub-Panel"));
   });
+
+  test("2027-01-01+ volCorridor hydrates onto todayPoint, future blockHeights stay strictly monotonic, and useUTC is enabled", () => {
+    const optDefault = buildMasterChartOption(dataset, DEFAULT_PREFS, null) as {
+      useUTC?: boolean;
+    };
+    assert.equal(optDefault.useUTC, true);
+
+    // Simulate 2027-01-15 with fast block production surpassing 2027-02-01's static daily estimate
+    const firstFebProj = models.projections2027To2040.find(
+      (p) => p.date === "2027-02-01",
+    )!;
+    const live2027 = {
+      ...live,
+      asOf: {
+        ...live.asOf,
+        btcSpot: "2027-01-15T12:00:00.000Z",
+        blockHeight: "2027-01-15T12:00:00.000Z",
+      },
+      blockHeight: {
+        ...live.blockHeight,
+        height: firstFebProj.blockHeightEstimate + 50,
+      },
+    };
+    const ds2027 = prepareChartDataset(history, models, live2027);
+    assert.equal(ds2027.todayDate, "2027-01-15");
+    assert.ok(
+      ds2027.todayPoint.volCorridorLow !== null &&
+        ds2027.todayPoint.volCorridorHigh !== null &&
+        ds2027.todayPoint.volCorridorHigh > ds2027.todayPoint.volCorridorLow,
+      "Expected 2027+ todayPoint to hydrate volCorridor with zero 1-month gap",
+    );
+    for (let i = 1; i < ds2027.timeline.length; i += 1) {
+      assert.ok(
+        ds2027.timeline[i]!.blockHeight >= ds2027.timeline[i - 1]!.blockHeight,
+        `Expected monotonic blockHeight at index ${i} (${ds2027.timeline[i]!.date})`,
+      );
+    }
+  });
 });

@@ -15,7 +15,7 @@ if [ ! -f dist/index.html ] || [ ! -f dist/index.html.gz ] || [ ! -f dist/simula
   exit 1
 fi
 
-rsync -a --delete --no-perms --no-group --chmod=D2750,F640 \
+rsync -a --delete --delay-updates --delete-after --no-perms --no-group --chmod=D2750,F640 \
   --exclude data/ \
   --exclude llms.txt \
   --exclude llms.txt.gz \

@@ -135,6 +135,11 @@ test("nginx Slice 0 origin config hardens port 8000 static serving", () => {
     nginxConf.includes("add_header Cache-Control $btc_cache_control always;"),
     false,
   );
+  assert.equal(nginxConf.includes("server_name www.btcinsights.app;"), true);
+  assert.equal(
+    nginxConf.includes("return 301 https://btcinsights.app$request_uri;"),
+    true,
+  );
 });
 
 test("apt unattended-upgrades templates configure daily patching and 02:00 auto-reboot", () => {
@@ -208,12 +213,17 @@ test("v2 systemd service and timer units configure hardened unprivileged executi
     assert.equal(svc.includes("User=exedev"), true);
     assert.equal(svc.includes("UMask=0027"), true);
     assert.equal(svc.includes("Restart=on-failure"), true);
+    assert.equal(svc.includes("StartLimitBurst=2"), true);
+    assert.equal(svc.includes("NoNewPrivileges=yes"), true);
+    assert.equal(svc.includes("PrivateTmp=yes"), true);
+    assert.equal(svc.includes("ProtectSystem=strict"), true);
+    assert.equal(svc.includes("ReadWritePaths="), true);
+    assert.equal(svc.includes("EnvironmentFile="), false);
   }
-  assert.equal(dailyService.includes("StartLimitBurst=2"), true);
-  assert.equal(liveService.includes("StartLimitBurst=2"), true);
   assert.equal(dailyTimer.includes("OnCalendar=*-*-* 03:30:00 UTC"), true);
   assert.equal(dailyTimer.includes("OnCalendar=*-*-* 06:30:00 UTC"), true);
   assert.equal(dailyTimer.includes("OnCalendar=*-*-* 12:30:00 UTC"), true);
+  assert.equal(dailyTimer.includes("OnCalendar=*-*-* 18:30:00 UTC"), true);
   assert.equal(dailyTimer.includes("00:15:00 UTC"), false);
   assert.equal(liveTimer.includes("OnUnitActiveSec=3min"), true);
   assert.equal(trafficTimer.includes("OnUnitActiveSec=5min"), true);
@@ -238,6 +248,7 @@ test("docs/deploy.md documents the Slice 0 v2 host baseline", () => {
 });
 
 test("deploy and host verification scripts enforce read-only permissions, timers, caching, and dotfile denial", () => {
+  assert.equal(deploySiteSh.includes("--delay-updates --delete-after"), true);
   assert.equal(deploySiteSh.includes("--exclude data/"), true);
   assert.equal(deploySiteSh.includes("--chmod=D2750,F640"), true);
   assert.equal(deploySiteSh.includes("chmod 2750"), true);
@@ -248,6 +259,7 @@ test("deploy and host verification scripts enforce read-only permissions, timers
   assert.equal(deploySiteSh.includes("echo locked"), true);
 
   assert.equal(deployJobSh.includes("--exclude .env"), true);
+  assert.equal(deployJobSh.includes("rm -f"), true);
   assert.equal(deployJobSh.includes("job/run.mjs"), true);
   assert.equal(deployJobSh.includes("job/traffic.mjs"), true);
   assert.equal(deployJobSh.includes("sha256sum -c data/seed/SHA256SUMS"), true);
@@ -265,5 +277,8 @@ test("deploy and host verification scripts enforce read-only permissions, timers
     true,
   );
   assert.equal(verifyHostSh.includes("/.env /.git"), true);
+  assert.equal(verifyHostSh.includes("! test -e"), true);
+  assert.equal(verifyHostSh.includes("containerd.service"), true);
+  assert.equal(verifyHostSh.includes("Host: www.btcinsights.app"), true);
   assert.equal(verifyHostSh.includes("Cache-Control:.*public"), true);
 });

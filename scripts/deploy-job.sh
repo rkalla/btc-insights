@@ -17,7 +17,7 @@ fi
 
 sha256sum -c data/seed/SHA256SUMS >/dev/null
 
-ssh "$HOST" "mkdir -p /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/data/seed /home/${DEPLOY_USER}/btc-insights/state && chmod 700 /home/${DEPLOY_USER}/btc-insights /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/state"
+ssh "$HOST" "mkdir -p /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/data/seed /home/${DEPLOY_USER}/btc-insights/state && chmod 700 /home/${DEPLOY_USER}/btc-insights /home/${DEPLOY_USER}/btc-insights/job /home/${DEPLOY_USER}/btc-insights/state && rm -f /home/${DEPLOY_USER}/btc-insights/.env"
 
 rsync -a --exclude .env \
   job/run.mjs job/traffic.mjs \

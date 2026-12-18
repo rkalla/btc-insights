@@ -52,7 +52,7 @@ Most Bitcoin dashboards either drown you in disconnected charts or oversell a si
 Explore **16+ years of daily Bitcoin history (`2010-07-18` → today)** plus **monthly forward trajectories through 2040** with 6 one-click chart presets (*Full Atlas*, *Bear Floor*, *Krueger Log-Log*, *Linear Channel*, *2030s & Vol*, *Cowen Roadmap*), log/linear price scales, calendar vs. log block-height axes, 4 synchronized sub-panels (*Composite Score*, *Volatility*, *MVRV*, *BTC/Gold*), keyboard focus mode (`F` / `R`), and shareable URL-hash view links.
 
 ### Multi-Factor Signal Scorecard
-Inspect all **5 Core Voting Pillars** and **6 Non-Voting Context Overlays** side by side. Click any card to spotlight its curve directly on the Master Chart, or expand its full mathematical thesis and historical win-rate table.
+Inspect all **5 Core Voting Pillars** and **7 Non-Voting Context Overlays** side by side. Click any card to spotlight its curve directly on the Master Chart, or expand its full mathematical thesis and historical win-rate table.
 
 <p align="center">
   <a href="https://btcinsights.app/#signal-scorecard">
@@ -61,7 +61,7 @@ Inspect all **5 Core Voting Pillars** and **6 Non-Voting Context Overlays** side
 </p>
 
 ### 100% Client-Side Strategy Simulator & Custom Weights
-Compare **Dynamic Score-Weighted DCA** against **Steady Weekly Buying** across any historical starting window (`2012` → present) using the **exact same zero-dependency TypeScript model engine** (`shared/`) that powers the production worker. Tune individual pillar weights in real time and sync your custom score directly into the local-only Personal Sizing Calculator.
+Compare **Dynamic Score-Weighted DCA** against **Steady Weekly Buying** across any historical starting window (`2012` → present) on [`/simulator/`](https://btcinsights.app/simulator/) using the **exact same zero-dependency TypeScript model engine** (`shared/`) that powers the production worker. Tune individual pillar weights in real time and sync your custom score directly into the local-only Personal Sizing Calculator at the bottom of the Simulator page.
 
 <p align="center">
   <a href="https://btcinsights.app/#backtest-lab">
@@ -92,16 +92,17 @@ Stress-test long-horizon structural models (*Linear Channel*, *Log-Log diminishi
 | **Macro Liquidity (`Fed Net Liq + NFCI`)** | `20%` | FRED (`WALCL`, `WTREGEN`, `RRPONTSYD`, `NFCI`) | US dollar net liquidity YoY growth & inverted financial conditions (publication-lag adjusted) |
 | **Perp Funding Rate (30d Annualized)** | `20%` | Deribit, Kraken Futures | Perpetual swap leverage positioning and crowdedness (`2.5Y` causal EWMA) |
 
-### 6 Non-Voting Context Overlays (`0%` Composite Weight)
+### 7 Non-Voting Context Overlays (`0%` Composite Weight)
 
 Kept strictly out of composite voting to avoid collinear double-counting or small-sample overfitting, while remaining available as interactive chart & scorecard context:
 
 1. **Power Law of Cycle Lows** — Block-height OLS floor across historical bear bottoms (also powers the `>20%` Regime-Break structural floor monitor).
 2. **Post-2017 Diminishing-Return Log-Log** — Cycle peak/trough envelope fitted to post-2017 institutional tops.
 3. **BTC / Gold 4-Year Trend-Adjusted Valuation** — 1,460-day log-ratio Z-score vs. COMEX Gold (`GC=F`) with symmetric gold-move guard.
-4. **4-Year Cycle Phase & Cowen Roadmap** — Halving clock + unmodified April 2020 macro cycle milestone comparison.
-5. **Linear Cycle Channel** — Arithmetic ceiling/floor channel contrasting constant dollar increments against log scaling.
-6. **Volatility Compression & 2027–2040 Corridor** — Parametric realized-volatility decay curves mapping institutional drawdown compression.
+4. **Miner Electrical Production Cost** — Causal, non-circular ASIC electrical floor (`$0.05/kWh`, `1.10 PUE`) & all-in production cost (`÷0.60`) with companion Puell Multiple.
+5. **4-Year Cycle Phase & Cowen Roadmap** — Halving clock + unmodified April 2020 macro cycle milestone comparison.
+6. **Linear Cycle Channel** — Arithmetic ceiling/floor channel contrasting constant dollar increments against log scaling.
+7. **Volatility Compression & 2027–2040 Corridor** — Parametric realized-volatility decay curves mapping institutional drawdown compression.
 
 ### 5 Symmetric Quintile Zones
 

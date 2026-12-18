@@ -143,39 +143,22 @@ export function computeHorizonStats(
   const p75ReturnPct = quantile(sortedAll, 0.75);
   const winRate = allDayWins / dayCount;
 
-  // Step 1: Merge brief threshold flickers using short fixed hysteresis gap (flickerGapDays).
-  const mergedSpells: EligibleDayReturn[][] = [];
-  let currentSpell: EligibleDayReturn[] = [activeItems[0]];
-  for (let k = 1; k < activeItems.length; k += 1) {
-    const prev = activeItems[k - 1];
-    const curr = activeItems[k];
-    if (curr.index - prev.index <= flickerGapDays) {
-      currentSpell.push(curr);
-    } else {
-      mergedSpells.push(currentSpell);
-      currentSpell = [curr];
-    }
-  }
-  mergedSpells.push(currentSpell);
-
-  // Step 2: Partition non-overlapping horizon episodes strictly from locked episode anchor
+  // Partition non-overlapping horizon episodes strictly from locked episode anchor
   // [epStart, epStart + H - 1] (no trailing-edge chaining).
   const episodeReturnGroups: number[][] = [];
   let epAnchorIndex = -1;
   let epReturns: number[] = [];
 
-  for (const spell of mergedSpells) {
-    for (const item of spell) {
-      if (epAnchorIndex === -1) {
-        epAnchorIndex = item.index;
-        epReturns = [item.retPct];
-      } else if (item.index < epAnchorIndex + horizonDays) {
-        epReturns.push(item.retPct);
-      } else {
-        episodeReturnGroups.push(epReturns);
-        epAnchorIndex = item.index;
-        epReturns = [item.retPct];
-      }
+  for (const item of activeItems) {
+    if (epAnchorIndex === -1) {
+      epAnchorIndex = item.index;
+      epReturns = [item.retPct];
+    } else if (item.index < epAnchorIndex + horizonDays) {
+      epReturns.push(item.retPct);
+    } else {
+      episodeReturnGroups.push(epReturns);
+      epAnchorIndex = item.index;
+      epReturns = [item.retPct];
     }
   }
   if (epReturns.length > 0) {

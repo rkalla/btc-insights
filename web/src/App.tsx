@@ -7,11 +7,14 @@ import { SignalGrid } from "../components/SignalGrid.tsx";
 import { VolatilityLab } from "../components/VolatilityLab.tsx";
 import {
   DEFAULT_PREFS,
+  PREFS_STORAGE_KEY,
   applyPreset,
   clonePrefs,
+  loadPrefsFromStorage,
   parsePrefsFromHash,
   resolveInitialPrefs,
   savePrefsToStorage,
+  syncDynamicTimeRange,
   updatePrefs,
   type ChartOverlayKey,
   type ThemeMode,
@@ -110,10 +113,57 @@ export function App() {
     applyThemeToDocument(prefs.theme);
   }, [prefs.theme]);
 
-  // Persist user preferences automatically to localStorage
+  // Persist dashboard preferences to localStorage without clobbering Simulator customSignalWeights
   useEffect(() => {
-    savePrefsToStorage(prefs);
+    const latestStored = loadPrefsFromStorage();
+    savePrefsToStorage({
+      ...prefs,
+      customSignalWeights: latestStored.customSignalWeights,
+    });
   }, [prefs]);
+
+  // Sync cross-tab theme/chart/weight updates from /simulator/ and /insights/
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== PREFS_STORAGE_KEY) return;
+      if (
+        window.location.hash &&
+        parsePrefsFromHash(window.location.hash).hasChartConfig
+      ) {
+        return;
+      }
+      setPrefs(loadPrefsFromStorage());
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  // Roll dynamic quick-range presets ("1Y", "cycle", "all") forward to the live/latest date
+  const latestMarketDate = (() => {
+    const spotDate = live?.asOf.btcSpot?.slice(0, 10);
+    if (spotDate && /^\d{4}-\d{2}-\d{2}$/.test(spotDate)) {
+      return history?.endDate && history.endDate > spotDate
+        ? history.endDate
+        : spotDate;
+    }
+    return history?.endDate ?? null;
+  })();
+
+  useEffect(() => {
+    if (!latestMarketDate) return;
+    if (typeof window !== "undefined" && window.location.hash) {
+      const parsed = parsePrefsFromHash(window.location.hash);
+      const rawParams = new URLSearchParams(window.location.hash.slice(1));
+      if (
+        parsed.hasChartConfig &&
+        (rawParams.has("f") || rawParams.has("t"))
+      ) {
+        return;
+      }
+    }
+    setPrefs((prev) => syncDynamicTimeRange(prev, latestMarketDate));
+  }, [latestMarketDate]);
 
   // Support browser navigation across shareable URL hashes
   useEffect(() => {

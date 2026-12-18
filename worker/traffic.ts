@@ -1067,12 +1067,12 @@ function createTrafficRollupAccumulator(
         if (earliestLogDate !== null && dateKey < earliestLogDate && prior) {
           daily.push(prior);
         } else if (
-          earliestLogDate !== null &&
-          dateKey === earliestLogDate &&
+          (dateKey < todayKey ||
+            (earliestLogDate !== null && dateKey === earliestLogDate)) &&
           prior &&
           current
         ) {
-          // Boundary day may be partially rotated out; keep the high-water mark.
+          // Completed past UTC days and logrotate boundary days never shrink; keep high-water mark.
           daily.push({
             bucket: dateKey,
             humans: Math.max(prior.humans, current.humans),
@@ -1170,7 +1170,8 @@ function createTrafficRollupAccumulator(
       } else if (
         prior &&
         current &&
-        ((earliestLogDate !== null && dateKey === earliestLogDate) ||
+        (dateKey < todayKey ||
+          (earliestLogDate !== null && dateKey === earliestLogDate) ||
           !currentRaw?.hasClassified)
       ) {
         // Preserve archived breakdowns on boundary logrotate days or days whose active
@@ -1324,8 +1325,14 @@ async function rollupNginxLogsAsyncWithState(
 }
 
 export function listNginxAccessLogFiles(logDir: string): string[] {
-  return readdirSync(logDir)
-    .filter((name) => ACCESS_LOG_FILE_RE.test(name))
+  const matching = readdirSync(logDir).filter((name) =>
+    ACCESS_LOG_FILE_RE.test(name),
+  );
+  // If logrotate is actively compressing `access.log.N` -> `access.log.N.gz`, both files
+  // exist briefly; prefer the complete uncompressed `.N` file to avoid double-counting or Z_BUF_ERROR.
+  const rawNames = new Set(matching.filter((name) => !name.endsWith(".gz")));
+  return matching
+    .filter((name) => !(name.endsWith(".gz") && rawNames.has(name.slice(0, -3))))
     .sort((a, b) => a.localeCompare(b));
 }
 

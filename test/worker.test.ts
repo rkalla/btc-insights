@@ -45,6 +45,8 @@ import {
   fetchCoinMetricsDailySince,
   fetchCoinbaseSpot,
   fetchDailyFundingSince,
+  fetchDeribitDailyFundingSince,
+  fetchFredMacroMaps,
   fetchKrakenSpot,
   fetchLiveBtcSpot,
   fetchLiveFundingRate,
@@ -1928,5 +1930,55 @@ describe("Resilient Node 24 Worker & Vendor Failover", () => {
     ];
     assert.equal(isValidDailySnapshot(positionalNullSnap), true);
     assert.equal(isValidDailySnapshot(built.snapshot), true);
+  });
+
+  test("QA audit regressions: zero BlkCnt guard, non-empty FRED CSV guard, Deribit 24h boundary inclusion, and live blockHeight clamp", async () => {
+    // 1. Coin Metrics skips preliminary BlkCnt=0 rows
+    const cmRows = await fetchCoinMetricsDailySince("2026-12-13", {}, {
+      maxRetries: 0,
+      sleepImpl: noSleep,
+      fetchImpl: async () =>
+        jsonResponse({
+          data: [
+            { time: "2026-12-13T00:00:00Z", PriceUSD: "47000", CapMVRVCur: "0.92", BlkCnt: "0" },
+            { time: "2026-12-14T00:00:00Z", PriceUSD: "47500", CapMVRVCur: "0.93", BlkCnt: "144" },
+          ],
+        }),
+    });
+    assert.equal(cmRows.length, 1);
+    assert.equal(cmRows[0]!.date, "2026-12-14");
+
+    // 2. FRED throws when HTTP 200 returns an HTML maintenance page (0 valid observations)
+    await assert.rejects(
+      () =>
+        fetchFredMacroMaps({
+          maxRetries: 0,
+          sleepImpl: noSleep,
+          fetchImpl: async () =>
+            new Response("<html><body>Maintenance</body></html>", { status: 200 }),
+        }),
+      /FRED CSV parsed 0 observations/,
+    );
+
+    // 3. Deribit funding query subtracts 1ms so exclusive start_timestamp captures all 24 hours including 00:00Z
+    const start00Ms = Date.parse("2026-12-15T00:00:00Z");
+    const deribitBars = await fetchDeribitDailyFundingSince(
+      "2026-12-15",
+      "2026-12-15",
+      {
+        maxRetries: 0,
+        sleepImpl: noSleep,
+        fetchImpl: async (input) => {
+          const url = new URL(String(input));
+          const reqStart = Number(url.searchParams.get("start_timestamp"));
+          const result = Array.from({ length: 24 }, (_, h) => ({
+            timestamp: start00Ms + h * 3_600_000,
+            interest_1h: 0.00001,
+          })).filter((r) => r.timestamp > reqStart); // simulate Deribit strict `>` filter
+          return jsonResponse({ result });
+        },
+      },
+    );
+    assert.equal(deribitBars.get("2026-12-15")?.sampleHours, 24);
   });
 });

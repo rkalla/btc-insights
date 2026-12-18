@@ -117,6 +117,9 @@ export const FLEET_EFFICIENCY_MILESTONES: readonly MinerFloorMilestone[] = [
     jPerTh: 17.5,
     hardwareNote: "S21 Pro/XP/S21+ & Sealminer A2/A3 fleet scale; post-halving S19j retirement",
   },
+  // NOTE: Keep milestones strictly causal (`date <= today`); future dates are clamped flat at
+  // the latest verified milestone (`evaluateFleetEfficiencyJPerTh`) until post-2026 fleet
+  // efficiency milestones are empirically observed and added in 2027–2028.
 ] as const;
 
 const PARSED_MILESTONES = FLEET_EFFICIENCY_MILESTONES.map((m) => ({
