@@ -1,24 +1,36 @@
-# Landing work
+# AGENTS.md — BTC Insights
 
-When a requested change in this repo is finished, land it and deploy it when it affects the live site or worker. Do not wait to be asked to commit, push, open a pull request, merge, or deploy.
+Guidance for coding agents working in this repository.
 
-Open or reuse a GitHub issue when the change alters a locked model rule, JSON contract, stack choice, signal, vendor, deploy/security posture, or user-visible behavior. A minor wording fix that leaves behavior and contracts alone needs no new issue. Include `Fixes #N` in the pull request body when that issue should close on merge.
+## Codebase Ownership & Design
 
-Before merging, run the checks and tests that cover the change (`sha256sum -c data/seed/SHA256SUMS`, `npm run typecheck`, `npm test`, `npm run build`, and Playwright E2E when applicable). Do not merge a failing suite.
+- **Act as a long-term maintainer, not a one-off patch writer.** Prefer clean, unified designs over bolting onto awkward structure or duplicating logic.
+- **Refactor in path:** Consolidate duplicated helpers or tangled abstractions when touching an area rather than adding parallel branches.
+- **Preserve quantitative & contract integrity:** Never silently alter locked model rules, causal EWMA/percentile math, JSON feed contracts, security headers, or privacy boundaries. Propose design changes first when they affect user-visible behavior or contracts.
+- **Match scope to the task:** Reshape module boundaries freely for broad refactors; keep bug-fix cleanup local and call out larger follow-ups separately.
 
-Commit only finished work. Do not commit `.env` or any other secret, and do not put API keys, `.env` values, hostnames/IPs, holdings, or net worth in a commit, an issue, or a pull request.
+## Architecture & Non-Negotiable Invariants
 
-Push the branch and open a pull request into `main`. If `gh pr create` / `gh pr merge` are unavailable or denied by token permissions, open and merge the pull request with the GitHub MCP tools `github__create_pull_request` and `github__merge_pull_request`. Then fast-forward local `main`.
+- **Single zero-dependency math engine (`shared/`):** All quantitative indicators, causal EWMA percentiles, composite voting (`5` Core Pillars + `7` Non-Voting Overlays), and DCA backtests live once in `shared/` and run identically in both the Node 24 feed worker (`worker/` → bundled `job/*.mjs`) and the client-side Strategy Simulator (`web/`). Never duplicate or diverge model formulas between `worker/` and `web/`, and preserve prefix-invariance (zero look-ahead leakage).
+- **Static feeds, zero backend, strict privacy:** Production (`https://btcinsights.app`) serves pre-rendered static assets and JSON/`.gz` feeds from nginx (`deploy/`) refreshed by unprivileged systemd timers (`docs/deploy.md`). Keep zero cookies, zero trackers, and zero user accounts; personal DCA sizing and holdings stay strictly in browser `localStorage`.
+- **Zero secrets, hostnames, or `.env` leaks:** Never commit `.env` or put API keys, `.env` values, hostnames/IPs, holdings, or net worth in git, issues, or pull requests (`test/deploy-v2.test.ts` enforces clean templates). Production runs zero-key with **zero `.env` on the VM**.
 
-Do not open a pull request for an unfinished attempt, a question, or a throwaway experiment. Do not force-push.
+## Verification
 
-## Deploying after merge
+Before merging, run the checks covering the change (do not merge a failing suite):
 
-After fast-forwarding `main`, if the change affects the frontend (`web/`, `public/`, `shared/`, build output) or background jobs (`worker/`, `shared/`, `data/seed/`), deploy from `main` without waiting to be asked:
+```bash
+sha256sum -c data/seed/SHA256SUMS  # verify historical BTC/Gold/Macro/Funding seed integrity
+npm run typecheck                  # tsc --noEmit across shared/, worker/, web/, and test/
+npm test                           # Vitest model, contract, worker, traffic, and UI unit tests
+npm run build                      # bundle static SPA (dist/) and Node 24 jobs (job/*.mjs)
+npm run test:e2e                   # Playwright + axe-core E2E audit when UI or routes change
+```
 
-1. Resolve the target SSH host from `DEPLOY_HOST` if set, or discover the running production VM via `ssh exe.dev ls` (connecting as the unprivileged deploy user documented in `docs/deploy.md`, never `root`). Never put hostnames, IPs, or secrets in git, issues, or pull requests.
-2. Run `npm run build` on `main`.
-3. Run `./scripts/deploy-site.sh "<deploy-user>@<host>"` for frontend/site changes, and `./scripts/deploy-job.sh "<deploy-user>@<host>"` when worker code or seed data changed.
-4. Run `./scripts/verify-host.sh "<deploy-user>@<host>"` and confirm the updated routes/assets return HTTP 200 on `https://btcinsights.app`.
+## Landing Work & Deploying (`deploy-prod` skill)
 
-Skip deploying for doc-only, test-only, or CI-only changes that do not alter `dist/`, `job/`, or `data/seed/`.
+When a requested change is finished, land it (and deploy it if it affects the live site or worker) without waiting to be asked:
+
+1. **Issues:** Open or reuse a GitHub issue when changing a locked model rule, JSON contract, stack choice, signal, vendor, deploy/security posture, or user-visible behavior (minor non-behavioral wording fixes need no issue). Include `Fixes #N` in the PR body when closing.
+2. **Pull request & merge:** Commit only finished work on a branch, push, open a PR into `main` with `gh pr create`, confirm CI passes (`gh pr checks --watch`), merge with `gh pr merge`, and fast-forward local `main`. Never open PRs for unfinished experiments and never force-push.
+3. **Post-merge deploy:** After fast-forwarding `main`, if the change alters `web/`, `public/`, `shared/`, `worker/`, `data/seed/`, or built `dist/` / `job/` outputs, deploy and verify `https://btcinsights.app` per `.agents/skills/deploy-prod/SKILL.md` and `docs/deploy.md`. Skip deploying for doc-only, test-only, or CI-only changes.
